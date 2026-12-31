@@ -246,18 +246,18 @@ def count(program):
         SEEN[name] = SEEN.get(name, 0) + len(getattr(program, name))
 
 
-def some_programs(rng):
+def some_programs(rng, mixed):
     """(what it is, arguments of find_both()) of the random programs"""
     compiled = arm_programs.bases()
     for _ in range(o.rounds * 100):
         seed = rng.getrandbits(48)
-        yield f'program {seed}', arm_programs.program(random.Random(seed), compiled)
+        yield f'program {seed}', arm_programs.program(random.Random(seed), compiled, mixed)
 
 
 def test_find(rng):
     sys.stderr = open(os.devnull, 'w')      # (blood_arm.py tells of every run)
     refused = 0
-    for label, made in some_programs(rng):
+    for label, made in some_programs(rng, .3):
         done = find_both(*made, label)
         if done is None:
             refused += 1
@@ -272,7 +272,7 @@ def test_find(rng):
 
 def test_write(rng):
     sys.stderr = open(os.devnull, 'w')
-    for label, (arch, made, entries, options) in [*some_programs(rng), *((path, (*read_elf(path), {})) for path in o.object)]:
+    for label, (arch, made, entries, options) in [*some_programs(rng, .7), *((path, (*read_elf(path), {})) for path in o.object)]:
         image = arm_programs.image_of(made)
         os.environ['RECOMP_BLOOD'] = '1'
         done = blood_arm.discover(image, entries, ARCHES[arch], progress=None, python=None, **{'pointers': True, 'gaps': True, 'hints': (), **options})
@@ -357,8 +357,8 @@ def test_damaged(rng):
         started = time.time()
         if k & 1:
             cut = data[:rng.choice((rng.randrange(len(data)), 4 * rng.randrange(len(data) // 4), rng.randrange(min(200, len(data))), len(data) - 1, len(data) - 4))]
-            if blood_run.start(what, cut) is not None:
-                stop(f'{what}: a job cut to {len(cut)} of {len(data)} bytes was answered')
+            if blood_run.start(what, rng.choice((cut, cut, data + bytes(4)))) is not None:
+                stop(f'{what}: a job made longer, or cut to {len(cut)} of {len(data)} bytes was answered')
         else:
             data = bytearray(data)
             for _ in range(rng.choice((1, 1, 5, 50))):

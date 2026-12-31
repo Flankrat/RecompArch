@@ -39,7 +39,7 @@ RARE = [(0xF57FF000, 0xFF), (0xF1000000, 0xF1FFFF), (0x0320F000, 0xF04000FF), (0
         (0xF5500000, 0x0AAFFFFF), (0xF4500000, 0x03BFFFFF), (0x016F0F10, 0xF000F00F), (0x01200030, 0xF00FFFCF), (0x01000050, 0xF06FFF0F), (0x01000080, 0xF06FFF6F),
         (0x000000D0, 0xF1EFFF2F), (0x0C400000, 0xF01FFFFF), (0x07A00050, 0xF05FFFAF), (0x07C00010, 0xF01FFF8F), (0x06FF0F30, 0xF000F00F), (0x00600090, 0xF00FFF0F),
         (0x03000000, 0xF04FFFFF), (0x00000090, 0xF1FFFF6F), (0x01000090, 0xF0FFFF0F), (0x0EB20A40, 0xF04DF1BF), (0x0EBA0A40, 0xF045F1BF),
-        (0x0EE10A10, 0xF010F000), (0x0EF10A10, 0xF000F000), (0x0EF1FA10, 0xF0000000), (0x0EF00A10, 0xF000F000), (0x0E0D0F50, 0xF010F020), (0x0E070F9A, 0xF000F020),
+        (0x0E000B00, 0xF0BF7F4F), (0x0EB00B40, 0xF0037F87), (0x0EE10A10, 0xF010F000), (0x0EF10A10, 0xF000F000), (0x0EF1FA10, 0xF0000000), (0x0EF00A10, 0xF000F000), (0x0E0D0F50, 0xF010F020), (0x0E070F9A, 0xF000F020),
         (0x0E070F95, 0xF000F000), (0xF3B00000, 0x004FF7EF), (0xF3B20000, 0x004DF0EF), (0xF3B30400, 0x004CF3EF)]
 RARE_WIDE = [(0xF3AF8000, 0xFF), (0xF3BF8F00, 0x7F), (0xF3EF8000, 0xF0F), (0xF3808000, 0x1F0FFF), (0xF7F0A000, 0xF0FFF), (0xFA00F000, 0x1FF0FFF), (0xFB000000, 0x1FFFFFF),
              (0xE8000000, 0x1FFFFFF), (0xEA000000, 0x1FFFFFF), (0xF0000000, 0x7FFFFFF), (0xF0008000, 0x7FFFFFF), (0xF8000000, 0x1FFFFFF), (0xF8000800, 0x1FFFFFF),
@@ -180,7 +180,7 @@ class Arm:
             self.data(13, a, 0, b)
 
     def idiom(self):
-        rng, k = self.rng, self.rng.randrange(34)
+        rng, k = self.rng, self.rng.randrange(38)
         r, t = rng.sample(range(8), 2)
         n = rng.choice((1, 2, 3, 4, 7, 8, 15))
         if k == 0:              # a table of branches
@@ -280,7 +280,9 @@ class Arm:
             self.w(int.from_bytes(bytes([n, *(rng.randrange(20) for _ in range(3))]), 'little'), rng.getrandbits(32) & 0x0F0F0F0F, rng.getrandbits(32) & 0x0F0F0F0F)
         elif k == 22:           # answers in the flags
             at = self.here
-            self.w(0xE1500001, 0xE12FFF1E)
+            for _ in range(rng.choice((0, 0, 3, 5, 8))):
+                self.data(13, 0, 0, 1)
+            self.w(*rng.choice(((0xE1500001, 0xE12FFF1E), (0xE1500001, 0x912FFF1E, 0xE1500001, 0xE12FFF1E), (0xE1500001, 0x02800001, 0xE12FFF1E), (0xE2900001, 0xE12FFF1E))))
             self.branch(at, link=1)
             self.w(rng.choice((0x00000041, 0x01A00001, 0x00811002)))
         elif k == 23:
@@ -295,9 +297,11 @@ class Arm:
                 self.ordinary()
             self.fixups += [(self.here + 4 * i, self.here + 4 * rng.randrange(n + 1, n + 12), 0) for i in range(n + 1)]
             self.w(*[0] * (n + 1))
-            for _ in range(8):
+            for _ in range(rng.choice((1, 8))):
                 self.ordinary()
-            self.branch(top)
+            if rng.random() < .6:
+                self.w(rng.choice((0x07F000F0, 0x07F000F0, 0x012FFF33, 0xEF000000, 0x0B000001, 0x03A00000 | t << 12, 0xE1A00000 | t << 12 | t)))
+            self.branch(top, cond=self.cond())
         elif k == 25:           # MOVW: a limit that doesn't fit
             self.w(0xE3000000 | t << 12 | rng.choice((3, 5, 1003, 1023, 1023, 1024)), 0xE1500000 | r << 16 | t)
             self.branch(self.here + 40, cond=8)
@@ -316,10 +320,11 @@ class Arm:
             for to in self.table_row(16):
                 self.branch(to)
         elif k == 29:           # a function that begins late, and never ends
+            self.w(0xE59F0000 | r << 12, 0xE12FFF1E if 'THUMB' in self.arch else 0xE1A0F00E)
             self.fixups.append((self.here, self.here + 4, 0))
             self.w(0)
             for _ in range(rng.choice((3, 4, 5, 5, 6))):
-                self.w(0xE1A00000 | self.reg() << 12 | self.reg() << 0 | 0x20)
+                self.w(0xE2800001 | self.reg() << 16 | self.reg() << 12)
             self.w(rng.choice((0xE92D4010, 0xE52DE004)))
             self.w(0xE2800001 | r << 16 | r << 12)
             self.branch(self.here - 4)
@@ -341,6 +346,43 @@ class Arm:
             self.w(0xE08FF100 | rng.choice((t, t, r)), 0xE1A00000)
             for to in self.table_row(8):
                 self.branch(to)
+        elif k == 33:           # a table of labels that also names the function behind them: known only once that one is
+            self.w(0xE590C004, rng.choice((0xE12FFF1C, 0xE1A0F00C)) if 'THUMB' in self.arch else 0xE1A0F00C)
+            labels = []
+            for _ in range(rng.choice((3, 4, 5))):
+                labels.append(self.here)
+                self.w(0xE2800001 | r << 16 | r << 12, 0xE1A0F00E)
+            labels.insert(rng.choice((0, len(labels), len(labels))), self.here)
+            self.w(0xE92D4010, 0xE2800001, 0xE8BD8010, 0)
+            self.fixups += [(self.here + 4 * i, to, 0) for i, to in enumerate(labels)]
+            self.w(*[0] * len(labels), 0)
+        elif k == 34 and 'THUMB' in self.arch:      # behind a call that never comes back: a function of the other state
+            self.w(0xE59F0000 | r << 12 | 16, 0xE92D4010)
+            self.branch(self.place(), link=1)
+            self.fixups.append((self.here + 12, self.here, 1))
+            self.w(rng.choice((0x30012001, 0x1C492001, 0x20012101)), rng.choice((0x47703001, 0x47703101)), rng.choice((0xFFFFFFFF, 0xF7FFFFFF, 0xE1A00000)), 0)
+        elif k == 35:           # code that writes beside itself, by constants it has made
+            self.w(0xE28F0000 | t << 12 | 4 * rng.randrange(12), rng.choice((0xE5800000, 0xE5A00004, 0xE4800008, 0xE8800006, 0xE9A00006, 0xE8200006, 0xE5C00003)) | t << 16 | (r & 6) << 12)
+            self.w(rng.choice((0xE5800000, 0xE5000004, 0xE1C000B6, 0xE1C000F8)) | t << 16 | (r & 6) << 12)
+        elif k == 36:           # a table whose address was made long before the switch, and what may have come in between
+            t &= 3
+            r = r if r != t else 4
+            others = [x for x in range(8) if x != t]
+            at = self.here
+            self.w(0)
+            between = 0x07F000F0, 0x07F000F0, 0x17F000F0, 0x37F000F0, 0x07F000F0, 0x07F000F0, 0x012FFF33, 0xE12FFF33, 0x0B000001, 0x03A00000 | t << 12, 0xE7F000F0, 0x01200070
+            if rng.random() < .6:
+                self.w(rng.choice(between))
+            for _ in range(rng.randrange(24, 32)):
+                x = rng.choice(others)
+                self.w(rng.choice((0xE2800001, 0xE2200001, 0xE2400001)) | x << 16 | x << 12)
+            if rng.random() < .3:
+                self.w(rng.choice(between))
+            self.limit(r, n)
+            self.w(0xE790F100 | t << 16 | r)
+            self.words[at // 4] = 0xE28F0000 | t << 12 | (self.here - at - 8 >> 2) | 0xF00       # (ADR: the distance is a turned byte)
+            self.fixups += [(self.here + 4 * i, self.here + 4 * rng.randrange(n + 1, n + 12), 0) for i in range(n + 1)]
+            self.w(*[0] * (n + 1))
         else:
             self.w(rng.getrandbits(32))
 
@@ -431,7 +473,7 @@ class Thumb(Arm):
         return [rows[i] | rows[i + 1] << 8 for i in range(0, len(rows), 2)]
 
     def idiom(self):
-        rng, k = self.rng, self.rng.randrange(27)
+        rng, k = self.rng, self.rng.randrange(29)
         r, t = rng.sample(range(8), 2)
         n = rng.choice((1, 2, 3, 4, 7, 8, 15))
         two = 'THUMB2' in self.arch
@@ -515,7 +557,17 @@ class Thumb(Arm):
             self.fixups += [(self.here + 4 * i, self.here + 4 * (n + 1) + 2 * rng.randrange(30), 1) for i in range(n + 1)]
             self.w(*[0] * 2 * (n + 1))
         elif k == 20:           # the end of a frame reached by BL
-            self.w(0xB001 | rng.randrange(4), rng.choice((0xBDF0, 0xBC10)), 0xBC02, 0x4708)
+            at = self.here
+            if rng.random() < .5:
+                self.w(0xB001 | rng.randrange(4), rng.choice((0xBDF0, 0xBC10)), 0xBC02, 0x4708)
+            else:               # (the register is anybody's after the call, or not)
+                self.w(0xBC00 | 1 << r)
+                self.branch(self.place(), link=1)
+                self.w(rng.choice((0xB001, 0x1C00, 0xB081)), 0x4700 | r << 3)
+            if rng.random() < .7:
+                self.w(0xB510)
+                self.branch(at, link=1)
+                self.w(0xBD10)
         elif k == 21 and two:
             self.w(0xB100 | rng.randrange(2) << 11 | rng.randrange(32) << 3 | r)
         elif k == 22 and two:   # a comparison by IT, a table at a known place
@@ -534,6 +586,14 @@ class Thumb(Arm):
             self.w(*[0] * 2 * (n + 1))
         elif k == 25 and two:
             self.wide(rng.choice((0xF8BDF010 | 0, 0xE8BD8010, 0xE92D4010, 0xF85DFB04, 0xF0009000 | rng.randrange(0x7FF), 0xF0008000 | rng.randrange(0x7FF), 0xF7F0A000)))
+        elif k == 27:           # a function that begins late, and never ends
+            self.align()
+            self.w(0x4800 | r << 8, 0x4770)
+            self.fixups.append((self.here, self.here + 4, 1))
+            self.w(0, 0)
+            for _ in range(rng.choice((3, 4, 5, 5, 6))):
+                self.w(0x3001 | self.reg() << 8)
+            self.w(0xB500 | 1 << r, 0x3001 | r << 8, 0xE7FD)
         else:
             self.w(rng.getrandbits(16))
 
@@ -559,6 +619,14 @@ def exception_tables(rng, base, code_base, code_size, thumb):
     """.ARM.extab and .ARM.exidx for some places in the code -> bytes, for address `base`"""
     prel = lambda to, at: to - at & 0x7FFFFFFF
     rows = sorted({code_base + 4 * rng.randrange(code_size // 4) for _ in range(rng.choice((2, 4, 5, 9)))})
+    if rng.random() < .25 and code_size >= 256:         # a list, and right behind it rows that end nowhere, with another list among them
+        rows = sorted({code_base + 4 * rng.randrange(code_size // 4) for _ in range(24)})
+        k, out = rng.randrange(4, 12), bytearray()
+        for a in rows[:k]:
+            out += struct.pack('<2I', prel(a, base + len(out)), 0x80B0B0B0 if a != rows[k - 1] else 1)
+        for a in rows[k:]:
+            out += struct.pack('<I', prel(a, base + len(out)))
+        return bytes(out + struct.pack('<I', 1))
     extab, where = bytearray(), {}
     for a in rows:
         if rng.random() < .6:
@@ -619,16 +687,16 @@ def pointers(rng, count, places):
     return out
 
 
-def program(rng, compiled):
-    """-> (arch name, Image's arguments, entries, options)"""
+def program(rng, compiled, mixed=.3):
+    """mixed: how often it is one of instructions of every kind -> (arch name, Image's arguments, entries, options)"""
     if compiled and rng.random() < .1:                     # a compiled one, spoiled
         name, entry, segments = rng.choice(compiled)
         arch = rng.choice([a for a in ('v4t', 'v5te', 'v6k', 'v7a') if a in name] or ('v6k', 'v6k', 'v7a', 'v5te'))
         segments = [(a, spoil(rng, d, rng.choice((0, 1, 5, 20))) if c else d, c, k) for a, d, c, k in segments]
         entries = [(entry & ~1, bool(entry & 1))]
         places = [a + (rng.randrange(len(d)) & ~1) for a, d, c, _ in segments if c for _ in range(20)]
-    elif rng.random() < .3:                                 # instructions of every kind
-        arch = rng.choice(('v4t', 'v5te', 'v6k', 'v7a', 'v7a', 'v7a+div'))
+    elif rng.random() < mixed:                              # instructions of every kind
+        arch = rng.choice(('v4t', 'v5te', 'v6k', 'v6k', 'v7a', 'v7a', 'v7a+div'))
         features = isa.V7A | {'DIV'} if arch == 'v7a+div' else isa.ARCHES[arch]
         base, thumb = rng.choice((0x100000, 0x100002, 0xFFFF0000)), rng.random() < .6
         base &= ~1 if thumb else ~3
