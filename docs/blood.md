@@ -15,7 +15,8 @@ results end with their length, so one that was cut off is never taken.
 | Dreamcast, Saturn: finding the functions and writing them | `tools/superh/flow.py`, `tools/superh/cgen.py` (`cost='exact'` only), `Piece` in `tools/saturn_sh2.py` | `tools/blood/superh/` | `tools/blood_superh.py` |
 | PlayStation 3: finding the functions and writing them | `tools/ps3/ppu_translate.py` | `tools/blood/ps3/` | `tools/blood_ps3.py` |
 | PlayStation, PlayStation 2, PSP: finding the functions and writing them; Nintendo 64: finding them (its writer stays in Python) | `tools/mips/` | `tools/blood/mips/` | `tools/blood_mips.py` |
-| Game Boy Advance, DS, 3DS, Vita: finding the functions and writing them | `tools/arm/` | `tools/blood/arm/` | `tools/blood_arm.py` |
+| Game Boy Advance, 3DS, Vita: finding the functions and writing them | `tools/arm/` | `tools/blood/arm/` | `tools/blood_arm.py` |
+| DS: finding the functions and writing them, all of a game in one run | `tools/nds_recomp.py`, `tools/arm/` | `tools/blood/arm/nds.blood` and the others there | `tools/blood_nds.py` |
 | GameCube, Wii: recognising the console's own library (who refers to whom, fingerprints, exact shapes) | `tools/native_layers.py`, `tools/sdk_find.py`, `tools/sdk_libs.py` | `tools/blood/library.blood` | `tools/blood_library.py` |
 | GameCube, Wii: what of the code is recompiled (the coverage report) | `tools/coverage.py` | `tools/blood/coverage.blood` | `tools/blood_coverage.py` |
 

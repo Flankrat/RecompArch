@@ -1,0 +1,518 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// The Nintendo DS's C++ (tools/nds_recomp.py): finds and writes all of a game's code in one run. What is said there about
+// times, ways out and what is left to the interpreter isn't said again here.
+namespace arm
+
+/// A function as the writer needs it: its instructions by address, the bytes they lie in, their hash.
+struct NdsCode { entry: i64, thumb: bool, at: Vec<i64>, code: Vec<Insn>, ranges: Vec<(i64, i64)>, digest: u64 }
+
+/// Code that is in memory together, as the job gives it: where its image begins in the job, and its entries.
+struct NdsJob { cpu: u32, arch: u32, at: u64, entries: Vec<i64> }
+
+struct NdsPiece { m: Image, funcs: Vec<NdsCode>, instructions: u64 }
+
+/// One function that is being written.
+struct NdsWriter {
+    nine: bool, thumb: bool,
+    at: Vec<i64>, code: Vec<Insn>, hard: Vec<bool>,
+    /// false: only there as the second half of a Thumb BL
+    own: Vec<bool>,
+    /// addresses before which there is a way out, and those of instructions the interpreter may have to run
+    leaves: Vec<i64>, refused: Vec<i64>,
+}
+
+struct NdsText { text: std.bytes.Bytes, instructions: u64, hard: u64 }
+
+// ---------------------------------------------------------------- finding
+
+/// _Function.ranges
+fn nds_ranges(at: [i64], code: [Insn]) -> Vec<(i64, i64)> {
+    let out: Vec<(i64, i64)> = []
+    for k in 0..at.len() {
+        let end = at[k] + code[k].size.to_i64()
+        let n = out.len()
+        if n != 0 && at[k] <= out[n - 1].0 + out[n - 1].1 { out[n - 1].1 = std.num.max(out[n - 1].1, end - out[n - 1].0) }
+        else { out.push((at[k], end - at[k])) }
+    }
+    out
+}
+
+/// _Function.hash: FNV-1a over 16-bit words
+@overflow(wrap)
+fn nds_hash(m: Image, ranges: [(i64, i64)]) -> u64 fails { Refuse } {
+    let h: u64 = 0xCBF2_9CE4_8422_2325
+    for r in ranges {
+        let a = r.0
+        while a < r.0 + r.1 {
+            let w = m.read(a, 2, ANY)
+            if w < 0 { fail Refuse { at: a } }
+            h = (h ^ w.to_u64()) * 0x100_0000_01B3
+            a += 2
+        }
+    }
+    h
+}
+
+/// nds_recomp.find: the finder, again and again with the places behind coprocessor accesses and changes of mode as entries.
+fn nds_find(d: [u8], j: NdsJob) -> NdsPiece fails { Refuse } {
+    let r = lift.Reader { at: j.at }
+    let m = read_image(d, mut r) catch { lift.BadJob { .. } => fail Refuse { at: 0 } }
+    let entries = j.entries.clone()
+    let seen: Set<i64> = Set.new()
+    loop {
+        let s = discover(move m, j.arch, Asked { entries: entries.clone(), hints: [], pointers: true, gaps: true })?
+        m = std.mem.replace(mut s.fi.m, Image { segs: [], bytes: [], patched: Set.new(), written: Set.new() })
+        m.written = Set.new()
+        let more = false
+        for n in 0..s.funcs.keys.len() {
+            if !s.funcs.live[n] { continue }
+            let f: view Func = s.funcs.vals[n]
+            if f.thumb { continue }
+            let odd: Vec<i64> = f.bad.keys.keys.clone()
+            for k in 0..f.code.len() { if f.code[k].flow == FL_EXCEPTION { odd.push(f.at.keys[k]) } }
+            for a in odd {
+                let w = m.read(a, 4, ANY)
+                if w < 0 || !seen.insert(a) { continue }
+                if w >> 28 != 15 && (w >> 24 & 15 == 14 || w & 0x0DB0_F000 == 0x0120_F000) {
+                    if a + 4 > 0xFFFF_FFFF { fail Refuse { at: a } }
+                    entries.push(key(a + 4, false))
+                    more = true
+                }
+            }
+        }
+        if more { continue }
+        let out = NdsPiece { m: move m, funcs: [], instructions: 0 }
+        let order: Vec<(i64, u64)> = []
+        for n in 0..s.funcs.keys.len() { if s.funcs.live[n] { order.push((s.funcs.vals[n].key(), n)) } }
+        order.sort_by { a, b => a.0.cmp(b.0) }
+        for o in order {
+            let f: view Func = s.funcs.vals[o.1]
+            let places: Vec<(i64, u64)> = []
+            for k in 0..f.code.len() { places.push((f.at.keys[k], k)) }
+            places.sort_by { a, b => a.0.cmp(b.0) }
+            let at = Vec.with_capacity<i64>(places.len())
+            let code = Vec.with_capacity<Insn>(places.len())
+            for p in places { at.push(p.0); code.push(f.code[p.1]) }
+            let ranges = nds_ranges(at.view_of(), code.view_of())
+            let digest = nds_hash(out.m, ranges.view_of())?
+            out.instructions += code.len()
+            out.funcs.push(NdsCode { entry: f.entry, thumb: f.thumb, at: move at, code: move code, ranges: move ranges, digest })
+        }
+        return out
+    }
+}
+
+// ---------------------------------------------------------------- one function
+
+/// _is_hard
+fn nds_hard(i: Insn, thumb: bool, nine: bool) -> bool {
+    match i.op { OP_BL_SUFFIX | OP_BLX_PAIR => return false, _ => {} }
+    match i.op { OP_SVC | OP_MRS | OP_MSR | OP_SWP | OP_SWPB | OP_BKPT | OP_UNDEF | OP_COP | OP_COP2 => return true, _ => {} }
+    if !i.regular { return true }
+    if i.op == OP_LDM || i.op == OP_STM {
+        if i.reglist <= 0 || i.m(M_USER) || i.rn == PC { return true }
+        let held = i.reglist >> i.rn.to_i32() & 1 != 0
+        if i.op == OP_LDM { return held && thumb && i.m(M_WRITEBACK) }
+        return i.reglist >> 15 & 1 != 0 || (held && (i.m(M_WRITEBACK) || !nine))
+    }
+    (i.op == OP_BLX && thumb) || ((i.op == OP_BX || i.op == OP_BLX_REG) && i.rm == PC)
+}
+
+fn NdsWriter.ahead(w: NdsWriter) -> i64 { if w.thumb { 4 } else { 8 } }
+fn NdsWriter.cpu(w: NdsWriter) -> str { if w.nine { "9" } else { "7" } }
+fn NdsWriter.which(w: NdsWriter) -> str { if w.nine { "0" } else { "1" } }
+fn NdsWriter.class(w: NdsWriter) -> str { if w.nine { "melonDS::ARMv5" } else { "melonDS::ARMv4" } }
+
+/// Where an instruction stands in the function, or NOWHERE.
+fn NdsWriter.find(w: NdsWriter, a: i64) -> u32 {
+    let k = lower(w.at.view_of(), a)
+    if k < w.at.len() && w.at[k] == a { k.to_u32() } else { NOWHERE }
+}
+
+fn NdsWriter.way_out(mut w: NdsWriter, a: i64) -> str { w.leaves.push(a); "X_${plain8(a)}" }
+fn NdsWriter.refuse(mut w: NdsWriter, a: i64) -> str { w.refused.push(a); "H_${plain8(a)}" }
+
+fn NdsWriter.code_time(w: NdsWriter, a: i64) -> str {
+    if w.nine { return "nds_code::Code9(cpu, 0x${plain8(a + w.ahead())}u)" }
+    if w.thumb { "nds_code::Code7(cpu, 1)" } else { "nds_code::Code7(cpu, 3)" }
+}
+
+fn NdsWriter.inner_time(w: NdsWriter, a: i64, more: str) -> str {
+    if w.nine { return "${w.code_time(a)} + $more" }
+    if w.thumb { "nds_code::Code7(cpu, 0) + $more" } else { "nds_code::Code7(cpu, 2) + $more" }
+}
+
+fn NdsWriter.data_time(w: NdsWriter, a: i64, store: bool) -> str {
+    if w.nine { return "nds_code::Data9(cpu, ${w.code_time(a)})" }
+    if store { "nds_code::Data7<true>(cpu)" } else { "nds_code::Data7<false>(cpu)" }
+}
+
+fn NdsWriter.multiply_time(w: NdsWriter, i: Insn, a: i64) -> str {
+    if w.nine { return w.inner_time(a, if i.sets_flags { "3" } else { "1" }) }
+    if w.thumb { return w.inner_time(a, "nds_code::ThumbMultiply7(ARM_R(${i.rd}))") }     // (rd is always one of the two)
+    let extra = if i.op == OP_MUL { "1" } else { "2" }
+    let signs = if i.op == OP_UMULL || i.op == OP_UMLAL { "false" } else { "true" }
+    w.inner_time(a, "nds_code::Multiply7(ARM_R(${i.rs}), $extra, $signs)")
+}
+
+const NDS_FAR: str = "{ const uint32_t jump = "
+
+/// What far() writes behind the address.
+fn NdsWriter.far_end(w: NdsWriter, a: i64, before: str, after: str) -> str {
+    "; NDS_PACK(); cpu->R[15] = 0x${plain8(a + w.ahead())}u; ${before}nds_host::JumpTo_${w.cpu()}(nds_code::As<${w.class()}>(cpu), jump); ${after}NDS_DONE(${w.which()}, true) }"
+}
+
+fn NdsWriter.far(w: NdsWriter, a: i64, target: str, before: str, after: str) -> str { "$NDS_FAR$target${w.far_end(a, before, after)}" }
+
+/// _Function._word: -1 for one that isn't the function's own.
+fn nds_word(m: Image, ranges: [(i64, i64)], a: i64, size: i64) -> i64 {
+    for r in ranges { if r.0 <= a && a + 4 <= r.0 + r.1 { return m.read(a, size, ANY) } }
+    -1
+}
+
+fn NdsWriter.write_way_out(w: NdsWriter, m: Image, ranges: [(i64, i64)], a: i64, more: bool, mut out: std.bytes.Bytes) {
+    let first: i64 = -1
+    let second: i64 = -1
+    if !w.thumb {
+        first = nds_word(m, ranges, a, 4)
+        second = nds_word(m, ranges, a + 4, 4)
+    } else if w.nine && a & 2 != 0 {
+        let word = nds_word(m, ranges, a - 2, 4)
+        first = if word < 0 { -1 } else { word >> 16 }
+        second = nds_word(m, ranges, a + 2, 4)
+    } else if w.nine {
+        first = nds_word(m, ranges, a, 4)
+        second = if first < 0 { -1 } else { first >> 16 }
+    } else {
+        first = nds_word(m, ranges, a, 2)
+        second = if first < 0 { -1 } else { m.read(a + 2, 2, ANY) }
+    }
+    out.push_str("cpu->R[15] = 0x${plain8(a + (if w.thumb { 2i64 } else { 4i64 }))}u; ")
+    if first < 0 || second < 0 { out.push_str("nds_host::FillPipeline_${w.cpu()}(nds_code::As<${w.class()}>(cpu));") }
+    else { out.push_str("cpu->NextInstr[0] = 0x${hex(first.to_u64())}u; cpu->NextInstr[1] = 0x${hex(second.to_u64())}u;") }
+    out.push_str(" NDS_DONE(${w.which()}, ${if more { "true" } else { "false" }})\n")
+}
+
+/// Every way to go elsewhere that isn't a load or arithmetic: lines that never fall through.
+fn NdsWriter.jump(mut w: NdsWriter, a: i64, i: Insn, mut out: Vec<str>) fails { Refuse } {
+    let r15 = a + w.ahead()
+    if i.op == OP_BX { out.push(w.far(a, "ARM_R(${i.rm})", "", "")); return }
+    if i.op == OP_BLX_REG {
+        let link = a + i.size.to_i64() | (if w.thumb { 1i64 } else { 0i64 })
+        out.push(w.far(a, "ARM_R(${i.rm})", "", "ARM_R(14) = 0x${plain8(link)}u; "))
+        return
+    }
+    let k = target_of(i, a, w.thumb)
+    if k < 0 { fail Refuse { at: a } }
+    let to = at_of(k)
+    let full = "0x${plain8(to | k & 1)}u"
+    if i.op != OP_B { out.push(w.far(a, full, "ARM_R(14) = 0x${plain8(a + 4)}u; ", "")); return }
+    let there = w.find(to)
+    if there == NOWHERE || !w.own[there.to_u64()] || w.hard[there.to_u64()] || to >> 24 != r15 >> 24 { out.push(w.far(a, full, "", "")); return }
+    let state = if w.thumb { "true" } else { "false" }
+    if w.nine { out.push("cy = nds_code::Near9<$state>(cpu, 0x${plain8(to)}u); if (cy < 0) ${w.far(a, full, "", "")}") }
+    else { out.push("cy = nds_code::Near7<$state>(cpu, 0x${plain8(to)}u);") }
+    out.push("now += cy; if (now >= end) goto ${w.way_out(to)}; goto I_${plain8(to)};")
+}
+
+/// The lines before an access: where the code is, and whether the ARM9 may go to that address.
+fn NdsWriter.memory(mut w: NdsWriter, a: i64, i: Insn, x: Ctx, mut out: Vec<str>) {
+    out.push("cpu->R[15] = 0x${plain8(a + w.ahead())}u;")
+    if !w.nine { return }
+    let store = if i.ext != EXT_NONE { i.op == OP_STRD } else { i.m(M_STORE) }
+    let at = ""
+    if i.ext != EXT_NONE {
+        at = if i.rn == PC { x.address(a + 8) } else { "ARM_R(${i.rn})" }
+        if i.v5 & V5_PRE != 0 { at = "$at ${if i.v5 & V5_UP != 0 { "+" } else { "-" }} ${if i.rm == NO { "${i.imm}u" } else { "ARM_R(${i.rm})" }}" }
+    } else if i.op == OP_LDM || i.op == OP_STM {
+        let total = 4 * ones(i.reglist.to_u32()).to_i64()
+        let index = i.m(M_INDEX)
+        let first = if i.m(M_ADD) { if index { 4i64 } else { 0i64 } } else if index { -total } else { 4 - total }
+        at = "ARM_R(${i.rn}) + 0x${hex((first & 0xFFFF_FFFF).to_u64())}u"
+    } else {
+        let both = moved(x, Site { i, pc: a })
+        at = if i.m(M_INDEX) { both.1.clone() } else { both.0.clone() }
+    }
+    out.push("if (!(nds_code::Nine(cpu)->PU_Map[($at) >> 12] & ${if store { "2" } else { "1" }})) goto ${w.refuse(a)};")
+}
+
+const NDS_ON: u8 = 0            // it falls through
+const NDS_ON_MEMORY: u8 = 1     // ... and used the memory
+const NDS_GONE: u8 = 2          // it never falls through
+
+/// _Function.step: an instruction whose condition holds.
+fn NdsWriter.step(mut w: NdsWriter, a: i64, i: Insn, mut x: Ctx, none: Image, mut out: Vec<str>) -> u8 fails { Refuse } {
+    let op = i.op
+    let site = Site { i, pc: a }
+    match op {
+        OP_PLD => { out.push("cy = ${w.code_time(a)};"); return NDS_ON }
+        OP_BL_PREFIX => {
+            out.push("ARM_R(14) = 0x${plain8(a + 4 + i.imm & 0xFFFF_FFFF)}u;")
+            out.push("cy = ${w.code_time(a)};")
+            return NDS_ON
+        }
+        OP_B | OP_BL | OP_BLX | OP_BX | OP_BLX_REG => { w.jump(a, i, mut out)?; return NDS_GONE }
+        OP_LDR | OP_STR | OP_LDM | OP_STM | OP_LDRD | OP_STRD => {
+            let store = op == OP_STR || op == OP_STM || op == OP_STRD
+            w.memory(a, i, x, mut out)
+            let gone = (op == OP_LDR && i.rd == PC) || (op == OP_LDM && i.reglist >> 15 & 1 != 0)
+            if gone && op == OP_LDM {
+                x.go_text = NDS_FAR.clone()
+                x.go_end = w.far_end(a, "", if w.nine { "nds_code::AddCyclesCDI9(cpu); " } else { "nds_host::AddCycles_CDI_7(nds_code::Seven(cpu)); " })
+            } else if gone {
+                x.go_text = "{ cpu->Cycles = ${w.data_time(a, false)}; $NDS_FAR"
+                x.go_end = "${w.far_end(a, "", "")} }"
+            }
+            emit(x, site, none, mut out)?
+            if gone { return NDS_GONE }
+            out.push("cy = ${w.data_time(a, store)};")
+            return NDS_ON_MEMORY
+        }
+        OP_MUL | OP_MLA | OP_UMULL | OP_UMLAL | OP_SMULL | OP_SMLAL => {
+            out.push("cy = ${w.multiply_time(i, a)};")
+            emit(x, site, none, mut out)?
+            if i.sets_flags && !w.nine { out.push("ARM_C = 0;") }
+            return NDS_ON
+        }
+        OP_SMLAL16 => {
+            emit(x, site, none, mut out)?
+            out.push("cy = ${w.inner_time(a, "1")};")
+            return NDS_ON
+        }
+        _ => {}
+    }
+    let time = if i.is_data() && i.rs != NO { w.inner_time(a, "1") } else { w.code_time(a) }
+    if i.is_data() && i.rd == PC {
+        x.go_text = "{ cpu->Cycles = $time; $NDS_FAR"
+        x.go_end = "${w.far_end(a, "", "")} }"
+        emit(x, site, none, mut out)?
+        return NDS_GONE
+    }
+    emit(x, site, none, mut out)?
+    out.push("cy = $time;")
+    NDS_ON
+}
+
+/// The function's steps: Thumb's BL is two instructions, and a turn can end between them.
+fn nds_writer(f: NdsCode, nine: bool, arch: u32) -> NdsWriter fails { Refuse } {
+    let n = f.at.len()
+    let w = NdsWriter {
+        nine, thumb: f.thumb, at: Vec.with_capacity(n), code: Vec.with_capacity(n), hard: Vec.with_capacity(n), own: Vec.with_capacity(n),
+        leaves: [], refused: [],
+    }
+    for k in 0..n {
+        let i = f.code[k]
+        let a = f.at[k]
+        let pair = f.thumb && (i.op == OP_BL || i.op == OP_BLX) && i.size == 4
+        // (the second half, when something also jumps there, is in the list already)
+        if w.at.len() != 0 && w.at[w.at.len() - 1] >= a {
+            if pair || w.at[w.at.len() - 1] != a { fail Refuse { at: a } }
+            w.own[w.own.len() - 1] = true
+            continue
+        }
+        for half in 0..(if pair { 2u64 } else { 1u64 }) {
+            let s = if !pair { i } else { finished(decode_half(if half == 0 { i.word >> 16 } else { i.word & 0xFFFF }, arch)) }
+            if s.none() || (half == 1 && s.op != OP_BL_SUFFIX && s.op != OP_BLX_PAIR) { fail Refuse { at: a } }
+            w.at.push(a + 2 * half.to_i64())
+            w.hard.push(nds_hard(s, f.thumb, nine))
+            w.code.push(s)
+            w.own.push(half == 0)
+        }
+    }
+    w
+}
+
+/// _Function.write
+fn nds_text(m: Image, f: NdsCode, name: str, cpu: u32, arch: u32, comments: bool) -> NdsText fails { Refuse } {
+    let w = nds_writer(f, cpu == 9, arch)?
+    let none = Image { segs: [], bytes: [], patched: Set.new(), written: Set.new() }
+    let x = Ctx.new(arch, f.thumb)
+    x.go = GO_NDS
+    x.odd_half_turns = false        // (_Context)
+    let count = w.at.len()
+    let out = std.bytes.Bytes.with_capacity(256 + 400 * count)
+    out.push_str("bool $name(melonDS::ARM* cpu, uint32_t at)\n{\nNDS_BEGIN(ARM$cpu);\nswitch (at)\n{\n")
+    let lines: Vec<str> = []
+    let hard: u64 = 0
+    for k in 0..count {
+        let a = w.at[k]
+        let i = w.code[k]
+        let place = plain8(a)
+        out.push_str("case 0x${place}u: I_$place:")
+        if comments { out.push_str("   // ${OP_NAME[i.op.to_u64()].lower()}") }
+        out.push_byte('\n')
+        if w.hard[k] {
+            hard += 1
+            out.push_str("    goto ${w.refuse(a)};\n")
+            continue
+        }
+        let after = a + i.size.to_i64()
+        out.push_str("    ran++;\n")
+        if i.op == OP_BL_SUFFIX || i.op == OP_BLX_PAIR {
+            let target = "(ARM_R(14) + ${i.imm}u)${if i.op == OP_BL_SUFFIX { " | 1u" } else { " & ~1u" }}"
+            out.push_str("    ${w.far(a, target, "ARM_R(14) = 0x${plain8(after | 1)}u; ", "")}\n")
+            continue
+        }
+        lines.clear()
+        let way = w.step(a, i, mut x, none, mut lines)?
+        let next = w.way_out(after)
+        let falls = way != NDS_GONE
+        let when = CONDITION[i.cond.to_u64()]
+        if when.len() != 0 {
+            // (left out: only the time of fetching it)
+            out.push_str("    if (!($when)) { cy = ${w.code_time(a)}; NDS_NEXT($next) }\n    else {\n")
+        }
+        for l in lines { out.push_str("    "); out.push_str(l); out.push_byte('\n') }
+        if falls { out.push_str("    ${if way == NDS_ON_MEMORY { "NDS_NEXT_MEM" } else { "NDS_NEXT" }}($next)\n") }
+        if when.len() != 0 { out.push_str("    }\n") }
+        if (falls || when.len() != 0) && (k + 1 == count || w.at[k + 1] != after) {
+            out.push_str("    goto ${if w.find(after) != NOWHERE { "I" } else { "X" }}_${plain8(after)};\n")
+        }
+    }
+    out.push_str("default: return false;\n}\n")
+    w.leaves.sort()
+    w.refused.sort()
+    let last: i64 = -1
+    for a in w.leaves {
+        if a == last { continue }
+        last = a
+        out.push_str("X_${plain8(a)}: ")
+        w.write_way_out(m, f.ranges.view_of(), a, true, mut out)
+    }
+    last = -1
+    for a in w.refused {
+        if a == last { continue }
+        last = a
+        let k = w.find(a)
+        out.push_str("H_${plain8(a)}: ${if k != NOWHERE && w.hard[k.to_u64()] { "" } else { "ran--; " }}")
+        w.write_way_out(m, f.ranges.view_of(), a, false, mut out)
+    }
+    out.push_byte('}')
+    NdsText { text: out, instructions: count, hard }
+}
+
+// ---------------------------------------------------------------- all files
+
+/// "007"
+fn nds_number(n: u64) -> str {
+    let s = "$n"
+    while s.len() < 3 { s = "0$s" }
+    s
+}
+
+/// Job: "ARN1", 1 comments, instructions to a file, the module's name, what stands before the functions' names, the files' head,
+/// the macros of the ARM9's files and of the ARM7's; the pieces: processor, features, the entries' addresses and states, the image.
+/// Result: "ARM1", the numbers of functions, instructions and of those left to the interpreter, the pieces with their functions and
+/// instructions, the files: for each its name and its text.
+pub fn nds_job(d: [u8]) -> std.bytes.Bytes needs { std.tasks.Tasks } fails { lift.BadJob, Refuse } {
+    let r = lift.Reader { at: 0 }
+    if r.u32(d)? != 0x314E_5241 { fail lift.BadJob { at: 0 } }
+    let comments = r.u32(d)? != 0
+    let per_file = r.u32(d)?.to_u64()
+    let module = job_text(d, r.blob(d)?)?
+    let prefix = job_text(d, r.blob(d)?)?
+    let head = job_text(d, r.blob(d)?)?
+    let macros9 = job_text(d, r.blob(d)?)?
+    let macros7 = job_text(d, r.blob(d)?)?
+    let jobs: Vec<NdsJob> = []
+    let sizes: Vec<(u64, u64)> = []
+    for n in 0..r.count(d)? {
+        let cpu = r.u32(d)?
+        if cpu != 9 && cpu != 7 { fail lift.BadJob { at: r.at } }
+        let arch = r.u32(d)?
+        let addresses = wide_list(d, mut r)?
+        let states = r.list(d)?
+        if states.len() != addresses.len() { fail lift.BadJob { at: r.at } }
+        let entries: Vec<i64> = []
+        for i in 0..addresses.len() { entries.push(key(addresses[i], states[i] != 0)) }
+        let at = r.at
+        let m = read_image(d, mut r)?
+        sizes.push((m.bytes.len(), n))
+        jobs.push(NdsJob { cpu, arch, at, entries: move entries })
+    }
+    if r.at != d.len() { fail lift.BadJob { at: r.at } }
+    // (the largest first: the others are done beside it)
+    sizes.sort_by { a, b => b.0.cmp(a.0) }
+    let found = std.tasks.par_map_dynamic(sizes, 1) { s => try nds_find(d, jobs[s.1]) }
+    let places: Vec<u64> = Vec.filled(jobs.len(), 0)
+    for k in 0..sizes.len() { places[sizes[k].1] = k }
+    let pieces: Vec<NdsPiece> = []
+    for f in move found { match move f { .Ok(p) => pieces.push(move p), .Err(e) => fail Refuse { at: e.at } } }
+
+    // every function once, though two overlays have it
+    let known: Set<str> = Set.new()
+    let all: Vec<(u64, u64)> = []       // piece, function
+    let names: Vec<str> = []
+    for n in 0..jobs.len() {
+        let p: view NdsPiece = pieces[places[n]]
+        for k in 0..p.funcs.len() {
+            let f: view NdsCode = p.funcs[k]
+            let same = "${jobs[n].cpu} ${key(f.entry, f.thumb)} ${f.digest}"
+            for x in f.ranges { same.push(" ${x.0} ${x.1}") }
+            if !known.insert(same) { continue }
+            names.push("${prefix}f${jobs[n].cpu}_${plain8(f.entry)}${if f.thumb { "t" } else { "" }}_${all.len()}")
+            all.push((n, k))
+        }
+    }
+    let numbers: Vec<u64> = []
+    for n in 0..all.len() { numbers.push(n) }
+    let made = std.tasks.par_map_dynamic(numbers, 16) { n =>
+        let p: view NdsPiece = pieces[places[all[n].0]]
+        let j: view NdsJob = jobs[all[n].0]
+        try nds_text(p.m, p.funcs[all[n].1], names[n], j.cpu, j.arch, comments)
+    }
+    let texts: Vec<NdsText> = []
+    let total: u64 = 65536
+    let instructions: u64 = 0
+    let hard: u64 = 0
+    for t in move made {
+        match move t {
+            .Ok(x) => { total += x.text.len() + 256; instructions += x.instructions; hard += x.hard; texts.push(move x) }
+            .Err(e) => fail Refuse { at: e.at }
+        }
+    }
+    let out = std.bytes.Bytes.with_capacity(total)
+    for v in [0x314D_5241u32, all.len().to_u32(), instructions.to_u32(), hard.to_u32(), jobs.len().to_u32()] { out.push_u32_le(v) }
+    for n in 0..jobs.len() {
+        out.push_u32_le(pieces[places[n]].funcs.len().to_u32())
+        out.push_u32_le(pieces[places[n]].instructions.to_u32())
+    }
+    // (a file holds one processor's code: it ends where the pieces change to the other, though none of theirs is new)
+    let turns: Vec<u64> = []
+    for n in 0..jobs.len() { turns.push(if n == 0 { 0 } else { turns[n - 1] + (if jobs[n].cpu != jobs[n - 1].cpu { 1u64 } else { 0u64 }) }) }
+    let count_at = out.len()
+    out.push_u32_le(0)
+    let files: u64 = 0
+    let text = std.bytes.Bytes.new()
+    let size: u64 = 0
+    for n in 0..all.len() {
+        let cpu = jobs[all[n].0].cpu
+        if text.len() == 0 { text.push_str(head); text.push_str(if cpu == 9 { macros9 } else { macros7 }); text.push_byte('\n') }
+        else { text.push_str("\n\n") }
+        text.push_bytes(texts[n].text.view_of())
+        size += texts[n].instructions
+        if size >= per_file || n + 1 == all.len() || turns[all[n + 1].0] != turns[all[n].0] {
+            text.push_byte('\n')
+            put_file(mut out, "code_${nds_number(files)}.cpp", text.view_of())
+            files += 1
+            text.clear()
+            size = 0
+        }
+    }
+    text.push_str(head)
+    text.push_byte('\n')
+    for n in names { text.push_str("bool $n(melonDS::ARM* cpu, uint32_t at);\n") }
+    text.push_str("\nstatic const NdsCodeRange ranges[] = {\n")
+    for t in all { for x in pieces[places[t.0]].funcs[t.1].ranges { text.push_str("{0x${plain8(x.0)}u, ${x.1}},\n") } }
+    text.push_str("{0, 0} };\nstatic const NdsCodeFunction functions[] = {\n")
+    let from: u64 = 0
+    for n in 0..all.len() {
+        let f: view NdsCode = pieces[places[all[n].0]].funcs[all[n].1]
+        text.push_str("{${names[n]}, ${jobs[all[n].0].cpu}, ${if f.thumb { "true" } else { "false" }}, ranges + $from, ${f.ranges.len()}, 0x${hex_wide(f.digest, 16)}ull},\n")
+        from += f.ranges.len()
+    }
+    text.push_str("{} };\nextern const NdsCodeModule $module;\nconst NdsCodeModule $module = { functions, ${all.len()} };\n")
+    put_file(mut out, "table.cpp", text.view_of())
+    out.put_u32_le(count_at, (files + 1).to_u32())
+    out
+}

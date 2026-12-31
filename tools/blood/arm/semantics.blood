@@ -14,6 +14,7 @@ pub const GO_CALL: u8 = 1       // it is a call (Function.links)
 pub const GO_SWITCH: u8 = 2     // to one of a table's targets
 pub const GO_TAIL: u8 = 3       // on in whatever is there
 pub const GO_BLOCK: u8 = 4      // emit_blocks.py
+pub const GO_NDS: u8 = 5        // nds_recomp.py: go_text, the address, go_end
 
 pub struct Ctx {
     thumb: bool,
@@ -23,6 +24,7 @@ pub struct Ctx {
     go: u8,
     /// GO_CALL: what follows the call; GO_SWITCH: the cases
     go_text: str,
+    go_end: str,
 }
 
 pub fn Ctx.new(arch: u32, thumb: bool) -> Ctx {
@@ -30,7 +32,7 @@ pub fn Ctx.new(arch: u32, thumb: bool) -> Ctx {
     let v6 = arch & A_V6 != 0
     Ctx {
         thumb, unaligned: arch & A_UNALIGNED != 0, pc_load_switches: v5, stored_pc: if v6 { 8 } else { 12 }, ldm_base_moves: v5 && !v6,
-        odd_half_turns: !v5, turned_loads: false, movable: false, start: 0, fold: false, go: GO_LEAVE, go_text: "",
+        odd_half_turns: !v5, turned_loads: false, movable: false, start: 0, fold: false, go: GO_LEAVE, go_text: "", go_end: "",
     }
 }
 
@@ -48,6 +50,7 @@ pub fn state(thumb: bool) -> str { if thumb { "1" } else { "0" } }
 
 /// Leaves for an address (C text) in a state, as one C statement.
 fn Ctx.goto(x: Ctx, value: str, thumb: str) -> str {
+    if x.go == GO_NDS { return "${x.go_text}($value) | ($thumb)${x.go_end}" }
     let to = with_bit(value, thumb)
     match x.go {
         GO_CALL => "{ $SAVE arm_call(c, $to); ${x.go_text} }",
