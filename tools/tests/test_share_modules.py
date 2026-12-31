@@ -53,6 +53,15 @@ class ShareModulesTest(unittest.TestCase):
              (0, 0x3000): body('\tfn_r2_80001000(ctx, base);')},
         ]
 
+    def test_a_call_that_says_which_program(self):
+        # r0's and r1's leaf call one function by the same name. As long as it is an ordinary one, they are the same
+        for shared, copies in ((False, 2), (True, 0)):
+            self.setUp()
+            for k in range(2):
+                self.bodies[k][(0, 0x1000)] = body('\tfn_80001000(ctx, base);')
+            self.gen.of_programs = {'fn_80001000'} if shared else set()
+            self.assertEqual(self.gen.share_modules(self.bodies), copies)
+
     def test_share(self):
         saved = self.gen.share_modules(self.bodies)
         groups = dict(self.gen.groups)

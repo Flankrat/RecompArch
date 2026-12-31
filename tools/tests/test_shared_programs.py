@@ -119,6 +119,10 @@ MAIN = """
 extern "C" const PPCRegionCode* const g_ppcGameCodes[];
 #undef g_ppcRelease
 #undef g_ppcDelta
+extern "C" const PPCContinuation* RecompGame_Continuations();
+extern "C" const PPCHostOverride g_ppcHostOverrides[];
+static void Runtimes(PPCContext& __restrict ctx, uint8_t* __restrict) { ctx.r[4] = ctx.r[4] * 3u + 7u; }
+extern "C" void ModsHook(PPCContext& ctx, uint8_t*) { ctx.r[3] += 5u; }
 PPCGuestVars g_ppcGuest;
 PPCHwAccess g_ppcHw;
 static uint32_t s_release, s_delta[PPC_MAX_DELTAS];
@@ -138,6 +142,7 @@ int main()
     static PPCContext ctx;
     g_ppcGuest.g_ppcRelease = &s_release;
     g_ppcGuest.g_ppcDelta = s_delta;
+    for (const PPCHostOverride* o = g_ppcHostOverrides; o->name; o++) *o->slot = Runtimes;
     for (int k = 0; g_ppcGameCodes[k]; k++)
         for (const PPCFuncMapping* f = g_ppcGameCodes[k]->funcs; f->host; f++)
         {
@@ -146,6 +151,15 @@ int main()
             f->host(ctx, nullptr);
             printf("%d %08X %08X %08X\\n", k, f->guest, ctx.r[3], ctx.r[4]);
         }
+#ifdef CONTINUATIONS
+    for (const PPCContinuation* c = RecompGame_Continuations(); c->fn; c++)
+    {
+        memset(&ctx, 0, sizeof(ctx));
+        Use(g_ppcGameCodes[c->release]);
+        c->fn(ctx, nullptr);
+        printf("from %d %08X %08X %08X\\n", (int)c->release, c->addr, ctx.r[3], ctx.r[4]);
+    }
+#endif
 }
 """
 
@@ -158,6 +172,8 @@ class Discs:
         kinds = [[(rng.choice(('address', 'mix', 'call', 'computed', 'own')), rng.randrange(1 << 16), rng.random()) for _ in range(rng.randrange(1, 9))]
                  for _ in range(12)]
         self.programs, self.does = [], []       # does: {start: [(what, value)]} with calls as starts
+        # what the runtime has a version of its own of, what a mod hooks, and where a jump comes back in the middle: per program
+        self.overrides, self.hooks, self.points = [], [], []
         for k in range(rng.choice((2, 3, 5))):
             has = [i for i in range(len(kinds)) if i < 3 or rng.random() < .7]
             rng.shuffle(has)
@@ -179,6 +195,9 @@ class Discs:
                         steps.append((what, data + value))
             self.programs.append(p)
             self.does.append(does)
+            self.overrides.append({s: 'Same' for s, _ in p.funcs if rng.random() < .15})
+            self.hooks.append({s: (['ModsHook'], [], None) for s, _ in p.funcs if rng.random() < .1})
+            self.points.append({s + 4 * rng.randrange(1, len(does[s])) for s, _ in p.funcs if len(does[s]) > 1 and rng.random() < .15})
 
     def bodies(self, k, names):
         """The C++ of program k's functions, as FuncGen gives it."""
@@ -195,10 +214,25 @@ class Discs:
                 regs = [0, 0]
                 self.run(k, start, regs, [0])
                 out.append(f'{k} {start:08X} {regs[0]:08X} {regs[1]:08X}')
+        for k, p in enumerate(self.programs):
+            for point in sorted(self.points[k]):
+                start = max(s for s, _ in p.funcs if s < point)
+                if start not in self.overrides[k] and start not in self.hooks[k]:
+                    regs = [0, 0]
+                    self.steps(k, self.does[k][start][(point - start) // 4:], regs, [0])
+                    out.append(f'from {k} {point:08X} {regs[0]:08X} {regs[1]:08X}')
         return out
 
     def run(self, k, start, regs, depth):
-        for what, value in self.does[k][start]:
+        if start in self.hooks[k]:
+            regs[0] = regs[0] + 5 & 0xFFFFFFFF
+        if start in self.overrides[k]:
+            regs[1] = regs[1] * 3 + 7 & 0xFFFFFFFF
+        else:
+            self.steps(k, self.does[k][start], regs, depth)
+
+    def steps(self, k, steps, regs, depth):
+        for what, value in steps:
             if what == 'address':
                 regs[0] = regs[0] + value & 0xFFFFFFFF
             elif what == 'mix':
@@ -219,7 +253,7 @@ class RunTest(unittest.TestCase):
         rels = [release(p, k, f'p{k}', other=k > 0) for k, p in enumerate(disc.programs)]
         for r in rels:
             r.region.name = r.region.ns
-            r.__dict__.update(overrides={}, hooks={}, hook_files=[], return_points=set(), addrs=[], dol_patch=None, options=[], presets=[],
+            r.__dict__.update(overrides=disc.overrides[r.index], hooks=disc.hooks[r.index], hook_files=[], return_points=disc.points[r.index], addrs=[], dol_patch=None, options=[], presets=[],
                               restores=[], code_mods='', patch_text='', switched={}, staged_info=dict, funcs=[{**f, 'name': ''} for f in r.funcs])
         g = recomp.Generator(rels)
         g.pair()
@@ -228,23 +262,24 @@ class RunTest(unittest.TestCase):
         return g
 
     def test_each_program_goes_on_as_itself(self):
-        shared = 0
-        for seed in range(6):
+        shared, apart = 0, 0
+        for seed in range(12):
             disc = Discs(seed)
             with self.subTest(seed=seed), tempfile.TemporaryDirectory() as folder:
                 g = self.files(disc, folder)
-                shared += g.stats['shared']
+                shared, apart = shared + g.stats['shared'], apart + g.stats['per release']
                 with open(os.path.join(folder, 'main.cpp'), 'w', encoding='utf-8') as f:
                     f.write(MAIN)
                 with open(os.path.join(folder, 'sources.txt'), encoding='utf-8') as f:
                     sources = [os.path.join(folder, *n.split('/')) for n in [*f.read().split(), 'main.cpp']]
                 exe = os.path.join(folder, 'run.exe')
-                made = subprocess.run([CLANG, '-std=c++20', '-O1', '-w', '-I', folder, '-I', os.path.join(RUNTIME, 'cpu'), '-I', RUNTIME, *sources, '-o', exe],
+                made = subprocess.run([CLANG, '-std=c++20', '-O1', '-w', *(['-DCONTINUATIONS'] if any(line.startswith('from') for line in disc.expected()) else []), '-I', folder, '-I', os.path.join(RUNTIME, 'cpu'), '-I', RUNTIME, *sources, '-o', exe],
                                       capture_output=True, text=True)
                 self.assertEqual(made.returncode, 0, made.stderr[-3000:])
                 ran = subprocess.run([exe], capture_output=True, text=True, timeout=60)
                 self.assertEqual(ran.stdout.split('\n')[:-1], disc.expected())
-        self.assertGreater(shared, 20)
+        self.assertGreater(shared, 30)
+        self.assertGreater(apart, 3)
 
 
 if __name__ == '__main__':

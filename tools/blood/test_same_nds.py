@@ -392,12 +392,12 @@ def test_damaged(rng):
     jobs, start = [], blood_run.start
     blood_run.start = lambda what, data: (jobs.append((what, data)), start(what, data))[1]
     compiled = arm_programs.bases()
-    pieces = [some_piece(rng, compiled, n) for n in range(4)]
-    right, said = blood_files(pieces, 'nds_game_code', False)
+    right = None
+    while right is None:                                # (chance also makes pieces that no job can say, or none has an answer for)
+        jobs.clear()
+        pieces = [some_piece(rng, compiled, n) for n in range(4)]
+        right, _ = blood_files(pieces, 'nds_game_code', False)
     blood_run.start = start
-    if right is None:
-        pieces = pieces[:1]
-        right, said = blood_files(pieces, 'nds_game_code', False)
     answered, limit, blood_run.TIME_LIMIT = 0, blood_run.TIME_LIMIT, 60
     what, whole = jobs[0]
     with blood():

@@ -3247,7 +3247,9 @@ class Generator:
             changed = False
             by = {}
             for gi, c in cls.items():
-                sig = tuple(('c', cls[group_of[n]]) if n in group_of and group_of[n] in cls else ('n', n)
+                # (a function that the disc's programs share is told which one calls it: another program's copy says another)
+                (k, _), = self.groups[gi][1].items()
+                sig = tuple(('c', cls[group_of[n]]) if n in group_of and group_of[n] in cls else ('n', n, k if n in self.of_programs else None)
                             for n in calls[gi])
                 by.setdefault((c, sig), []).append(gi)
             new = {}
