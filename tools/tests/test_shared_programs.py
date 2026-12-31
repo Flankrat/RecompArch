@@ -282,12 +282,12 @@ class RunTest(unittest.TestCase):
         return g
 
     def test_each_program_goes_on_as_itself(self):
-        shared, apart = 0, 0
+        shared, apart, by_table = 0, 0, 0
         for seed in range(12):
             disc = Discs(seed)
             with self.subTest(seed=seed), tempfile.TemporaryDirectory() as folder:
                 g = self.files(disc, folder)
-                shared, apart = shared + g.stats['shared'], apart + g.stats['per release']
+                shared, apart, by_table = shared + g.stats['shared'], apart + g.stats['per release'], by_table + len(g.calls)
                 with open(os.path.join(folder, 'main.cpp'), 'w', encoding='utf-8') as f:
                     f.write(MAIN)
                 with open(os.path.join(folder, 'sources.txt'), encoding='utf-8') as f:
@@ -300,6 +300,7 @@ class RunTest(unittest.TestCase):
                 self.assertEqual(ran.stdout.split('\n')[:-1], disc.expected())
         self.assertGreater(shared, 30)
         self.assertGreater(apart, 3)
+        self.assertGreater(by_table, 10)
 
 
 if __name__ == '__main__':

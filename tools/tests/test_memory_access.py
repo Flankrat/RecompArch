@@ -76,6 +76,7 @@ MAIN = """
 %s
 #undef g_ppcPipeN
 #undef g_ppcPipeBuf
+#include <setjmp.h>
 #include <stdio.h>
 #include <vector>
 #ifdef _WIN32
@@ -95,6 +96,7 @@ struct Call { uint32_t what, a, b; bool operator==(const Call& o) const { return
 static std::vector<Call> s_calls;
 static uint32_t Note(uint32_t what, uint32_t a, uint32_t b) { s_calls.push_back({ what, a, b }); return (a * 2654435761u) ^ what; }
 static uint32_t s_pipeN;
+static jmp_buf s_out;
 static uint8_t s_pipe[PPC_PIPE_STAGE + 8];
 static uint32_t* s_n; static uint8_t* s_b;                                          // (the side's that runs now)
 PPCGuestVars g_ppcGuest;
@@ -112,6 +114,7 @@ uint32_t ppc_mmu_translate(PPCContext& ctx, uint8_t*, uint32_t ea, uint32_t writ
 {
     Note(8, ea, write);
     ctx.r[30]++;                                                                    // (the runtime may change the registers)
+    if ((ea >> 2) %% 61 == 7) longjmp(s_out, 1);                                     // (a page that isn't there: the game goes on elsewhere)
     static const uint32_t to[] = { 0x80003000u, 0x80000000u, 0x9FFFF000u, 0x80001000u, 0xC0002000u, 0xCC008000u, 0xCC003000u };
     return to[(ea >> 12) %% 7] | (ea & 0xFFF);
 }
@@ -166,12 +169,13 @@ int main()
         ctx[1] = ctx[0];
         uint32_t w = Any() & 1, i = Any() & 7;
         std::vector<Call> calls[2];
-        for (int side = 0; side < 2; side++)
+        for (volatile int side = 0; side < 2; side++)
         {
             s_calls.clear();
             s_n = side ? &s_pipeN : m->vars.g_ppcPipeN;
             s_b = side ? s_pipe : m->vars.g_ppcPipeBuf;
-            (side ? theirs_access : ours_access)(ctx[side], mem[side], kind, ea, v, w, i);
+            if (!setjmp(s_out)) (side ? theirs_access : ours_access)(ctx[side], mem[side], kind, ea, v, w, i);
+            else Note(9, 0, 0);
             calls[side] = s_calls;
         }
         rare += !calls[0].empty();
@@ -188,7 +192,7 @@ int main()
     }
     printf("%%d the same, %%llu of them asked the runtime\\n", rounds, (unsigned long long)rare);
 }
-""" % (ACCESS.replace('#define A(n) extern "C" void SIDE##n\n', ''), 3000000)
+""" % (ACCESS, 3000000)
 FLAGS = ['-std=c++20', '-O2', '-w', '-fno-strict-aliasing', '-I' + os.path.join(RUNTIME, 'cpu'), '-I' + RUNTIME]
 
 
