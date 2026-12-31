@@ -351,11 +351,13 @@ def dsp_microcode(present, gen):
     dsp_ucode/<CRC-32>_<IRAM address>.bin the program saved in a release's install
     (runtime/audio/dsp_ucode_store.h) becomes generated/<game>/dsp/ucode_<CRC-32>.cpp
     (tools/dsp_recomp.py), as does each microcode found in a release's main.dol
-    (ucode_m<address>_0000.cpp, dsp_recomp.find_microcode), and dsp/dsp_programs.cpp lists them for the program
+    (ucode_m<address>_0000.cpp, dsp_recomp.find_microcode; when another release has a different one at that address, that one's
+    name ends in its CRC-32), and dsp/dsp_programs.cpp lists them for the program
     (RecompGame_DspPrograms, runtime/cpu/game_dll.cpp). They are added to sources.txt;
     tools/build_game_dll.py builds the dsp/ folder against runtime/audio/dsp_lle/aot/dll_shim."""
     import dsp_recomp
     import struct
+    import zlib
     found = {}
     for r in present:
         d = os.path.join(r.data_dir(), 'dsp_ucode')
@@ -376,12 +378,17 @@ def dsp_microcode(present, gen):
     # and the microcode found in main.dol without running the game (dsp_recomp.find_microcode),
     # so a game's first run has it too: each made from up to a whole instruction RAM, of which
     # the program uses the part the game uploads (aot/dsp_aot.cpp IramLoaded)
+    at = {}     # address -> the microcodes found there: two releases can have the same one, or another one, at one address
     for r in present:
         if isinstance(r, Executable):
             continue
         for addr, words in dsp_recomp.find_microcode(Dol(r.dol())):
-            name = f'Ucode_m{addr:08x}_0000'
-            write_microcode(f'ucode_m{addr:08x}_0000', words, 0, name)
+            words, others = list(words), at.setdefault(addr, [])
+            if words in others:
+                continue
+            tail = f'm{addr:08x}_0000' + (f'_{zlib.crc32(struct.pack(f">{len(words)}H", *words)):08x}' if others else '')
+            others.append(words)
+            write_microcode(f'ucode_{tail}', words, 0, f'Ucode_{tail}')
     for n, path in sorted(found.items()):
         crc_hex, base_hex = n[:-4].split('_', 1)
         data = open(path, 'rb').read()

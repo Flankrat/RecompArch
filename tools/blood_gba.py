@@ -102,6 +102,8 @@ def _read(data):
             pair.append(view[at + 4:at + 4 + n])
             at += 4 + n + 3 & ~3
         files.append((str(pair[0], 'utf-8'), pair[1]))
+    if len(files) < 2:                                  # (the header and the table at least)
+        raise ValueError
     n, = struct.unpack_from('<I', data, at)
     numbers = array.array('I', data[at + 4:])
     if sys.byteorder == 'big':
