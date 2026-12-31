@@ -17,6 +17,7 @@ import tempfile
 import types
 import unittest
 from concurrent.futures import ThreadPoolExecutor
+from unittest import mock
 
 TOOLS = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 ROOT = os.path.dirname(TOOLS)
@@ -26,12 +27,61 @@ TEST = os.path.join(TOOLS, 'dsp_test')
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, TOOLS)
+os.environ.setdefault('RECOMP_GAME', 'brawl')
 from cxx_compiler import find_cxx   # noqa: E402
+import build_generated   # noqa: E402
 import dsp_recomp   # noqa: E402
 from dol import Section   # noqa: E402
 
 CXX = find_cxx()
 CLANG = CXX is not None and 'clang' in os.path.basename(CXX[0])
+
+
+class TwoReleases(unittest.TestCase):
+    """The microcode of a game's releases that are built together (build_generated.dsp_microcode)."""
+
+    def written(self, folder, *releases):
+        """releases: each its {address: words} -> the files that sources.txt lists, and what the program's list names"""
+        with open(os.path.join(folder, 'sources.txt'), 'w', encoding='utf-8'):
+            pass
+        present = [types.SimpleNamespace(data_dir=lambda: os.path.join(folder, 'none'), dol=lambda found=found: found) for found in releases]
+        with mock.patch.object(build_generated, 'Dol', lambda found: found), mock.patch('builtins.print'), \
+                mock.patch.object(dsp_recomp, 'find_microcode', lambda found: list(found.items())):
+            build_generated.dsp_microcode(present, folder)
+        with open(os.path.join(folder, 'sources.txt'), encoding='utf-8') as f:
+            files = f.read().split()
+        with open(os.path.join(folder, 'dsp', 'dsp_programs.cpp'), encoding='utf-8') as f:
+            return files, f.read().count('_Program;')
+
+    def test_at_one_address(self):
+        one, other = [0] * 600 + [0x02DF], [0] * 601 + [0x02DF]
+        with tempfile.TemporaryDirectory() as folder:
+            alone, programs = self.written(folder, {0x80001000: one})
+            self.assertEqual((len(alone), programs), (3, 1))
+            # the same in both: once
+            self.assertEqual(self.written(folder, {0x80001000: one}, {0x80001000: one}), (alone, 1))
+            # not the same: both are there, under names of their own, and a third release with the second's adds nothing
+            both, programs = self.written(folder, {0x80001000: one}, {0x80001000: other}, {0x80001000: other})
+            self.assertEqual((len(both), len(set(both)), programs), (5, 5, 2))
+            self.assertEqual(both[:2], alone[:2])
+            texts = []
+            for name in both[:-1]:
+                with open(os.path.join(folder, *name.split('/')), encoding='utf-8') as f:
+                    texts.append(f.read())
+            self.assertIn('Words[601]', texts[0])
+            self.assertIn('Words[602]', texts[2])
+            if not CLANG:
+                return
+            # and they compile; put together (as far as a linker does that without a program), no name is there twice
+            objects = []
+            for name in both:
+                objects.append(os.path.join(folder, os.path.basename(name) + '.o'))
+                r = subprocess.run([*CXX, '-std=c++20', '-O0', '-w', '-ffreestanding', '-fno-exceptions', '-fno-rtti', '-I' + SHIM, '-I' + LLE,
+                                    '-c', os.path.join(folder, *name.split('/')), '-o', objects[-1]], capture_output=True, text=True)
+                self.assertEqual(r.returncode, 0, r.stderr[-3000:])
+            if sys.platform == 'linux':
+                r = subprocess.run([*CXX, '-r', '-nostdlib', *objects, '-o', os.path.join(folder, 'all.o')], capture_output=True, text=True)
+                self.assertEqual(r.returncode, 0, r.stderr[-3000:])
 
 
 class FindMicrocode(unittest.TestCase):

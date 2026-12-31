@@ -14,6 +14,8 @@ from unittest import mock
 
 TOOLS = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..')
 sys.path.insert(0, TOOLS)
+import blood_gba  # noqa: E402
+import blood_run  # noqa: E402
 from arm import emit_blocks, isa  # noqa: E402
 from gameboy import gba_recomp  # noqa: E402
 from gba_test.make_tests import Maker  # noqa: E402
@@ -194,6 +196,13 @@ class RecompileTest(unittest.TestCase):
             files, _, _ = gba_recomp.recompile(rom, 'x', d)
             self.assertEqual(first, {f: os.stat(f).st_mtime_ns for f in files}, 'nothing may be written again')
             self.assertGreater(len(files), 1)
+
+    def test_a_result_without_its_files_is_not_believed(self):
+        # (the Blood program always writes the header and the table at least)
+        text = lambda t: struct.pack('<I', len(t)) + t.ljust(-(-len(t) // 4) * 4, b'\0')
+        for files in range(4):
+            result = b'ARH1' + struct.pack('<3I', 0, 0, files) + (text(b'a.h') + text(b'// a\n')) * files + struct.pack('<I', 0)
+            self.assertEqual(blood_run.read_result(result, blood_gba._read) is None, files < 2, files)
 
     def test_our_programs_hold_no_picture(self):
         self.assertEqual(Maker(1, 20).program()[4:0xA0], bytes(0x9C))
