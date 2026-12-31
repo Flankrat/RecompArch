@@ -1,28 +1,20 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""EXPERIMENTAL: the GameCube/Wii lifter's hot part in the Blood language (tools/blood/).
+"""The GameCube/Wii (and Wii U) lifter's slow part, done by the Blood program (tools/blood/, tools/blood_run.py).
 
-tools/recomp.py asks bodies() here first. The Blood program translates every function it knows how to,
-on all processor cores, and writes the same text as FuncGen, byte for byte. Whatever is unusual (a
-function with an inserted Gecko code or a game option's writes, a word the Python lifter would refuse)
-is translated by FuncGen as always, and so is everything when the program is missing or fails.
-
-  RECOMP_BLOOD=0        don't use it
-  RECOMP_BLOOD=check    translate everything both ways, and stop at the first difference
-  RECOMP_BLOOD_EXE      the program (default: tools/blood/recomparch-lift[.exe] next to this file)
+tools/recomp.py asks bodies() here first: the program translates every function it knows how to, on all
+processor cores, into the same text as FuncGen. What is unusual (a function with an inserted Gecko code or a
+game option's writes, a word FuncGen would refuse) is translated by FuncGen as always.
 
   python tools/blood_lift.py --help
 """
 import bisect
-import os
 import struct
-import subprocess
 import sys
-import tempfile
 import time
 
-HERE = os.path.dirname(os.path.abspath(__file__))
+import blood_run
+
 OVERRIDE_KINDS = {'OSSaveContext': 1, 'OSLoadContext': 2, 'GameSetjmp': 3, 'GameSetjmp2': 4}
-TIME_LIMIT = 600   # seconds; a run takes about one
 
 
 class LazyEntries:
@@ -64,36 +56,18 @@ class LazyEntries:
         return frozenset(i for i, size in enumerate(self.table[::2]) if size)
 
 
-def program():
-    """The lifter program, or None."""
-    if os.environ.get('RECOMP_BLOOD', '') == '0':
-        return None
-    path = os.environ.get('RECOMP_BLOOD_EXE') or os.path.join(
-        HERE, 'blood', 'recomparch-lift' + ('.exe' if sys.platform == 'win32' else ''))
-    return path if os.path.isfile(path) else None
-
-
-class _Job:
-    """The job file's bytes (tools/blood/job.blood reads them)."""
+class _Job(blood_run.Job):
+    """A PowerPC job: also sections, whose bytes are written once, and texts by address."""
 
     def __init__(self):
-        self.parts, self.blobs, self.blob_index = [], [], {}
-
-    def u32(self, *values):
-        self.parts.append(struct.pack(f'<{len(values)}I', *values))
-
-    def list(self, values):
-        values = list(values)
-        self.u32(len(values), *values)
-
-    def blob_bytes(self, data):
-        return struct.pack('<I', len(data)) + data + bytes(-len(data) % 4)
+        super().__init__()
+        self.blobs, self.blob_index = [], {}
 
     def named(self, table):
         self.u32(len(table))
         for address in sorted(table):
             self.u32(address)
-            self.parts.append(self.blob_bytes(str(table[address]).encode('utf-8')))
+            self.text(table[address])
 
     def section(self, data):
         """The number of a section's bytes; the same bytes are written once."""
@@ -102,6 +76,13 @@ class _Job:
             self.blob_index[key] = len(self.blobs)
             self.blobs.append(data)
         return self.blob_index[key]
+
+    def whole(self):
+        head = blood_run.Job()
+        head.u32(0x314A4C52, len(self.blobs))
+        for data in self.blobs:
+            head.blob(data)
+        return head.data() + self.data()
 
 
 def _write_unit(job, unit, parent, funcs, main_funcs, names, settings):
@@ -139,18 +120,17 @@ def _write_unit(job, unit, parent, funcs, main_funcs, names, settings):
 def hardware_accesses(dol, funcs):
     """tools/native_layers.py scan(): [(function start, address, whether it writes)] of every access through
     a known hardware address, in order; None when the program can't be used."""
-    exe = program()
-    if exe is None:
+    if blood_run.program() is None:
         return None
     job = _Job()
     code = [s for s in dol.text if not (s.embedded or s.container)]
     job.u32(0x31534C52, len(code))
     for s in code:
         job.u32(s.addr)
-        job.parts.append(job.blob_bytes(bytes(s.data)))
+        job.blob(s.data)
     job.list(f['start'] for f in funcs)
     job.list(f['end'] for f in funcs)
-    data = _start(exe, 'hwscan', b''.join(job.parts))
+    data = blood_run.start('hwscan', job.data())
     if data is None or data[:4] != b'RLH1':
         return None
     return [(funcs[i]['start'], address, bool(store)) for i, address, store in struct.iter_unpack('<3I', data[4:])]
@@ -161,43 +141,17 @@ def _python_addresses(unit):
     return sorted(set(getattr(unit, 'inserts', None) or ()) | set(getattr(unit, 'switched', None) or ()))
 
 
-def _run(exe, job):
-    """The program's answer to a job: its bytes, or None (and why, on standard error)."""
-    return _start(exe, 'lift', struct.pack('<2I', 0x314A4C52, len(job.blobs))
-                  + b''.join(job.blob_bytes(bytes(b)) for b in job.blobs) + b''.join(job.parts))
-
-
-def _start(exe, what, data):
-    """Runs the program on a job file's bytes."""
-    with tempfile.TemporaryDirectory(prefix='recomparch_lift_') as folder:
-        source, result = os.path.join(folder, 'job.bin'), os.path.join(folder, 'result.bin')
-        with open(source, 'wb') as fp:
-            fp.write(data)
-        hidden = {'creationflags': subprocess.CREATE_NO_WINDOW} if sys.platform == 'win32' else {}
-        try:
-            run = subprocess.run([exe, what, source, result], capture_output=True, timeout=TIME_LIMIT, **hidden)
-            if run.returncode == 0:
-                with open(result, 'rb') as fp:
-                    return fp.read()
-            why = f'exit code {run.returncode}: {run.stderr.decode("utf-8", "replace").strip()[-300:]}'
-        except (OSError, subprocess.SubprocessError) as e:
-            why = str(e)
-    print(f'blood lifter not used ({why}); the Python one does the work', file=sys.stderr)
-    return None
-
-
 def lift(units, body_type, display_name, settings_of):
     """{(unit number, function start): Body} of what the program translated, or None when it can't be used.
     units: [(unit, parent number, functions, how many of them are main.dol's, {start: name})]."""
-    exe = program()
-    if exe is None:
+    if blood_run.program() is None:
         return None
     job, asked = _Job(), []
     job.u32(len(units))
     for number, (unit, parent, funcs, main_funcs, names) in enumerate(units):
         _write_unit(job, unit, parent, funcs, main_funcs, names, settings_of(unit))
         asked += [(number, unit, f) for f in funcs]
-    data = _run(exe, job)
+    data = blood_run.start('lift', job.whole())
     if data is None:
         return None
     out, at, special = {}, 8, {}
@@ -237,7 +191,7 @@ def bodies(release, make, body_type, display_name, settings_of):
     done = lift(units, body_type, display_name, settings_of)
     if done is None:
         return None
-    check = os.environ.get('RECOMP_BLOOD') == 'check'
+    check = blood_run.checking()
     out, by_python = {}, 0
     for number, (unit, _, funcs, _, _) in enumerate(units):
         for f in funcs:
@@ -267,4 +221,4 @@ def same(python, blood, f):
 
 if __name__ == '__main__':
     print(__doc__)
-    print('program:', program())
+    print('program:', blood_run.program())

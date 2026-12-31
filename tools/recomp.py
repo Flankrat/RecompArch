@@ -21,7 +21,7 @@ import struct
 import sys
 from collections import namedtuple
 
-import blood_lift   # EXPERIMENTAL: the translator's hot part in Blood (falls back to FuncGen)
+import blood_lift   # the translator's hot part in Blood (falls back to FuncGen)
 import region_map
 from dol import Dol, Section
 from game_addrs import release_addrs

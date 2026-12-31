@@ -41,9 +41,9 @@ pub struct Unit {
 }
 
 /// A reading position in the job file.
-struct Reader { at: u64 }
+pub struct Reader { at: u64 }
 
-fn Reader.u32(mut r: Reader, d: [u8]) -> u32 fails { BadJob } {
+pub fn Reader.u32(mut r: Reader, d: [u8]) -> u32 fails { BadJob } {
     if r.at + 4 > d.len() { fail BadJob { at: r.at } }
     let v = std.bytes.load_u32_le(d, r.at)
     r.at += 4
@@ -51,20 +51,20 @@ fn Reader.u32(mut r: Reader, d: [u8]) -> u32 fails { BadJob } {
 }
 
 /// A count of things of at least 4 bytes each, so a damaged one can't ask for endless memory.
-fn Reader.count(mut r: Reader, d: [u8]) -> u64 fails { BadJob } {
+pub fn Reader.count(mut r: Reader, d: [u8]) -> u64 fails { BadJob } {
     let n = r.u32(d)?.to_u64()
     if n * 4 > d.len() - r.at { fail BadJob { at: r.at } }
     n
 }
 
-fn Reader.list(mut r: Reader, d: [u8]) -> Vec<u32> fails { BadJob } {
+pub fn Reader.list(mut r: Reader, d: [u8]) -> Vec<u32> fails { BadJob } {
     let n = r.count(d)?
     let out = Vec.with_capacity<u32>(n)
     for _ in 0..n { out.push(r.u32(d)?) }
     out
 }
 
-fn Reader.blob(mut r: Reader, d: [u8]) -> Span fails { BadJob } {
+pub fn Reader.blob(mut r: Reader, d: [u8]) -> Span fails { BadJob } {
     let len = r.u32(d)?.to_u64()
     if len > d.len() - r.at { fail BadJob { at: r.at } }
     let s = Span { at: r.at, len }
@@ -72,7 +72,7 @@ fn Reader.blob(mut r: Reader, d: [u8]) -> Span fails { BadJob } {
     s
 }
 
-fn Reader.named(mut r: Reader, d: [u8]) -> Named fails { BadJob } {
+pub fn Reader.named(mut r: Reader, d: [u8]) -> Named fails { BadJob } {
     let n = r.count(d)?
     let out = Named { addrs: Vec.with_capacity(n), texts: Vec.with_capacity(n) }
     for _ in 0..n {
@@ -82,7 +82,7 @@ fn Reader.named(mut r: Reader, d: [u8]) -> Named fails { BadJob } {
     out
 }
 
-fn Reader.unit(mut r: Reader, d: [u8], blobs: Vec<Span>) -> Unit fails { BadJob } {
+pub fn Reader.unit(mut r: Reader, d: [u8], blobs: Vec<Span>) -> Unit fails { BadJob } {
     let flags = r.u32(d)?
     let reloc_index = r.u32(d)?
     let canon_lo = r.u32(d)?

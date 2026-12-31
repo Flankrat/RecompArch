@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// RecompArch's GameCube/Wii lifter in Blood (experimental). tools/blood_lift.py starts it; the Python
+// RecompArch's GameCube/Wii lifter in Blood. tools/blood_lift.py starts it; the Python
 // lifter (tools/recomp.py) stays the reference, and translates every function this one hands back.
 namespace lift
 

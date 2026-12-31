@@ -520,7 +520,7 @@ def stage_project_files(dest):
     with open(names, 'w', encoding='utf-8', newline='\n') as f:
         f.write('\n'.join(code_stamp.scan_overrides(REPO)) + '\n')
     files.append(code_stamp.KIT_OVERRIDES)
-    # EXPERIMENTAL: the Blood lifter (tools/blood_lift.py), when it was built, and its licences
+    # the Blood lifter (tools/blood_lift.py), when it was built, and its licences
     for name in ('recomparch-lift.exe', 'recomparch-lift', 'blood-LICENSE.txt', 'blood-THIRD-PARTY-NOTICES.md'):
         if os.path.isfile(os.path.join(TOOLS, 'blood', name)):
             rel = ('licenses/' if name.startswith('blood-') else 'tools/blood/') + name

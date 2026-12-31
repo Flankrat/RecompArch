@@ -41,7 +41,7 @@ if __name__ == '__main__' and ('-h' in sys.argv or '--help' in sys.argv):
     print(__doc__)
     sys.exit(0)
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import blood_lift   # noqa: E402  (EXPERIMENTAL)
+import blood_lift   # noqa: E402
 from dol import Dol   # noqa: E402
 
 # The layers: the SDK libraries (name prefixes in sdk_libs.txt) and the hardware blocks
@@ -167,7 +167,7 @@ _last_accesses = [None, None, None]
 
 
 def _accesses(dol, funcs):
-    """EXPERIMENTAL: the accesses of a program found by the Blood program (tools/blood_lift.py), the last
+    """the accesses of a program found by the Blood program (tools/blood_lift.py), the last
     program's kept: scan() is asked several times about the same one. None: use the Python walk."""
     if _last_accesses[0] != dol.raw or _last_accesses[1] != funcs:
         found = blood_lift.hardware_accesses(dol, funcs)
