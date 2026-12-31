@@ -1,0 +1,1051 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Follows one function from its start (tools/arm/flow.py Function and Finder). Names are flow.py's, and so are the reasons
+// for what is done: they are told there.
+namespace arm
+
+const HISTORY: u32 = 24
+const MAX_TABLE: i64 = 1024
+const PROLOGUE: u64 = 6
+
+/// Function.guesses
+pub const G_LOST: i64 = 0
+pub const G_NO_LIMIT: i64 = 1
+pub const G_ROW: i64 = 2
+pub const G_LABELS: i64 = 3
+/// Function.bad
+pub const B_NOTHING: i64 = 0
+pub const B_ODD: i64 = 1
+/// Function.cuts' key for the unwinder (Python's None)
+pub const UNWINDER: i64 = -1
+
+/// The addresses in calls, tails and so on that something goes to are keys (sets.blood).
+pub struct Func {
+    entry: i64, thumb: bool,
+    at: Ints, code: Vec<Insn>,
+    /// the condition an IT gives an instruction, + 1; 0 for none
+    it: Vec<u8>,
+    labels: Ints, tables: Lists, calls: Dict, tails: Dict, falls: Dict, links: Ints, unknown: Ints, bad: Dict,
+    literals: Ints, data: Ints, made: Ints, fixed: Lists, lost: Ints, pads: Ints, doors: Ints, cuts: Lists, far: Ints, backs: Ints, guesses: Dict,
+}
+
+pub fn Func.new(entry: i64, thumb: bool) -> Func {
+    Func {
+        entry, thumb, at: Ints.new(), code: [], it: [], labels: Ints.new(), tables: Lists.new(), calls: Dict.new(), tails: Dict.new(),
+        falls: Dict.new(), links: Ints.new(), unknown: Ints.new(), bad: Dict.new(), literals: Ints.new(), data: Ints.new(), made: Ints.new(),
+        fixed: Lists.new(), lost: Ints.new(), pads: Ints.new(), doors: Ints.new(), cuts: Lists.new(), far: Ints.new(), backs: Ints.new(),
+        guesses: Dict.new(),
+    }
+}
+
+@inline
+pub fn Func.key(f: Func) -> i64 { key(f.entry, f.thumb) }
+
+/// Every function it calls or goes on in.
+pub fn Func.leaves_to(f: Func) -> Vec<i64> {
+    let out = Vec.with_capacity<i64>(f.calls.vals.len() + f.tails.vals.len() + f.falls.vals.len())
+    for k in f.calls.vals { out.push(k) }
+    for k in f.tails.vals { out.push(k) }
+    for k in f.falls.vals { out.push(k) }
+    for cut in f.cuts.vals { for k in cut { out.push(k) } }
+    out
+}
+
+/// The address behind instruction number n if the code goes on there, else -1.
+pub fn Func.next(f: Func, n: u64) -> i64 {
+    let i = f.code[n]
+    let at = f.at.keys[n]
+    if i.flow == FL_NONE && i.op != OP_UNDEF && i.op != OP_BKPT && i.op != OP_COP && i.op != OP_COP2 { return at + i.size.to_i64() }
+    let ends = !i.conditional() && (i.flow == FL_JUMP || i.flow == FL_RETURN || i.flow == FL_COMPUTED || i.flow == FL_TABLE) && !f.links.has(at)
+    let traps = (i.op == OP_UNDEF || i.op == OP_BKPT || i.op == OP_COP || i.op == OP_COP2) && i.cond == ALWAYS
+    if ends || traps || ((i.flow == FL_CALL || i.flow == FL_CALLX) && f.tables.find(at) != NOWHERE) || f.lost.has(at) || f.far.has(at) { return -1 }
+    at + i.size.to_i64()
+}
+
+pub fn Func.end(f: Func) -> i64 {
+    if f.code.len() == 0 { return f.entry }
+    let last: u64 = 0
+    for n in 0..f.code.len() { if f.at.keys[n] > f.at.keys[last] { last = n } }
+    f.at.keys[last] + f.code[last].size.to_i64()
+}
+
+// ---------------------------------------------------------------- what an instruction looks like
+
+/// The instructions ARM keeps undefined for good (UDF).
+fn Insn.is_trap(i: Insn) -> bool { i.op == OP_UNDEF && (if i.size == 4 { i.word & 0x0FF0_00F0 == 0x07F0_00F0 } else { i.word >> 8 == 0xDE }) }
+
+fn Insn.is_ordinary(i: Insn) -> bool { (i.regular && i.op != OP_BL_PREFIX && i.op != OP_BL_SUFFIX && i.op != OP_BLX_PAIR) || i.is_trap() }
+
+fn is_filler(word: u32) -> bool { word == 0 || word == 0x46C0 || word == 0xBF00 || word == 0xE1A0_0000 || word == 0xE320_F000 }
+
+/// How many bytes of filler are at an address: 0, 2 or 4.
+pub fn filler_at(m: Image, at: i64) -> i64 {
+    if at & 2 == 0 {
+        let w = m.read(at, 4, ANY)
+        if w == 0 || w == 0xE1A0_0000 || w == 0xE320_F000 { return 4 }
+    }
+    let h = m.read(at, 2, ANY)
+    if h == 0x46C0 || h == 0xBF00 || (at & 2 != 0 && h == 0) { 2 } else { 0 }
+}
+
+pub fn Insn.saves_return(i: Insn) -> bool {
+    if i.none() || i.rn != SP || i.cond != ALWAYS || !i.regular { return false }
+    if i.op == OP_STM { return i.reglist >> 14 & 1 != 0 }
+    i.op == OP_STR && i.rd == LR && i.mem_size == 4 && i.m(M_WRITEBACK) && !i.m(M_ADD)
+}
+
+pub fn Insn.starts_like_one(i: Insn) -> bool {
+    !i.none() && i.regular && i.cond == ALWAYS && (i.saves_return() || (i.op == OP_BX && i.rm == LR))
+}
+
+// ---------------------------------------------------------------- the finder
+
+/// An instruction on the way to a computed jump; taken: 0 it isn't known, 1 no, 2 yes.
+@derive(Copy)
+pub struct Hist { at: i64, i: Insn, taken: u8 }
+
+/// The same while a function is followed: ways that part share their beginning. code: its number in Func.code.
+@derive(Copy)
+struct Node { at: i64, code: u32, taken: u8, before: u32, len: u32 }
+
+/// What _limit() and _masked() find out: the values a register can have before (after) history[place]; -1: the last one.
+struct Limit { place: i64, register: u8, count: i64, listed: Vec<i64>, after: bool }
+
+pub struct Finder {
+    m: Image, arch: u32,
+    helpers: Map<i64, u8>,
+    /// address of a function -> places inside it that only exceptions lead to
+    pads: Map<i64, Vec<i64>>,
+    labels: Map<i64, Vec<i64>>, label_words: Lists, borrowed: Set<i64>, borders: Set<i64>,
+    answers: Map<i64, bool>, pieces: Map<i64, bool>,
+    endless: bool,
+    // of the function that is followed
+    known: Map<i64, [i64; 16]>, varied: Ints, histories: Map<i64, Vec<Hist>>, tables_read: Vec<i64>,
+}
+
+pub fn Finder.new(move m: Image, arch: u32) -> Finder {
+    Finder {
+        m, arch, helpers: Map.new(), pads: Map.new(), labels: Map.new(), label_words: Lists.new(), borrowed: Set.new(), borders: Set.new(),
+        answers: Map.new(), pieces: Map.new(), endless: false, known: Map.new(), varied: Ints.new(), histories: Map.new(), tables_read: [],
+    }
+}
+
+@inline
+pub fn Finder.at(fi: Finder, a: i64, thumb: bool) -> Insn { fi.m.decode(a, thumb, fi.arch) }
+
+/// The instruction under an IT condition.
+fn within(i: Insn, cond: u8) -> Insn {
+    let quiet = i.sets_flags && i.size == 2 && !i.in_set(COMPARES)
+    Insn { cond, sets_flags: i.sets_flags && !quiet, ..i }
+}
+
+/// Follows a function from its start. starts: the known starts of functions of the same state.
+pub fn Finder.walk(mut fi: Finder, entry: i64, thumb: bool, starts: [i64]) -> Func fails { Refuse } {
+    let barred = Ints.new()
+    fi.varied = Ints.new()
+    fi.known = Map.new()
+    loop {
+        let f = fi.follow(entry, thumb, starts, barred)?
+        let joined = false
+        for n in 0..f.fixed.vals.len() {
+            let shown: view Vec<i64> = f.fixed.vals[n]
+            for k in 1..shown.len() {
+                if f.labels.has(shown[k]) {
+                    fi.varied.add(f.fixed.keys.keys[n])
+                    joined = true
+                    break
+                }
+            }
+        }
+        if joined { continue }
+        let wrong = false
+        for a in f.literals.keys {
+            if (f.at.has(a) || (thumb && f.at.has(a + 2))) && !barred.has(a) {
+                barred.add(a)
+                wrong = true
+            }
+        }
+        if !wrong && !fi.explain(f)? { return f }
+    }
+}
+
+/// _explain: True if something new is known for one of the jumps nobody could tell.
+fn Finder.explain(mut fi: Finder, f: Func) -> bool fails { Refuse } {
+    let jumps: Vec<i64> = []
+    for at in fi.histories.keys_view() {
+        if f.at.has(at) && (f.unknown.has(at) || fi.known.contains(at)) { jumps.push(at) }
+    }
+    if jumps.len() == 0 { return false }
+    let held = constants(fi.m, f)?
+    let news = false
+    for at in jumps {
+        let first = match fi.histories.get_view(at) { .Some(h) => h[0].at, .None => fail Refuse { at } }
+        let place = f.at.find(first)
+        if place == NOWHERE || !held.have[place.to_u64()] { continue }
+        let now = held.regs[place.to_u64()]
+        let changed = true
+        if fi.known.get_cloned(at) is .Some(old) {
+            changed = false
+            for n in 0..16u64 {
+                if now[n] != old[n] { now[n] = UNKNOWN }
+                if now[n] != old[n] { changed = true }
+            }
+        } else {
+            let any = false
+            for n in 0..16u64 { if now[n] != UNKNOWN { any = true } }
+            if !any { continue }
+        }
+        if changed {
+            fi.known.insert(at, now)
+            news = true
+        }
+    }
+    news
+}
+
+/// What the registers hold before each instruction of a function, by the instruction's number.
+pub struct Held { have: Vec<bool>, regs: Vec<[i64; 16]> }
+
+pub fn constants(m: Image, f: Func) -> Held fails { Refuse } {
+    let held = Held { have: Vec.filled(f.code.len(), false), regs: Vec.filled(f.code.len(), NO_REGS) }
+    let todo: Vec<u64> = []
+    let first = f.at.find(f.entry)
+    if first != NOWHERE { held.have[first.to_u64()] = true; todo.push(first.to_u64()) }
+    for p in f.pads.keys {
+        let k = f.at.find(p)
+        if k != NOWHERE && !held.have[k.to_u64()] { held.have[k.to_u64()] = true; todo.push(k.to_u64()) }
+    }
+    let onward: Vec<i64> = []
+    while todo.try_pop() is .Some(n) {
+        let i = f.code[n]
+        let at = f.at.keys[n]
+        let t = Tracer.new(held.regs[n])
+        let gone: u32 = 0
+        if i.flow != FL_NONE && f.far.has(at) { gone = 1 << 14 }
+        else if i.calls() || i.flow == FL_EXCEPTION || (i.flow != FL_NONE && f.links.has(at)) { gone = 0x500F }
+        else if i.flow != FL_NONE || i.cond != ALWAYS { gone = i.writes.to_u32() }
+        else {
+            t.step(m, i, at, f.thumb)?
+        }
+        for r in 0..15u64 { if gone >> r.to_u32() & 1 != 0 { t.r[r] = UNKNOWN } }
+        onward.clear()
+        onward.push(f.next(n))
+        let table = if i.flow == FL_NONE { NOWHERE } else { f.tables.find(at) }
+        if table != NOWHERE { for to in f.tables.vals[table.to_u64()] { onward.push(to) } }
+        if i.flow == FL_JUMP || (i.flow != FL_NONE && f.far.has(at)) { onward.push(at_of(target_of(i, at, f.thumb))) }
+        for to in onward {
+            let k32 = if to < 0 { NOWHERE } else { f.at.find(to) }
+            if k32 == NOWHERE { continue }
+            let k = k32.to_u64()
+            if !held.have[k] {
+                held.have[k] = true
+                held.regs[k] = t.r
+                todo.push(k)
+                continue
+            }
+            let changed = false
+            for r in 0..16u64 {
+                if held.regs[k][r] != t.r[r] && held.regs[k][r] != UNKNOWN {
+                    held.regs[k][r] = UNKNOWN
+                    changed = true
+                }
+            }
+            if changed { todo.push(k) }
+        }
+    }
+    held
+}
+
+/// The way that a node ends, as a list.
+fn history_of(nodes: Vec<Node>, last: u32, f: Func) -> Vec<Hist> {
+    let n = nodes[last.to_u64()].len
+    let out = Vec.with_capacity<Hist>(n.to_u64())
+    let k = last
+    for _ in 0..n {
+        let x = nodes[k.to_u64()]
+        out.push(Hist { at: x.at, i: f.code[x.code.to_u64()], taken: x.taken })
+        k = x.before
+    }
+    out.reverse()
+    out
+}
+
+/// One step more; at most HISTORY are kept before it.
+fn add_node(mut nodes: Vec<Node>, before: u32, at: i64, code: u32) -> u32 {
+    let len = std.num.min(nodes[before.to_u64()].len, HISTORY) + 1
+    nodes.push(Node { at, code, taken: 0, before, len })
+    (nodes.len() - 1).to_u32()
+}
+
+/// The same way with its last step's `taken` said.
+fn taken_node(mut nodes: Vec<Node>, last: u32, taken: u8) -> u32 {
+    nodes.push(Node { taken, ..nodes[last.to_u64()] })
+    (nodes.len() - 1).to_u32()
+}
+
+@inline
+fn is_start(starts: [i64], a: i64) -> bool {
+    let k = lower(starts, a)
+    k < starts.len() && starts[k] == a
+}
+
+/// A jump back before the start, or to or past another function's start, goes to another function.
+@inline
+fn leaves(starts: [i64], entry: i64, target: i64) -> bool {
+    if target < entry { return true }
+    let k = upper(starts, entry)
+    k < starts.len() && starts[k] <= target
+}
+
+fn Finder.follow(mut fi: Finder, entry: i64, thumb: bool, starts: [i64], barred: Ints) -> Func fails { Refuse } {
+    let f = Func.new(entry, thumb)
+    fi.histories = Map.new()
+    let nodes: Vec<Node> = [Node { at: 0, code: 0, taken: 0, before: 0, len: 0 }]
+    let todo: Vec<(i64, u32)> = [(entry, 0)]
+    if fi.pads.get_cloned(entry) is .Some(pads) {
+        for pad in pads {
+            if !leaves(starts, entry, pad) {
+                f.pads.add(pad)
+                f.labels.add(pad)
+                todo.push((pad, 0))
+            } else { f.cuts.add(UNWINDER, key(pad, thumb)) }
+        }
+    }
+    while todo.try_pop() is .Some(place) {
+        let at = place.0
+        let way = place.1
+        let it: u32 = 0
+        let it_count: u8 = 0
+        let met = false                             // it came to code that is known already
+        loop {
+            if f.at.has(at) { met = true; break }
+            if at != entry && is_start(starts, at) {
+                if nodes[way.to_u64()].len == 0 { fail Refuse { at } }
+                f.falls.set(nodes[way.to_u64()].at, key(at, thumb))     // runs on into the next function
+                break
+            }
+            let i = fi.at(at, thumb)
+            let under: u8 = 0
+            if it_count != 0 {
+                if !i.none() {
+                    under = (it & 15).to_u8() + 1
+                    i = within(i, (it & 15).to_u8())
+                }
+                it_count -= 1
+                it = it >> 8
+            }
+            // (behind a call only if the call was made: a jump written as BL leads here without one)
+            let last = nodes[way.to_u64()]
+            if last.len != 0 && last.taken != 2 {
+                let before = last
+                let behind = at
+                let k = way
+                for _ in 0..last.len {              // (over filler, up to a call)
+                    let x = nodes[k.to_u64()]
+                    let xi: view Insn = f.code[x.code.to_u64()]
+                    if x.at + xi.size.to_i64() != behind || !(xi.flow != FL_NONE || is_filler(xi.word)) { break }
+                    before = x
+                    behind = x.at
+                    if xi.flow != FL_NONE { break }
+                    k = x.before
+                }
+                let b = f.code[before.code.to_u64()]
+                if b.calls() && b.cond == ALWAYS && before.at + b.size.to_i64() <= at
+                    && (i.none() || !i.is_ordinary() || barred.has(at) || fi.other_begins(at, thumb)
+                        || (i.size == 4 && i.word >> 24 == 0 && !fi.answers_in_flags(f.calls.get(before.at)))) {
+                    f.guesses.set(before.at, G_LOST)
+                    f.lost.add(before.at)
+                    break
+                }
+            }
+            if i.none() || !i.is_ordinary() {
+                f.bad.set(at, if i.none() { B_NOTHING } else { B_ODD })
+                break
+            }
+            let number = f.at.add(at).to_u32()
+            f.code.push(i)
+            f.it.push(under)
+            if i.op == OP_IT { it = i.it; it_count = i.it_count }
+            way = add_node(mut nodes, way, at, number)
+            literal(mut f, at, i, thumb)
+            let after = at + i.size.to_i64()
+            let flow = i.flow
+            if flow == FL_NONE {
+                at = after
+                continue
+            }
+            let target = target_of(i, at, thumb)
+            let far = false
+            if flow == FL_CALL && thumb && fi.helper(target) == H_NONE && fi.is_piece(at_of(target)) {
+                f.far.add(at)
+                far = true
+            }
+            if flow == FL_JUMP || far {
+                if leaves(starts, entry, at_of(target)) { f.tails.set(at, target) }
+                else {
+                    f.labels.add(at_of(target))
+                    todo.push((at_of(target), taken_node(mut nodes, way, 2)))
+                }
+                if far { break }
+            } else if flow == FL_CALL || flow == FL_CALLX {
+                f.calls.set(at, target)
+                let helper = fi.helper(target)
+                if helper != H_NONE {
+                    if !fi.table(mut f, at, history_of(nodes, way, f), mut todo, starts, helper)? { f.unknown.add(at) }
+                    break
+                }
+            } else if (flow == FL_COMPUTED || flow == FL_TABLE) && fi.links(history_of(nodes, way, f), after, thumb)? { f.links.add(at) }
+            else if flow == FL_COMPUTED && from_stack(history_of(nodes, way, f)) { f.backs.add(at) }
+            else if (flow == FL_COMPUTED || flow == FL_TABLE) && !fi.table(mut f, at, history_of(nodes, way, f), mut todo, starts, H_NONE)? { f.unknown.add(at) }
+            else if flow == FL_EXCEPTION {
+                if (i.op == OP_UNDEF || i.op == OP_BKPT || i.op == OP_COP || i.op == OP_COP2) && i.cond == ALWAYS { break }
+            }
+            if !i.conditional() && !i.calls() && flow != FL_EXCEPTION && !f.links.has(at) { break }
+            way = taken_node(mut nodes, way, 1)
+            at = after
+        }
+        if met { fi.second_way(mut f, at, mut nodes, way, mut todo, starts)? }
+    }
+    f
+}
+
+/// _second_way: a computed jump that was reached first on a way without the comparison.
+fn Finder.second_way(mut fi: Finder, mut f: Func, from: i64, mut nodes: Vec<Node>, from_way: u32, mut todo: Vec<(i64, u32)>, starts: [i64]) fails { Refuse } {
+    let at = from
+    let way = from_way
+    if f.unknown.len() == 0 { return }
+    for _ in 0..HISTORY {
+        let n = f.at.find(at)
+        let i = f.code[n.to_u64()]
+        way = add_node(mut nodes, way, at, n)
+        if i.flow != FL_NONE { break }
+        at += i.size.to_i64()
+        if !f.at.has(at) { return }
+    }
+    if !f.unknown.has(at) { return }
+    let call = if f.calls.keys.has(at) { fi.helper(f.calls.get(at)) } else { H_NONE }
+    if fi.table(mut f, at, history_of(nodes, way, f), mut todo, starts, call)? { f.unknown.remove(at) }
+}
+
+/// _from_stack: whether a BX goes where a word just taken from the stack says.
+fn from_stack(history: Vec<Hist>) -> bool {
+    let jump = history[history.len() - 1].i
+    if jump.op != OP_BX || jump.rm == PC || jump.rm == SP { return false }
+    let k = history.len() - 1
+    while k > 0 {
+        k -= 1
+        let i = history[k].i
+        if i.flow != FL_NONE { return false }
+        if i.writes.to_u32() & bit(jump.rm) != 0 { return i.op == OP_LDM && i.rn == SP && i.m(M_WRITEBACK) && i.cond == ALWAYS }
+    }
+    false
+}
+
+/// _links: MOV LR, PC (or ADD LR, PC, #n) right before a computed jump: that is a call.
+fn Finder.links(fi: Finder, history: Vec<Hist>, after: i64, thumb: bool) -> bool fails { Refuse } {
+    if history.len() < 2 { return false }
+    let h = history[history.len() - 2]
+    if h.i.rd != LR || (h.i.op != OP_MOV && h.i.op != OP_ADD) { return false }
+    let t = Tracer.new(NO_REGS)
+    t.step(fi.m, h.i, h.at, thumb)?
+    t.r[14] == after | (if thumb { 1i64 } else { 0i64 })
+}
+
+fn literal(mut f: Func, at: i64, i: Insn, thumb: bool) {
+    let base = pc_at(at, thumb) & (if thumb { ~3i64 } else { ~0i64 })
+    if i.op == OP_ADR || ((i.op == OP_ADD || i.op == OP_SUB) && i.rn == PC && i.rm == NO && i.rd != PC) {
+        f.made.add(if i.op == OP_SUB { base - i.imm } else { base + i.imm })
+    }
+    if i.m(M_HAS) && i.rn == PC && i.rm == NO && !i.m(M_STORE) {
+        let _ = f.literals.add(base + (if i.m(M_ADD) { i.imm } else { -i.imm }))
+    }
+}
+
+// ---------------------------------------------------------------- jumps written as calls
+
+/// _is_piece: whether a place that Thumb code goes to with BL lies inside a function, so that the BL is a jump.
+fn Finder.is_piece(mut fi: Finder, start: i64) -> bool {
+    if fi.arch & A_THUMB2 != 0 { return false }
+    if fi.pieces.get_cloned(start) is .Some(known) { return known }
+    let answer = !fi.begins(start, true) && fi.gives_back(start)
+    fi.pieces.insert(start, answer)
+    answer
+}
+
+const NO_DEPTH: i64 = -0x4000_0000_0000_0000
+
+/// A place in _gives_back's search: LR was overwritten; bytes of stack given back; registers with a word from the stack or the pool.
+@derive(Copy, Eq, Hash)
+struct Place { at: i64, gone: bool, depth: i64, popped: u32 }
+
+fn Finder.gives_back(fi: Finder, start: i64) -> bool {
+    let todo: Vec<Place> = [Place { at: start, gone: false, depth: 0, popped: 0 }]
+    let seen: Set<Place> = Set.new()
+    let lost = false
+    let returns = false
+    while seen.len() < 20000 {
+        let .Some(p) = todo.try_pop() else { break }
+        if !seen.insert(p) { continue }
+        let i = fi.at(p.at, true)
+        if i.none() || !i.is_ordinary() { continue }
+        let above = p.depth == NO_DEPTH || p.depth > 0
+        if i.flow == FL_COMPUTED && (i.op == OP_BX || i.op == OP_MOV) {
+            if above && p.popped >> i.rm.to_u32() & 1 != 0 { return true }
+            if !p.gone && p.popped >> 16 >> i.rm.to_u32() & 1 != 0 { returns = true }
+            continue
+        }
+        if i.flow == FL_RETURN {
+            if i.rn == SP {
+                if p.depth == NO_DEPTH || p.depth + 4 * i.mem_count.to_i64() > 0 { return true }
+            } else if !p.gone { returns = true }
+            continue
+        }
+        if i.reads() >> 14 & 1 != 0 || (i.op == OP_STM && i.reglist >> 14 & 1 != 0) {
+            if !p.gone { returns = true }
+            continue
+        }
+        let depth = p.depth
+        let known = depth != NO_DEPTH
+        let writes = i.writes.to_u32()
+        if i.rn == SP && (i.op == OP_STM || i.op == OP_LDM) {
+            if known { depth += (if i.op == OP_LDM { 4i64 } else { -4i64 }) * i.mem_count.to_i64() }
+        } else if (i.op == OP_ADD || i.op == OP_SUB) && i.rd == SP && i.rn == SP && i.has_imm {
+            if known { depth += if i.op == OP_ADD { i.imm } else { -i.imm } }
+        } else if writes >> 13 & 1 != 0 { depth = NO_DEPTH }
+        let popped = if i.op == OP_LDM && i.rn == SP { p.popped & ~(writes << 16) | i.reglist.to_u32() } else { p.popped & ~(writes | writes << 16) }
+        if i.op == OP_LDR && i.rn == PC && i.rm == NO && i.rd != NO { popped |= 1u32 << 16 << i.rd.to_u32() }
+        let gone = p.gone
+        if i.calls() {
+            if !gone { lost = true }
+            gone = true
+            popped &= 0x0FF0_0FF0
+            if i.flow == FL_CALL {
+                let to = at_of(target_of(i, p.at, true))
+                if !fi.begins(to, true) { todo.push(Place { at: to, gone, depth, popped }) }
+            }
+        } else if i.flow == FL_JUMP { todo.push(Place { at: at_of(target_of(i, p.at, true)), gone, depth, popped }) }
+        else if (i.flow != FL_NONE && i.flow != FL_EXCEPTION) || i.op == OP_UNDEF || i.op == OP_BKPT || i.op == OP_COP || i.op == OP_COP2 { continue }
+        if i.flow != FL_JUMP || i.cond != ALWAYS { todo.push(Place { at: p.at + i.size.to_i64(), gone, depth, popped }) }
+    }
+    lost && !returns && seen.len() < 20000
+}
+
+// ---------------------------------------------------------------- switches
+
+pub const H_NONE: u8 = 0
+pub const H_LIMITS: u8 = 1
+pub const H_LIMITED: u8 = 2
+const H_READS: u8 = 3
+
+/// _helper: whether a call's target reads the words behind the call.
+fn Finder.helper(mut fi: Finder, target: i64) -> u8 {
+    if fi.helpers.get_cloned(target) is .Some(known) { return known }
+    let address = at_of(target)
+    let thumb = thumb_of(target)
+    let found = H_NONE
+    let held: u32 = 1 << 14
+    let number: u32 = 1
+    for _ in 0..12 {
+        let i = fi.at(address, thumb)
+        if i.none() || !i.regular { break }
+        if i.op == OP_LDR && i.rn == LR { found = H_LIMITS; break }
+        if i.op == OP_BX && i.rm == PC {            // (Thumb stepping over into ARM code)
+            address = pc_at(address, thumb) & ~3i64
+            thumb = false
+            continue
+        }
+        let n = bit(i.rn)
+        let m = bit(i.rm)
+        let writes = i.writes.to_u32()
+        if i.op == OP_LDR && found == H_NONE && i.rm != NO && ((held & n != 0 && number & m != 0) || (number & n != 0 && held & m != 0)) { found = H_READS }
+        else if i.flow != FL_NONE || writes >> 14 & 1 != 0 {
+            found = if found != H_NONE && (i.op == OP_ADD || i.op == OP_MOV) && i.rd == LR { H_LIMITED } else { H_NONE }
+            break
+        } else if i.op == OP_STM && i.reglist >> 14 & 1 != 0 { break }
+        let gone = writes & 0x7FFF
+        let kept = (i.op == OP_MOV && held & m != 0) || ((i.op == OP_ADD || i.op == OP_SUB || i.op == OP_BIC) && held & n != 0 && i.rm == NO)
+        held = if kept { held | gone } else { held & ~gone }
+        number = if i.op == OP_MOV && number & m != 0 { number | gone } else { number & ~gone }
+        address += i.size.to_i64()
+    }
+    if found == H_READS { found = H_NONE }
+    fi.helpers.insert(target, found)
+    found
+}
+
+/// _other_begins: whether a function in the other state begins here.
+fn Finder.other_begins(fi: Finder, at: i64, thumb: bool) -> bool {
+    if fi.arch & A_THUMB == 0 { return false }
+    if fi.borders.contains(key(at, !thumb)) { return true }
+    if thumb {
+        if at & 3 != 0 || !fi.at(at, false).saves_return() { return false }
+        let behind = fi.at(at + 2, true)
+        return behind.none() || !behind.is_ordinary()
+    }
+    let first = fi.m.read(at, 2, CODE)
+    if first < 0 || first >> 8 != 0xB5 { return false }
+    let second = fi.m.read(at + 2, 2, CODE)
+    second < 0 || second >> 12 < 14
+}
+
+/// _answers_in_flags: whether a function gives its answer in the flags.
+fn Finder.answers_in_flags(mut fi: Finder, target: i64) -> bool {
+    if target < 0 { return false }
+    if fi.answers.get_cloned(target) is .Some(known) { return known }
+    let todo: Vec<(i64, bool)> = [(target, false)]
+    let seen: Set<i64> = Set.new()
+    let found = false
+    while !found && seen.len() < 500 {
+        let .Some(p) = todo.try_pop() else { break }
+        if !seen.insert(p.0 << 1 | (if p.1 { 1i64 } else { 0i64 })) { continue }
+        let at = at_of(p.0)
+        let thumb = thumb_of(p.0)
+        let asked = p.1
+        let i = fi.at(at, thumb)
+        if i.none() || !i.is_ordinary() { continue }
+        if i.flow == FL_RETURN && i.cond == ALWAYS {
+            found = asked
+            continue
+        }
+        if i.in_set(COMPARES) || i.op == OP_MSR { asked = true }
+        else if i.cond != ALWAYS || i.sets_flags || i.calls() { asked = false }
+        if i.flow == FL_JUMP { todo.push((target_of(i, at, thumb), asked)) }
+        if i.cond != ALWAYS || i.flow == FL_NONE || i.calls() { todo.push((key(at + i.size.to_i64(), thumb), asked)) }
+    }
+    fi.answers.insert(target, found)
+    found
+}
+
+/// _table: works out where a computed jump can go, and follows it. False if it can't be told.
+fn Finder.table(mut fi: Finder, mut f: Func, at: i64, history: Vec<Hist>, mut todo: Vec<(i64, u32)>, starts: [i64], call: u8) -> bool fails { Refuse } {
+    let varied = fi.varied.has(at)
+    if call == H_NONE && !varied {
+        let to = fi.trace(f.thumb, history.view_of(), -2, 0, 0, false, NO_REGS)?
+        if to >= 0 && fi.m.is_code(at_of(to)) {
+            f.tails.set(at, to)                     // always the same place: a jump too far for a branch
+            for n in 1..=history.len() {
+                let part = history.view_of()[history.len() - n..]
+                if fi.trace(f.thumb, part, -2, 0, 0, false, NO_REGS)? == to {
+                    let shown: Vec<i64> = []
+                    for h in part { shown.push(h.at) }
+                    f.fixed.set(at, move shown)
+                    break
+                }
+            }
+            return true
+        }
+    }
+    fi.histories.insert(at, history.clone())
+    let limits: Vec<Limit> = []
+    let limited = fi.limit(f.thumb, history, call == H_LIMITS)?
+    let limited_register: u8 = NO
+    if limited is .Some(l) {
+        limited_register = l.register
+        limits.push(l.clone())
+    }
+    if call != H_LIMITS { fi.masked(f.thumb, history, mut limits)? }
+    let last = history[history.len() - 1].i
+    let by_distance = last.op == OP_TBB || last.op == OP_TBH
+    let targets: Vec<i64> = []
+    let cut: Vec<i64> = []
+    let known = fi.known.get_cloned(at) ?? NO_REGS
+    for l in limits {
+        if l.listed.len() != 0 {
+            targets.clear()
+            cut.clear()
+            if !varied { targets = fi.steps(mut f, at, history, l, starts)? }
+            if targets.len() != 0 { break }
+            continue
+        }
+        fi.targets(mut f, history, l, starts, known, mut targets, mut cut)?
+        if targets.len() != 0 { break }
+        if cut.len() != 0 && by_distance {          // (all of its places lie behind another function's start)
+            f.cuts.set(at, with_state(cut, f.thumb))
+            return true
+        }
+    }
+    if targets.len() == 0 {
+        if call != H_NONE { return false }
+        let guess = G_NO_LIMIT
+        fi.unlimited(mut f, history, starts, mut targets, mut cut)?
+        if targets.len() == 0 {
+            guess = G_ROW
+            let row = fi.row(f, history, starts, limited_register)?
+            parted(f, row, starts, mut targets, mut cut)
+        }
+        if targets.len() == 0 && fi.labels.get_cloned(f.key()) is .Some(places) {
+            guess = G_LABELS
+            if fi.borrowed.contains(f.key()) { f.unknown.add(at) }
+            parted(f, places, starts, mut targets, mut cut)
+        }
+        if targets.len() != 0 { f.guesses.set(at, guess) }
+    }
+    if cut.len() != 0 { f.cuts.set(at, with_state(cut, f.thumb)) }
+    if targets.len() == 0 { return false }
+    for t in targets {
+        f.labels.add(t)
+        todo.push((t, 0))
+    }
+    f.tables.set(at, move targets)
+    true
+}
+
+fn with_state(places: Vec<i64>, thumb: bool) -> Vec<i64> {
+    let out: Vec<i64> = []
+    for p in places { out.push(key(p, thumb)) }
+    out
+}
+
+/// _parted: the places in this function, and those before its start or past another one's, each once.
+fn parted(f: Func, places: Vec<i64>, starts: [i64], mut inside: Vec<i64>, mut cut: Vec<i64>) {
+    let a = Ints.new()
+    let b = Ints.new()
+    for t in places { if !leaves(starts, f.entry, t) { a.add(t) } else { b.add(t) } }
+    inside = a.keys.clone()
+    cut = b.keys.clone()
+}
+
+/// _limit: the comparison that limits a register before the jump.
+fn Finder.limit(fi: Finder, thumb: bool, history: Vec<Hist>, helped: bool) -> Option<Limit> fails { Refuse } {
+    if helped { return .Some(Limit { place: -1, register: 3, count: 256, listed: [], after: false }) }
+    let last = history.len() - 1
+    let cond = history[last].i.cond                 // ALWAYS: not known yet
+    let k = last
+    while k > 0 {
+        k -= 1
+        let h = history[k]
+        let i = h.i
+        if cond == ALWAYS && (i.flow == FL_JUMP || i.flow == FL_RETURN) && i.cond != ALWAYS && h.taken != 0 { cond = if h.taken == 2 { i.cond } else { i.cond ^ 1 } }
+        else if i.sets_flags {
+            if cond == ALWAYS { continue }
+            if i.op != OP_CMP { return .None }
+            let most = if i.has_imm { i.imm } else { UNKNOWN }
+            if !i.has_imm && i.rm != NO && !i.shifted() { most = fi.run(thumb, history.view_of()[..k])?.r[i.rm.to_u64()] }
+            if most < 0 { return .None }
+            let count = if cond == 9 { most + 1 } else if cond == 3 { most } else { 0 }     // LS: up to and with it, CC: below it
+            if count <= 0 || count > MAX_TABLE { return .None }
+            return .Some(Limit { place: k.to_i64(), register: i.rn, count, listed: [], after: false })
+        }
+    }
+    .None
+}
+
+/// _masked: registers with few possible values and no comparison, the last one first.
+fn Finder.masked(fi: Finder, thumb: bool, history: Vec<Hist>, mut out: Vec<Limit>) fails { Refuse } {
+    let k = history.len() - 1
+    while k > 0 {
+        k -= 1
+        let i = history[k].i
+        if i.cond != ALWAYS || i.rd == NO || i.rd == PC { continue }
+        let count: i64 = 0
+        let mask: i64 = 0
+        if i.op == OP_AND && i.rm == NO { mask = i.imm }
+        else if i.op == OP_UBFX { count = 1i64 << i.width.to_i64() }
+        else if i.op == OP_AND && !i.shifted() {
+            let before = fi.run(thumb, history.view_of()[..k])?
+            let a = before.r[i.rn.to_u64()]
+            let b = before.r[i.rm.to_u64()]
+            mask = if a >= 0 && b < 0 { a } else if b >= 0 && a < 0 { b } else { 0 }
+        } else if i.op == OP_MOV && i.shift == SH_LSR && i.amount != NO && i.amount > 21 { count = 1i64 << (32 - i.amount.to_i64()) }
+        if mask & (mask + 1) != 0 {
+            let bits: Vec<i64> = []
+            for b in 0..32i64 { if mask >> b & 1 != 0 { bits.push(1i64 << b) } }
+            if bits.len() <= 10 {
+                let listed: Vec<i64> = []
+                for v in 0..(1i64 << bits.len().to_i64()) {
+                    let sum: i64 = 0
+                    for n in 0..bits.len() { if v >> n.to_i64() & 1 != 0 { sum += bits[n] } }
+                    listed.push(sum)
+                }
+                out.push(Limit { place: k.to_i64(), register: i.rd, count: 0, listed: move listed, after: true })
+            }
+            continue
+        }
+        if count == 0 && mask != 0 { count = mask + 1 }
+        if count > 1 && count <= MAX_TABLE && count & (count - 1) == 0 { out.push(Limit { place: k.to_i64(), register: i.rd, count, listed: [], after: true }) }
+    }
+}
+
+/// _run: what is known after these instructions, whatever else holds.
+fn Finder.run(fi: Finder, state: bool, history: [Hist]) -> Tracer fails { Refuse } {
+    let t = Tracer.new(NO_REGS)
+    for h in history {
+        if h.i.flow != FL_NONE || h.i.cond != ALWAYS { t.forget_all(if h.i.calls() && h.taken != 2 { 0x7FFF } else { h.i.writes.to_u32() }) }
+        else { t.step(fi.m, h.i, h.at, state)? }
+    }
+    t
+}
+
+/// _targets: where a jump goes for every value its register can have; no targets where that can't be told.
+fn Finder.targets(mut fi: Finder, mut f: Func, history: Vec<Hist>, l: Limit, starts: [i64], known: [i64; 16], mut inside: Vec<i64>, mut cut: Vec<i64>) fails { Refuse } {
+    inside.clear()
+    cut.clear()
+    let places: Vec<i64> = []
+    let read = Ints.new()
+    for value in 0..l.count {
+        let to = fi.trace(f.thumb, history.view_of(), l.place, l.register, value, l.after, known)?
+        if to < 0 || thumb_of(to) != f.thumb || !fi.m.is_code(at_of(to)) { return }
+        for a in fi.tables_read { read.add(a) }
+        places.push(at_of(to))
+    }
+    parted(f, places, starts, mut inside, mut cut)
+    let op = history[history.len() - 1].i.op
+    if inside.len() != 0 || (cut.len() != 0 && (op == OP_TBB || op == OP_TBH)) { for a in read.keys { f.data.add(a) } }
+}
+
+/// _steps: a jump into written-out steps by some bits of a number. No places: it is none.
+fn Finder.steps(mut fi: Finder, mut f: Func, at: i64, history: Vec<Hist>, l: Limit, starts: [i64]) -> Vec<i64> fails { Refuse } {
+    let places: Vec<i64> = []
+    for value in l.listed {
+        let to = fi.trace(f.thumb, history.view_of(), l.place, l.register, value, l.after, NO_REGS)?
+        if to < 0 || thumb_of(to) != f.thumb || fi.tables_read.len() != 0 || !fi.m.is_code(at_of(to)) || at_of(to) <= at || leaves(starts, f.entry, at_of(to)) { return [] }
+        places.push(at_of(to))
+    }
+    let shown: Vec<i64> = []
+    for k in l.place.to_u64()..history.len() { shown.push(history[k].at) }
+    f.fixed.set(at, move shown)
+    places.sort()
+    places.dedup()
+    places
+}
+
+/// _row: a jump into a row of steps written out one after the other.
+fn Finder.row(fi: Finder, f: Func, history: Vec<Hist>, starts: [i64], limited: u8) -> Vec<i64> fails { Refuse } {
+    let last = history.len() - 1
+    let at = history[last].at
+    let jump = history[last].i
+    if jump.op == OP_MOV { return fi.far_row(f, history, starts)? }
+    if f.thumb || jump.op != OP_ADD || jump.rn != PC || jump.rm == NO || jump.rm == PC || (jump.shifted() && (jump.shift != SH_LSL || jump.amount == NO)) { return [] }
+    let size: i64 = if jump.shifted() { 1i64 << jump.amount.to_i64() } else { 4 }
+    let register = jump.rm
+    let first_look = true
+    let k = last
+    while k > 0 {                                   // (a step of three instructions: r + r * 2 before it)
+        k -= 1
+        let i = history[k].i
+        if register == limited { return [] }
+        if i.writes.to_u32() & bit(register) == 0 { continue }
+        if i.op == OP_LDR && !(i.rn == SP && i.rm == NO) { return [] }
+        if first_look && i.op == OP_ADD && i.rn == i.rm && i.shift == SH_LSL && i.amount != NO { size *= 1 + (1i64 << i.amount.to_i64()) }
+        first_look = false
+        let one = if i.rn == NO { i.rm } else if i.rm == NO || i.rm == i.rn { i.rn } else { NO }
+        if !i.is_data() || one == NO || one == PC { break }
+        register = one
+    }
+    if size & 3 != 0 { return [] }
+    let first = at + 8
+    let to = first
+    let end = first + 4 * MAX_TABLE
+    let kind = fi.at(first, false).flow
+    while to < end && !leaves(starts, f.entry, to) {
+        let i = fi.at(to, false)
+        if i.none() || !i.is_ordinary() || (kind != FL_NONE && i.flow != kind) { break }
+        to += 4
+        if kind == FL_NONE && i.flow != FL_NONE { break }
+    }
+    if to - first >= 2 * size { every(first, to, size) } else { [] }
+}
+
+fn every(first: i64, end: i64, size: i64) -> Vec<i64> {
+    let out: Vec<i64> = []
+    let t = first
+    while t < end { out.push(t); t += size }
+    out
+}
+
+/// _far_row: the same by way of a register, as libgcc divides in Thumb.
+fn Finder.far_row(fi: Finder, f: Func, history: Vec<Hist>, starts: [i64]) -> Vec<i64> fails { Refuse } {
+    let last = history.len() - 1
+    let jump = history[last].i
+    if jump.rm == NO || jump.rm == PC || jump.shifted() || jump.cond != ALWAYS { return [] }
+    let k = last
+    loop {
+        if k == 0 { return [] }
+        k -= 1
+        if history[k].i.writes.to_u32() & bit(jump.rm) != 0 { break }
+    }
+    let add = history[k].i
+    if add.op != OP_ADD || add.cond != ALWAYS || add.rm == NO || add.rm == PC || add.shift != SH_LSL || add.amount == NO || add.amount <= 1 || add.amount >= 8 { return [] }
+    if add.rn == NO || add.rn == PC { return [] }
+    let first = fi.run(f.thumb, history.view_of()[..k])?.r[add.rn.to_u64()]
+    let made = k
+    loop {
+        if made == 0 { return [] }
+        made -= 1
+        if history[made].i.writes.to_u32() & bit(add.rm) != 0 { break }
+    }
+    if first < 0 || history[made].i.op == OP_LDR || first <= history[last].at || leaves(starts, f.entry, first) { return [] }
+    // (a step for each bit of a number, at most, and behind the last one what brings the result back)
+    let size = 1i64 << add.amount.to_i64()
+    let end = first + 32 * size + 16
+    let to = first
+    let step: Vec<u16> = Vec.filled(size.to_u64(), OP_NONE)
+    let alike = true
+    let crosses = false
+    let ended = false
+    while to <= end {
+        let i = fi.at(to, f.thumb)
+        if i.none() || !i.is_ordinary() { return [] }
+        let place = to - first
+        if place < size { step[place.to_u64()] = i.op }
+        else if place < 32 * size { alike = alike && step[(place % size).to_u64()] == i.op }
+        crosses = crosses || leaves(starts, f.entry, to)
+        to += i.size.to_i64()
+        if i.flow != FL_NONE { ended = true; break }
+    }
+    if !ended || (crosses && (!alike || to - first <= 32 * size)) || to - first < 2 * size { return [] }
+    every(first, to, size)
+}
+
+/// _unlimited: a switch without a comparison, only a table behind the jump.
+fn Finder.unlimited(mut fi: Finder, mut f: Func, history: Vec<Hist>, starts: [i64], mut inside: Vec<i64>, mut cut: Vec<i64>) fails { Refuse } {
+    inside.clear()
+    cut.clear()
+    let last = history.len() - 1
+    let after = history[last].at + history[last].i.size.to_i64()
+    let k = history.len()
+    loop {
+        if k == 0 { return }
+        k -= 1
+        let i = history[k].i
+        if (i.op == OP_LDR && i.rn != PC && i.cond == ALWAYS) || ((i.op == OP_TBB || i.op == OP_TBH) && i.rn == PC) { break }
+    }
+    let load = history[k].i
+    let place = k
+    let register = load.rm
+    let step: i64 = if load.shifted() || load.op != OP_LDR { 1 } else { load.mem_size.to_i64() }
+    if load.rm == NO {
+        loop {
+            if place == 0 { return }
+            place -= 1
+            let add = history[place].i
+            if add.op == OP_ADD && add.rd == load.rn && add.rm == PC { break }
+        }
+        register = history[place].i.rn
+        step = load.mem_size.to_i64()
+    }
+    if k < last { for n in k..last { if history[n].i.flow != FL_NONE { return } } }
+    let targets: Vec<i64> = []
+    let read = Ints.new()
+    let least: i64 = 0                              // the lowest target behind the jump, 0: none yet
+    for value in 0..MAX_TABLE {
+        let to = fi.trace(f.thumb, history.view_of(), place.to_i64(), register, value * step, false, NO_REGS)?
+        let at: i64 = -1
+        for a in fi.tables_read { if at < 0 || a < at { at = a } }
+        if (at < 0 || at > after + 4) && targets.len() == 0 { return }     // (a table elsewhere: nothing says where it ends)
+        if at < 0 { fail Refuse { at: after } }
+        if at < after { continue }
+        if (least != 0 && at >= least) || to < 0 || thumb_of(to) != f.thumb || !fi.m.is_code(at_of(to)) { break }
+        let first = fi.at(at_of(to), thumb_of(to))
+        if first.none() || !first.regular || (after <= at_of(to) && at_of(to) <= at) { break }
+        for a in fi.tables_read { read.add(a) }
+        let t = at_of(to)
+        if !targets.contains(t) && (t == f.entry || !is_start(starts, t)) {
+            targets.push(t)
+            if t > after && (least == 0 || t < least) { least = t }
+        }
+    }
+    parted(f, targets, starts, mut inside, mut cut)
+    if inside.len() < 2 {
+        inside.clear()
+        cut.clear()
+        return
+    }
+    for a in read.keys { f.data.add(a) }
+}
+
+/// _trace: works through the instructions before a jump. place: where the register gets the value, -1 the last one, -2 nowhere.
+/// The key the jump goes to, or -1.
+fn Finder.trace(mut fi: Finder, state: bool, history: [Hist], place: i64, register: u8, value: i64, after: bool, known: [i64; 16]) -> i64 fails { Refuse } {
+    let t = Tracer.new(known)
+    let to = fi.trace_with(mut t, state, history, place, register, value, after)?
+    fi.tables_read = std.mem.replace(mut t.read, [])
+    to
+}
+
+fn Finder.trace_with(fi: Finder, mut t: Tracer, state: bool, history: [Hist], place: i64, register: u8, value: i64, after: bool) -> i64 fails { Refuse } {
+    let to = STAYS
+    let thumb = state
+    for n in 0..history.len() {
+        let last = n == history.len() - 1
+        let i = history[n].i
+        let at = history[n].at
+        let here = place == n.to_i64()
+        if (here && !after) || (place == -1 && last) { t.know(register, value) }
+        if !last && (i.flow == FL_JUMP || i.flow == FL_RETURN || history[n].taken == 2) {
+            if i.flow == FL_CALL || i.flow == FL_CALLX { t.forget(14) }     // (a jump written as BL)
+            continue
+        }
+        if !last && i.flow != FL_NONE {
+            t.forget_all(0x500F)                    // a call before the switch: these are anybody's
+            t.has_flags = false
+            continue
+        }
+        if !last {
+            let holds = t.holds(i.cond)
+            if holds != 1 {
+                if holds < 0 { t.forget_all(i.writes.to_u32()) }
+                continue
+            }
+        }
+        to = t.step(fi.m, i, at, thumb)?
+        if to == LOST { return -1 }
+        if here && after { t.know(register, value) }
+    }
+    let flow = history[history.len() - 1].i.flow
+    for _ in 0..16 {                                // through a helper, until it jumps by what it computed
+        if to < 0 { return -1 }
+        if flow != FL_CALL && flow != FL_CALLX { return to }
+        let at = at_of(to)
+        thumb = thumb_of(to)
+        loop {
+            let i = fi.at(at, thumb)
+            if i.none() || !i.regular { return -1 }
+            let holds = t.holds(i.cond)
+            if holds < 0 { return -1 }
+            to = if holds == 1 { t.step(fi.m, i, at, thumb)? } else { STAYS }
+            if to == LOST { return -1 }
+            if to >= 0 {
+                if (i.op == OP_BX && i.rm != PC) || i.rd == PC { return to }
+                break
+            }
+            at += i.size.to_i64()
+        }
+    }
+    -1
+}
+
+// ---------------------------------------------------------------- is it code?
+
+/// plausible: a function at a place only a value points to, or none: every path has to end properly.
+pub fn Finder.plausible(mut fi: Finder, entry: i64, thumb: bool, starts: [i64]) -> Option<Func> fails { Refuse } {
+    fi.endless = false
+    if entry & (if thumb { 1i64 } else { 3i64 }) != 0 || !fi.m.is_code(entry) { return .None }
+    let first = fi.at(entry, thumb)
+    if first.none() || !first.regular || is_filler(first.word) || first.cond != ALWAYS { return .None }
+    let f = fi.walk(entry, thumb, starts)?
+    if f.bad.vals.len() != 0 || f.code.len() < 1 { return .None }
+    for to in f.leaves_to() { if !fi.m.is_code(at_of(to)) { return .None } }
+    if !f.ends() && !fi.begins(entry, thumb) {
+        fi.endless = true
+        return .None
+    }
+    .Some(f)
+}
+
+pub fn Finder.begins(fi: Finder, entry: i64, thumb: bool) -> bool {
+    let at = entry
+    for _ in 0..PROLOGUE {
+        let i = fi.at(at, thumb)
+        if i.none() || !i.is_ordinary() || i.cond != ALWAYS { return false }
+        if i.saves_return() { return true }
+        if i.flow != FL_NONE || i.writes >> 14 & 1 != 0 { return false }
+        at += i.size.to_i64()
+    }
+    false
+}
+
+fn Func.ends(f: Func) -> bool {
+    if f.tails.vals.len() != 0 || f.falls.vals.len() != 0 || f.lost.len() != 0 { return true }
+    for i in f.code { if i.flow == FL_RETURN || i.flow == FL_COMPUTED { return true } }
+    false
+}

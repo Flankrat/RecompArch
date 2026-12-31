@@ -1,0 +1,10 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// The ARM lifter's commands, started by tools/blood_arm.py.
+namespace arm
+
+/// What a command makes of a job's bytes.
+pub fn run(what: str, job: [u8]) -> std.bytes.Bytes needs { std.tasks.Tasks } fails { lift.BadJob, Refuse } {
+    if what == "arm-decode" { return probe(job)? }
+    if what == "arm-find" { return find_job(job)? }
+    fail lift.BadJob { at: 0 }
+}

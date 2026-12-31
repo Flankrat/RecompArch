@@ -1,0 +1,661 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Thumb: the one-piece instructions (tools/arm/isa.py, v5te.py, v6k.py) and Thumb-2 (thumb2.py).
+namespace arm
+
+fn thumb_alu(h: u32) -> Insn {
+    let b = (h >> 3 & 7).to_u8()
+    let a = (h & 7).to_u8()
+    let i = Insn { op: OP_NONE, size: 2, word: h, sets_flags: true }
+    let shifted: u8 = match h >> 6 & 15 { 2 => SH_LSL, 3 => SH_LSR, 4 => SH_ASR, 7 => SH_ROR, _ => SH_NONE }
+    if shifted != SH_NONE { return Insn { op: OP_MOV, rd: a, rm: a, rs: b, shift: shifted, ..i } }
+    match h >> 6 & 15 {
+        9 => Insn { op: OP_RSB, rd: a, rn: b, has_imm: true, imm: 0, ..i },
+        13 => Insn { op: OP_MUL, rd: a, rm: b, rs: a, ..i },
+        8 => Insn { op: OP_TST, rn: a, rm: b, ..i },
+        10 => Insn { op: OP_CMP, rn: a, rm: b, ..i },
+        11 => Insn { op: OP_CMN, rn: a, rm: b, ..i },
+        15 => Insn { op: OP_MVN, rd: a, rm: b, ..i },
+        0 => Insn { op: OP_AND, rd: a, rn: a, rm: b, ..i },
+        1 => Insn { op: OP_EOR, rd: a, rn: a, rm: b, ..i },
+        5 => Insn { op: OP_ADC, rd: a, rn: a, rm: b, ..i },
+        6 => Insn { op: OP_SBC, rd: a, rn: a, rm: b, ..i },
+        12 => Insn { op: OP_ORR, rd: a, rn: a, rm: b, ..i },
+        _ => Insn { op: OP_BIC, rd: a, rn: a, rm: b, ..i },
+    }
+}
+
+fn thumb_high(h: u32, arch: u32) -> Insn {
+    let op = h >> 8 & 3
+    let rm = r4(h, 3)
+    let rd = (h & 7 | h >> 4 & 8).to_u8()
+    let i = Insn { op: OP_NONE, size: 2, word: h, rm }
+    if op == 3 {
+        if h & 0x87 != 0 { return NOTHING }
+        return Insn { op: OP_BX, flow: jump_kind(rm), ..i }
+    }
+    let v6 = arch & A_V6 != 0
+    let regular = rd > 7 || rm > 7 || (v6 && op != 1)
+    if op == 1 { return Insn { op: OP_CMP, rn: rd, sets_flags: true, regular: (regular || v6) && rd != PC, ..i } }
+    if rd == PC { i.flow = if op == 2 { jump_kind(rm) } else { FL_COMPUTED } }
+    if op == 0 { return Insn { op: OP_ADD, rd, rn: rd, regular: regular && !(rd == PC && rm == PC), ..i } }
+    Insn { op: OP_MOV, rd, regular, ..i }
+}
+
+/// kind: 0-7 as the register forms number them: STR STRH STRB LDRSB LDR LDRH LDRB LDRSH
+fn thumb_mem(h: u32, kind: u32, rd: u8, rn: u8) -> Insn {
+    let store = kind < 3
+    Insn {
+        op: if store { OP_STR } else { OP_LDR }, size: 2, word: h, rd, rn,
+        mem_size: match kind { 0 | 4 => 4, 1 | 5 | 7 => 2, _ => 1 }, mem_count: 1,
+        mem: M_PLAIN | mem_if(store, M_STORE) | mem_if(kind == 3 || kind == 7, M_SIGNED),
+    }
+}
+
+/// isa._decode_thumb: ARMv4T
+fn decode_t4(h: u32, arch: u32) -> Insn {
+    let top = h >> 12
+    let a = (h & 7).to_u8()
+    let b = (h >> 3 & 7).to_u8()
+    let c = (h >> 6 & 7).to_u8()
+    let r = (h >> 8 & 7).to_u8()
+    let i = Insn { op: OP_NONE, size: 2, word: h }
+    let byte = (h & 0xFF).to_i64()
+    if top < 2 {
+        let kind = h >> 11 & 3
+        if kind < 3 {
+            i.set_shift(kind, h >> 6 & 31)
+            return Insn { op: OP_MOV, rd: a, rm: b, sets_flags: true, ..i }
+        }
+        let op = if on(h, 9) { OP_SUB } else { OP_ADD }
+        if on(h, 10) { return Insn { op, rd: a, rn: b, has_imm: true, imm: c.to_i64(), sets_flags: true, ..i } }
+        return Insn { op, rd: a, rn: b, rm: c, sets_flags: true, ..i }
+    }
+    if top < 4 {
+        i.has_imm = true
+        i.imm = byte
+        i.sets_flags = true
+        return match h >> 11 & 3 {
+            0 => Insn { op: OP_MOV, rd: r, ..i },
+            1 => Insn { op: OP_CMP, rn: r, ..i },
+            2 => Insn { op: OP_ADD, rd: r, rn: r, ..i },
+            _ => Insn { op: OP_SUB, rd: r, rn: r, ..i },
+        }
+    }
+    if top == 4 {
+        if on(h, 11) { return Insn { has_imm: true, imm: byte * 4, ..thumb_mem(h, 4, r, PC) } }
+        return if on(h, 10) { thumb_high(h, arch) } else { thumb_alu(h) }
+    }
+    if top == 5 { return Insn { rm: c, ..thumb_mem(h, h >> 9 & 7, a, b) } }
+    if top < 9 {
+        let imm = (h >> 6 & 31).to_i64()
+        let load: u32 = if on(h, 11) { 4 } else { 0 }
+        let kind = load + match top { 6 => 0u32, 7 => 2u32, _ => 1u32 }
+        return Insn { has_imm: true, imm: imm * (match top { 6 => 4i64, 7 => 1i64, _ => 2i64 }), ..thumb_mem(h, kind, a, b) }
+    }
+    if top == 9 { return Insn { has_imm: true, imm: byte * 4, ..thumb_mem(h, if on(h, 11) { 4 } else { 0 }, r, SP) } }
+    if top == 10 {
+        i.has_imm = true
+        i.imm = byte * 4
+        if on(h, 11) { return Insn { op: OP_ADD, rd: r, rn: SP, ..i } }
+        return Insn { op: OP_ADR, rd: r, ..i }
+    }
+    if top == 11 {
+        if h & 0xFF00 == 0xB000 {
+            return Insn { op: if on(h, 7) { OP_SUB } else { OP_ADD }, rd: SP, rn: SP, has_imm: true, imm: (h & 0x7F).to_i64() * 4, ..i }
+        }
+        if h & 0x0600 == 0x0400 {
+            let load = on(h, 11)
+            let regs = h & 0xFF | (h >> 8 & 1) << (if load { 15u32 } else { 14u32 })
+            return Insn {
+                op: if load { OP_LDM } else { OP_STM }, rn: SP, reglist: regs.to_i32(), regular: regs != 0,
+                flow: if load && regs >> 15 != 0 { FL_RETURN } else { FL_NONE }, mem_size: 4, mem_count: ones(regs),
+                mem: M_HAS | M_WRITEBACK | (if load { M_ADD } else { M_STORE | M_INDEX }), ..i
+            }
+        }
+        return NOTHING
+    }
+    if top == 12 {
+        let load = on(h, 11)
+        let regs = h & 0xFF
+        let held = regs >> r.to_u32() & 1 != 0
+        return Insn {
+            op: if load { OP_LDM } else { OP_STM }, rn: r, reglist: regs.to_i32(),
+            regular: regs != 0 && !(held && !load && regs & ((1u32 << r.to_u32()) - 1) != 0),
+            mem_size: 4, mem_count: ones(regs), mem: M_HAS | M_ADD | mem_if(!load, M_STORE) | mem_if(!(load && held), M_WRITEBACK), ..i
+        }
+    }
+    if top == 13 {
+        let cond = (h >> 8 & 15).to_u8()
+        if cond == 15 { return Insn { op: OP_SVC, has_imm: true, imm: byte, ..i } }
+        if cond == 14 {
+            return if arch & A_THUMB2 != 0 { Insn { op: OP_UNDEF, flow: FL_EXCEPTION, regular: false, ..i } } else { NOTHING }
+        }
+        return Insn { op: OP_B, cond, flow: FL_JUMP, has_target: true, target: sx(h & 0xFF, 8) * 2, ..i }
+    }
+    match h >> 11 & 3 {
+        0 => Insn { op: OP_B, flow: FL_JUMP, has_target: true, target: sx(h & 0x7FF, 11) * 2, ..i },
+        2 => Insn { op: OP_BL_PREFIX, has_imm: true, imm: sx(h & 0x7FF, 11).to_i64() * 4096, ..i },
+        3 => Insn { op: OP_BL_SUFFIX, has_imm: true, imm: (h & 0x7FF).to_i64() * 2, flow: FL_COMPUTED_CALL, ..i },
+        _ => NOTHING,
+    }
+}
+
+fn decode_t6(h: u32) -> Insn {
+    let i = Insn { op: OP_NONE, size: 2, word: h, ext: EXT_V6 }
+    for k in 0..THUMB_V6_KEY.len() {
+        if h & 0xFFC0 == THUMB_V6_KEY[k] {
+            let op = THUMB_V6_OP[k]
+            i.op = op
+            i.rd = (h & 7).to_u8()
+            i.rm = (h >> 3 & 7).to_u8()
+            i.has_imm = op != OP_REV && op != OP_REV16 && op != OP_REVSH
+            return i
+        }
+    }
+    if h == 0xB650 || h == 0xB658 { return Insn { op: OP_SETEND, has_imm: true, imm: (h >> 3 & 1).to_i64(), regular: h == 0xB650, ..i } }
+    if h & 0xFFE8 == 0xB660 { return Insn { op: OP_CPS, ..i } }
+    NOTHING
+}
+
+fn decode_t5(h: u32) -> Insn {
+    let i = v5(OP_NONE, h, ALWAYS)
+    i.size = 2
+    if h & 0xFF80 == 0x4780 {
+        let rm = r4(h, 3)
+        return Insn { op: OP_BLX_REG, rm, flow: FL_COMPUTED_CALL, regular: rm != PC && h & 7 == 0, ..i }
+    }
+    if h & 0xF800 == 0xE800 {
+        if h & 1 != 0 { return Insn { op: OP_UNDEF, flow: FL_EXCEPTION, regular: false, ..i } }
+        return Insn { op: OP_BLX_PAIR, has_imm: true, imm: (h & 0x7FF).to_i64() * 2, flow: FL_COMPUTED_CALL, ..i }
+    }
+    if h & 0xFF00 == 0xBE00 { return Insn { op: OP_BKPT, has_imm: true, imm: (h & 0xFF).to_i64(), flow: FL_EXCEPTION, ..i } }
+    NOTHING
+}
+
+/// isa.decode for a Thumb halfword, `writes` still missing.
+pub fn decode_half(h: u32, arch: u32) -> Insn {
+    if arch & A_THUMB == 0 { return NOTHING }
+    if arch & A_V6 != 0 {
+        let i = decode_t6(h)
+        if !i.none() { return i }
+    }
+    if arch & A_V5 != 0 {
+        let i = decode_t5(h)
+        if !i.none() { return i }
+    }
+    decode_t4(h, arch)
+}
+
+// ------------------------------------------------------------------------------------------- thumb2.py
+
+@inline
+fn bad(r: u8) -> bool { r == SP || r == PC }
+
+/// thumb2._shift
+fn Insn.wide_shift(mut i: Insn, kind: u32, amount: u32) {
+    if kind == 0 { i.shift = if amount != 0 { SH_LSL } else { SH_NONE }; i.amount = if amount != 0 { amount.to_u8() } else { NO } }
+    else if kind == 3 && amount == 0 { i.shift = SH_RRX; i.amount = 1 }
+    else { i.shift = kind.to_u8() + 1; i.amount = if amount != 0 { amount.to_u8() } else { 32 } }
+}
+
+fn wide_16(h: u32, arch: u32) -> Insn {
+    let i = Insn { op: OP_NONE, size: 2, word: h }
+    if h >> 8 == 0xBF {
+        let cond = h >> 4 & 15
+        let mask = h & 15
+        if mask != 0 {
+            if arch & A_THUMB2 == 0 { return NOTHING }
+            let count: u32 = if mask & 1 != 0 { 4 } else if mask & 2 != 0 { 3 } else if mask & 4 != 0 { 2 } else { 1 }
+            let conds = cond
+            if cond == 15 { return NOTHING }
+            for k in 1..count {
+                let c = cond & 14 | mask >> (4 - k) & 1
+                if c == 15 { return NOTHING }
+                conds |= c << (8 * k)
+            }
+            return Insn { op: OP_IT, it_count: count.to_u8(), it: conds, ..i }
+        }
+        if arch & A_HINTS == 0 { return NOTHING }
+        return Insn { op: if cond <= 4 { T2_HINTS[cond.to_u64()] } else { OP_NOP }, ..i }
+    }
+    if h & 0xF500 == 0xB100 && arch & A_THUMB2 != 0 {
+        return Insn {
+            op: if on(h, 11) { OP_CBNZ } else { OP_CBZ }, rn: (h & 7).to_u8(), flow: FL_JUMP, has_target: true,
+            target: ((h >> 9 & 1) << 6 | (h >> 3 & 31) << 1).to_i32(), ..i
+        }
+    }
+    NOTHING
+}
+
+/// Data instructions; the last operand (a number, or a register with its shift) is in i already.
+fn wide_data(i: Insn, code: u32, s: bool, rn: u8, rd: u8) -> Insn {
+    let op = T2_DATA[code.to_u64()]
+    let rm = i.rm
+    if op == 0 || rm == PC { return NOTHING }
+    if op == OP_ORR && rn == PC && rm != NO && !i.shifted() && !s {     // a plain register copy
+        if rd == PC || (rd == SP && rm == SP) { return NOTHING }
+        return Insn { op: OP_MOV, rd, ..i }
+    }
+    if rm == SP { return NOTHING }
+    if rd == PC {
+        let only = T2_TEST[op.to_u64()]
+        if !s || only == 0 || rn == PC || (rn == SP && (op == OP_AND || op == OP_EOR)) { return NOTHING }
+        return Insn { op: only, rn, sets_flags: true, ..i }
+    }
+    if rn == PC {
+        if (op != OP_ORR && op != OP_ORN) || rd == SP { return NOTHING }
+        return Insn { op: if op == OP_ORR { OP_MOV } else { OP_MVN }, rd, sets_flags: s, ..i }
+    }
+    if op == OP_ADD || op == OP_SUB {
+        if rd == SP && (rn != SP || (i.shifted() && (i.shift != SH_LSL || i.amount > 3))) { return NOTHING }
+    } else if rd == SP || rn == SP { return NOTHING }
+    Insn { op, rd, rn, sets_flags: s, ..i }
+}
+
+fn imm12_of(w: u32) -> u32 { (w >> 26 & 1) << 11 | (w >> 12 & 7) << 8 | w & 0xFF }
+
+fn wide_data_imm(w: u32) -> Insn {
+    let imm12 = imm12_of(w)
+    let byte = imm12 & 0xFF
+    let i = Insn { op: OP_NONE, word: w, has_imm: true }
+    let code = w >> 21 & 15
+    if imm12 >> 10 == 0 {
+        let kind = imm12 >> 8 & 3
+        if kind != 0 && byte == 0 { return NOTHING }
+        i.imm = byte.to_i64() * (match kind { 0 => 1i64, 1 => 0x10001i64, 2 => 0x100_0100i64, _ => 0x101_0101i64 })
+    } else {
+        let value = turn_right(0x80 | imm12 & 0x7F, imm12 >> 7)
+        i.imm = value.to_i64()
+        if code < 8 { i.carry = (value >> 31).to_u8() }
+    }
+    wide_data(i, code, on(w, 20), r4(w, 16), r4(w, 8))
+}
+
+fn wide_data_reg(w: u32) -> Insn {
+    let code = w >> 21 & 15
+    let rn = r4(w, 16)
+    let rd = r4(w, 8)
+    let rm = r4(w, 0)
+    let amount = (w >> 12 & 7) << 2 | w >> 6 & 3
+    if on(w, 15) { return NOTHING }
+    let i = Insn { op: OP_NONE, word: w, rm }
+    if code == 6 {
+        if on(w, 20) || on(w, 4) || bad(rn) || bad(rd) || bad(rm) { return NOTHING }
+        i.wide_shift(w >> 4 & 2, amount)
+        return Insn { op: if on(w, 5) { OP_PKHTB } else { OP_PKHBT }, rd, rn, ..i }
+    }
+    i.wide_shift(w >> 4 & 3, amount)
+    wide_data(i, code, on(w, 20), rn, rd)
+}
+
+fn wide_plain_imm(w: u32) -> Insn {
+    let op = w >> 20 & 31
+    let rn = r4(w, 16)
+    let rd = r4(w, 8)
+    let imm12 = imm12_of(w).to_i64()
+    let i = Insn { op: OP_NONE, word: w, rd }
+    if op == 0 || op == 10 {
+        if rd == PC || (rd == SP && rn != SP) { return NOTHING }
+        if rn == PC { return Insn { op: OP_ADR, has_imm: true, imm: if op != 0 { -imm12 } else { imm12 }, ..i } }
+        return Insn { op: if op != 0 { OP_SUB } else { OP_ADD }, rn, has_imm: true, imm: imm12, ..i }
+    }
+    if bad(rd) { return NOTHING }
+    if op == 4 || op == 12 {
+        return Insn { op: if op == 4 { OP_MOVW } else { OP_MOVT }, has_imm: true, imm: rn.to_i64() << 12 | imm12, ..i }
+    }
+    if on(w, 26) || on(w, 5) { return NOTHING }
+    let lsb = (w >> 12 & 7) << 2 | w >> 6 & 3
+    let low = w & 31
+    if op == 16 || op == 18 || op == 24 || op == 26 {
+        if bad(rn) { return NOTHING }
+        let unsigned = op >= 24
+        i.rm = rn
+        i.has_imm = true
+        i.imm = low.to_i64() + (if unsigned { 0 } else { 1 })
+        if op & 2 != 0 && lsb == 0 {
+            if low & 16 != 0 { return NOTHING }
+            return Insn { op: if unsigned { OP_USAT16 } else { OP_SSAT16 }, ..i }
+        }
+        i.wide_shift(op & 2, lsb)
+        return Insn { op: if unsigned { OP_USAT } else { OP_SSAT }, ..i }
+    }
+    if op == 20 || op == 28 {
+        if bad(rn) || lsb + low > 31 { return NOTHING }
+        return Insn { op: if op == 20 { OP_SBFX } else { OP_UBFX }, rn, lsb: lsb.to_u8(), width: (low + 1).to_u8(), ..i }
+    }
+    if op == 22 {
+        if rn == SP || low < lsb { return NOTHING }
+        return Insn {
+            op: if rn == PC { OP_BFC } else { OP_BFI }, rn: if rn == PC { NO } else { rn }, lsb: lsb.to_u8(), width: (low - lsb + 1).to_u8(), ..i
+        }
+    }
+    NOTHING
+}
+
+fn wide_branch(w: u32) -> Insn {
+    let s = w >> 26 & 1
+    let j1 = w >> 13 & 1
+    let j2 = w >> 11 & 1
+    let kind = w >> 12 & 5
+    let i = Insn { op: OP_NONE, word: w, has_target: true }
+    if kind == 0 {
+        let cond = w >> 22 & 15
+        if cond >= 14 { return wide_system(w) }
+        let offset = s << 20 | j2 << 19 | j1 << 18 | (w >> 16 & 63) << 12 | (w & 0x7FF) << 1
+        return Insn { op: OP_B, cond: cond.to_u8(), flow: FL_JUMP, target: sx(offset, 21), ..i }
+    }
+    let offset = s << 24 | (j1 ^ s ^ 1) << 23 | (j2 ^ s ^ 1) << 22 | (w >> 16 & 0x3FF) << 12 | (w & 0x7FF) << 1
+    i.target = sx(offset, 25)
+    if kind == 1 { return Insn { op: OP_B, flow: FL_JUMP, ..i } }
+    if kind == 5 { return Insn { op: OP_BL, flow: FL_CALL, ..i } }
+    if w & 1 != 0 { return NOTHING }
+    Insn { op: OP_BLX, flow: FL_CALLX, ..i }
+}
+
+fn wide_system(w: u32) -> Insn {
+    let i = Insn { op: OP_NONE, word: w }
+    if w & 0xFFFF_FFF0 == 0xF3AF_80F0 { return Insn { op: OP_DBG, has_imm: true, imm: (w & 15).to_i64(), ..i } }
+    if w & 0xFFFF_FF00 == 0xF3AF_8000 { return Insn { op: if w & 0xFF <= 4 { T2_HINTS[(w & 0xFF).to_u64()] } else { OP_NOP }, ..i } }
+    if w == 0xF3BF_8F2F { return Insn { op: OP_CLREX, ..i } }
+    let kind = w >> 4 & 15
+    if w & 0xFFFF_FF00 == 0xF3BF_8F00 && kind >= 4 && kind <= 6 {
+        return Insn { op: match kind { 4 => OP_DSB, 5 => OP_DMB, _ => OP_ISB }, has_imm: true, imm: (w & 15).to_i64(), ..i }
+    }
+    if w & 0xFFFF_F0FF == 0xF3EF_8000 && !bad(r4(w, 8)) { return Insn { op: OP_MRS, rd: r4(w, 8), ..i } }
+    if w & 0xFFF0_F3FF == 0xF380_8000 && w >> 10 & 3 != 0 && !bad(r4(w, 16)) {
+        return Insn { op: OP_MSR, rn: r4(w, 16), has_imm: true, imm: (w >> 10 & 3).to_i64(), sets_flags: on(w, 11), ..i }
+    }
+    if w & 0xFFF0_F000 == 0xF7F0_A000 { return Insn { op: OP_UDF, has_imm: true, imm: ((w >> 16 & 15) << 12 | w & 0xFFF).to_i64(), ..i } }
+    NOTHING
+}
+
+fn wide_multiple(w: u32) -> Insn {
+    let mode = w >> 23 & 3
+    let back = on(w, 21)
+    let load = on(w, 20)
+    let rn = r4(w, 16)
+    let regs = w & 0xFFFF
+    let count = ones(regs)
+    if mode == 0 || mode == 3 || rn == PC || count < 2 || regs >> 13 & 1 != 0 || (back && regs >> rn.to_u32() & 1 != 0) { return NOTHING }
+    if regs >> 15 != 0 && (!load || regs >> 14 & 1 != 0) { return NOTHING }
+    let down = mode == 2
+    Insn {
+        op: if load { OP_LDM } else { OP_STM }, rn, reglist: regs.to_i32(), flow: if regs >> 15 != 0 { FL_COMPUTED } else { FL_NONE }, word: w,
+        mem_size: 4, mem_count: count,
+        mem: M_HAS | mem_if(!load, M_STORE) | mem_if(!down, M_ADD) | mem_if(down, M_INDEX) | mem_if(back, M_WRITEBACK),
+    }
+}
+
+/// Two registers, exclusive ones, and the table jumps. STREXB and its kin come out as share() names them.
+fn wide_dual(w: u32) -> Insn {
+    let p = on(w, 24)
+    let u = on(w, 23)
+    let back = on(w, 21)
+    let load = on(w, 20)
+    let rn = r4(w, 16)
+    let rt = r4(w, 12)
+    let rt2 = r4(w, 8)
+    let op = w >> 4 & 15
+    let rm = r4(w, 0)
+    let imm = ((w & 0xFF) << 2).to_i64()
+    let i = Insn { op: OP_NONE, word: w, rn, ext: EXT_V7 }
+    if p || back {
+        if bad(rt) || bad(rt2) || (load && rt == rt2) { return NOTHING }
+        if (back && (rn == PC || rn == rt || rn == rt2)) || (rn == PC && !load) { return NOTHING }
+        return Insn {
+            op: if load { OP_LDRD } else { OP_STRD }, rd: rt, rt2, has_imm: true, imm, mem_size: 4, mem_count: 2,
+            mem: M_HAS | mem_if(!load, M_STORE) | mem_if(u, M_ADD) | mem_if(p, M_INDEX) | mem_if(back, M_WRITEBACK), ..i
+        }
+    }
+    let alone = M_PLAIN | M_EXCLUSIVE | mem_if(!load, M_STORE)
+    if !u {
+        if rn == PC || bad(rt) { return NOTHING }
+        if load {
+            if rt2 != PC { return NOTHING }
+            return Insn { op: OP_LDREX, rd: rt, has_imm: true, imm, mem_size: 4, mem_count: 1, mem: alone, ..i }
+        }
+        if bad(rt2) || rt2 == rn || rt2 == rt { return NOTHING }
+        return Insn { op: OP_STREX, rd: rt2, rm: rt, has_imm: true, imm, mem_size: 4, mem_count: 1, mem: alone, ..i }
+    }
+    if load && op <= 1 {
+        if rt != 15 || rt2 != 0 || rn == SP || bad(rm) { return NOTHING }
+        return Insn { op: if op != 0 { OP_TBH } else { OP_TBB }, rm, flow: FL_TABLE, mem_size: (1 + op).to_u8(), mem_count: 1, mem: M_PLAIN, ..i }
+    }
+    if (op != 4 && op != 5 && op != 7) || rn == PC || bad(rt) { return NOTHING }
+    let pair = op == 7
+    if (pair && (bad(rt2) || (load && rt2 == rt))) || (!pair && rt2 != 15) { return NOTHING }
+    i.mem_size = match op { 4 => 1, 5 => 2, _ => 8 }
+    i.mem_count = 1
+    i.mem = alone
+    if pair { i.rt2 = rt2 }
+    if load { return if rm == 15 { Insn { op: OP_LDREX, rd: rt, ..i } } else { NOTHING } }
+    if bad(rm) || rm == rn || rm == rt || (pair && rm == rt2) { return NOTHING }
+    Insn { op: OP_STREX, rd: rm, rm: rt, ..i }
+}
+
+/// One register to or from memory, as share() has it.
+fn wide_single(w: u32) -> Insn {
+    let signed = on(w, 24)
+    let long = on(w, 23)
+    let code = w >> 21 & 3
+    let load = on(w, 20)
+    let rn = r4(w, 16)
+    let rt = r4(w, 12)
+    if code == 3 || (signed && (!load || code == 2)) { return NOTHING }
+    let aside = load && rt == PC
+    let hint = aside && ((!signed && code <= 1) || (signed && code == 0))
+    if aside && code < 2 && !hint { return NOTHING }
+    let i = Insn {
+        op: if load { OP_LDR } else { OP_STR }, word: w, rd: rt, rn, mem_size: (1u32 << code).to_u8(), mem_count: 1,
+        mem: M_HAS | mem_if(!load, M_STORE) | mem_if(signed, M_SIGNED),
+    }
+    // what stands for the address: how it moves, a number or a register
+    let how: u32 = M_ADD | M_INDEX
+    if rn == PC {
+        if !load { return NOTHING }
+        how = M_INDEX | mem_if(long, M_ADD)
+        i.has_imm = true
+        i.imm = (w & 0xFFF).to_i64()
+    } else if long {
+        i.has_imm = true
+        i.imm = (w & 0xFFF).to_i64()
+    } else if on(w, 11) {
+        let p = on(w, 10)
+        let u = on(w, 9)
+        let back = on(w, 8)
+        if !p && !back { return NOTHING }
+        if hint && (!p || u || back) { return NOTHING }
+        i.has_imm = true
+        i.imm = (w & 0xFF).to_i64()
+        if p && u && !back {
+            if bad(rt) { return NOTHING }
+            how |= M_USER
+        } else {
+            if back && rn == rt { return NOTHING }
+            how = mem_if(u, M_ADD) | mem_if(p, M_INDEX) | mem_if(back, M_WRITEBACK)
+        }
+    } else {
+        if w >> 6 & 31 != 0 || bad(r4(w, 0)) { return NOTHING }
+        i.rm = r4(w, 0)
+        i.wide_shift(0, w >> 4 & 3)
+    }
+    if hint {
+        if !signed && code == 1 && rn == PC { return NOTHING }
+        return Insn { op: OP_PRELOAD, word: w, ext: EXT_V7 }
+    }
+    if (rt == PC && !load) || (rt == SP && code < 2) { return NOTHING }
+    i.mem |= how
+    if load && rt == PC { i.flow = if rn == SP && i.m(M_WRITEBACK) { FL_RETURN } else { FL_COMPUTED } }
+    i
+}
+
+fn wide_registers(w: u32) -> Insn {
+    let rn = r4(w, 16)
+    let rd = r4(w, 8)
+    let rm = r4(w, 0)
+    if w >> 12 & 15 != 15 || bad(rd) || bad(rm) { return NOTHING }
+    let high = w >> 20 & 15
+    let op = w >> 4 & 15
+    let i = Insn { op: OP_NONE, word: w, rd, rm }
+    if high < 8 {
+        if op == 0 {
+            if bad(rn) { return NOTHING }
+            return Insn { op: OP_MOV, rm: rn, rs: rm, shift: (high >> 1).to_u8() + 1, sets_flags: high & 1 != 0, ..i }
+        }
+        if op & 12 != 8 || high >= 6 || rn == SP { return NOTHING }
+        i.has_imm = true
+        i.imm = (op & 3).to_i64() * 8
+        if rn == PC { return Insn { op: T2_EXTEND[high.to_u64()], ..i } }
+        return Insn { op: T2_EXTEND_ADD[high.to_u64()], rn, ..i }
+    }
+    if bad(rn) { return NOTHING }
+    if op < 8 {
+        let name = T2_PARALLEL[((high - 8) * 8 + op).to_u64()]
+        if name == 0 { return NOTHING }
+        return Insn { op: name, rn, ..i }
+    }
+    if op >= 12 || high >= 12 { return NOTHING }
+    let name = T2_MISC[((high - 8) << 2 | op & 3).to_u64()]
+    if name == 0 { return NOTHING }
+    if name == OP_REV || name == OP_REV16 || name == OP_RBIT || name == OP_REVSH || name == OP_CLZ {
+        return if rn == rm { Insn { op: name, ..i } } else { NOTHING }
+    }
+    Insn { op: name, rn, ..i }          // (QADD's operands stand the other way round, but only the word is looked at from here on)
+}
+
+fn wide_multiply(w: u32) -> Insn {
+    let rn = r4(w, 16)
+    let ra = r4(w, 12)
+    let rd = r4(w, 8)
+    let rm = r4(w, 0)
+    let op = w >> 20 & 7
+    let low = w >> 4 & 3
+    if w >> 6 & 3 != 0 || bad(rn) || bad(rd) || bad(rm) || ra == SP { return NOTHING }
+    let i = Insn { op: OP_NONE, word: w, rd, rn, rm }
+    if op == 0 && low == 1 { return if ra != PC { Insn { op: OP_MLS, ra, ..i } } else { NOTHING } }
+    let k = (op * 4 + low).to_u64()
+    let name = if ra == PC { T2_MULTIPLY[k] } else { T2_MULTIPLY_ADD[k] }
+    if low >= T2_TAILS[op.to_u64()].to_u32() || name == 0 { return NOTHING }
+    if name == OP_MUL || name == OP_MLA { return Insn { op: name, word: w, rd, rm: rn, rs: rm, ra: if ra == PC { NO } else { ra } } }
+    Insn { op: name, ra: if ra == PC { NO } else { ra }, ..i }
+}
+
+fn wide_long_multiply(w: u32, arch: u32) -> Insn {
+    let rn = r4(w, 16)
+    let lo = r4(w, 12)
+    let hi = r4(w, 8)
+    let rm = r4(w, 0)
+    let op = w >> 20 & 7
+    let low = w >> 4 & 15
+    if bad(rn) || bad(hi) || bad(rm) { return NOTHING }
+    if op == 1 || op == 3 {
+        if low != 15 || lo != 15 || arch & A_DIV == 0 { return NOTHING }
+        return Insn { op: if op == 1 { OP_SDIV } else { OP_UDIV }, word: w, rd: hi, rn, rm }
+    }
+    let name = T2_LONG[(op * 16 + low).to_u64()]
+    if name == 0 || bad(lo) || lo == hi { return NOTHING }
+    if name == OP_UMULL || name == OP_SMULL || name == OP_UMLAL || name == OP_SMLAL { return Insn { op: name, word: w, rd: lo, rt2: hi, rm: rn, rs: rm } }
+    Insn { op: name, word: w, rd: lo, rt2: hi, rn, rm }
+}
+
+fn shift_bits(i: Insn, right: u32) -> u32 {
+    if !i.shifted() { return right }
+    (i.amount.to_u32() & 31) << 7 | (if i.shift == SH_ASR { 0x40u32 } else { 0u32 }) | right
+}
+
+/// thumb2.arm_word for the names that aren't looked up in tables or have the same bits; 0: none
+fn arm_word_of(i: Insn) -> u32 {
+    let op = i.op
+    let w = i.word
+    let rd = i.rd.to_u32() << 12
+    if op == OP_SSAT || op == OP_USAT || op == OP_SSAT16 || op == OP_USAT16 {
+        let signed = op == OP_SSAT || op == OP_SSAT16
+        let word = (if op == OP_SSAT { 0x06A0_0010u32 } else if op == OP_USAT { 0x06E0_0010u32 } else if op == OP_SSAT16 { 0x06A0_0F30u32 } else { 0x06E0_0F30u32 })
+            | (i.imm - (if signed { 1 } else { 0 })).to_u32() << 16 | rd | i.rm.to_u32()
+        return if op == OP_SSAT || op == OP_USAT { word | shift_bits(i, 0) } else { word }
+    }
+    if op == OP_PKHBT || op == OP_PKHTB {
+        return 0x0680_0010 | i.rn.to_u32() << 16 | rd | i.rm.to_u32() | shift_bits(i, if op == OP_PKHTB { 0x40 } else { 0 })
+    }
+    if op == OP_BFI || op == OP_BFC {
+        return 0x07C0_0010 | (i.lsb.to_u32() + i.width.to_u32() - 1) << 16 | rd | i.lsb.to_u32() << 7 | (if op == OP_BFC { 15u32 } else { i.rn.to_u32() })
+    }
+    if op == OP_SBFX || op == OP_UBFX {
+        return (if op == OP_SBFX { 0x07A0_0050u32 } else { 0x07E0_0050u32 }) | (i.width.to_u32() - 1) << 16 | rd | i.lsb.to_u32() << 7 | i.rn.to_u32()
+    }
+    if op == OP_MOVW || op == OP_MOVT {
+        let imm = i.imm.to_u32()
+        return (if op == OP_MOVW { 0x0300_0000u32 } else { 0x0340_0000u32 }) | (imm & 0xF000) << 4 | rd | imm & 0xFFF
+    }
+    let k = op.to_u64()
+    let word = ARM_WORD[k]
+    if word == 0 { return 0 }
+    if ARM_AT_N[k] != NO { word |= (w >> 16 & 15) << ARM_AT_N[k].to_u32() }
+    if ARM_AT_A[k] != NO { word |= (w >> 12 & 15) << ARM_AT_A[k].to_u32() }
+    if ARM_AT_D[k] != NO { word |= (w >> 8 & 15) << ARM_AT_D[k].to_u32() }
+    if ARM_AT_M[k] != NO { word |= (w & 15) << ARM_AT_M[k].to_u32() }
+    for e in 0..6u64 { if op == T2_EXTEND[e] || op == T2_EXTEND_ADD[e] { word |= i.imm.to_u32() << 7 } }
+    word
+}
+
+/// An ARM word with the same meaning, decoded: Thumb's word and size go back in (the end of thumb2.share)
+fn as_arm(w: u32, word: u32, neon: bool, arch: u32) -> Insn {
+    let i = decode_word(if neon { word } else { 0xE000_0000 | word }, arch)
+    if i.none() { return i }
+    if i.op == OP_UNDEF { i.ext = EXT_V7 }
+    else if i.ext == EXT_NONE && i.op != OP_MOV { return Insn { ext: EXT_V7, ..undefined(w, ALWAYS, EXT_V7) } }
+    i.word = w
+    i.size = 4
+    i
+}
+
+/// thumb2.share: the shared front end's instruction
+fn share(i: Insn, arch: u32) -> Insn {
+    let op = i.op
+    let w = i.word
+    if i.none() || i.is_data() || op == OP_ADR || op == OP_B || op == OP_BL || op == OP_BLX || op == OP_PRELOAD || op == OP_TBB || op == OP_TBH
+        || op == OP_LDRD || op == OP_STRD || op == OP_LDREX || op == OP_STREX || op == OP_LDR || op == OP_STR
+        || op == OP_MUL || op == OP_MLA || op == OP_UMULL || op == OP_SMULL || op == OP_UMLAL || op == OP_SMLAL { return i }
+    if op == OP_LDM || op == OP_STM {
+        if i.flow != FL_NONE && i.rn == SP && i.m(M_WRITEBACK) { return Insn { flow: FL_RETURN, ..i } }
+        return i
+    }
+    if op == OP_IT || op == OP_CBZ || op == OP_CBNZ { return Insn { ext: EXT_V7, ..i } }
+    let plain = Insn { op: OP_NONE, size: i.size, word: w }
+    for k in 0..T2_HINTS.len() {
+        if op == T2_HINTS[k] { return Insn { op: OP_HINT, has_imm: true, imm: k.to_i64(), ext: EXT_V6, ..plain } }
+    }
+    if op == OP_DBG { return Insn { op: OP_HINT, has_imm: true, ext: EXT_V6, ..plain } }
+    if op == OP_CLREX { return Insn { op, ext: EXT_V6, ..plain } }
+    if op == OP_DSB || op == OP_DMB || op == OP_ISB { return Insn { op: OP_BARRIER, ext: EXT_V7, ..plain } }
+    if op == OP_MRS { return Insn { op, rd: i.rd, has_imm: true, ..plain } }
+    if op == OP_MSR { return Insn { op, rm: i.rn, reglist: (i.imm << 2).to_i32(), lsb: 0, ..plain } }
+    if op == OP_UDF { return Insn { op: OP_UNDEF, ext: EXT_V7, flow: FL_EXCEPTION, ..plain } }
+    let word = arm_word_of(i)
+    if word == 0 { return undefined(w, ALWAYS, EXT_V7) }
+    as_arm(w, word, false, arch)
+}
+
+/// thumb2.decode: hw2 is 0 where nothing can be read. `writes` still missing.
+pub fn decode_wide(hw1: u32, hw2: u32, arch: u32) -> Insn {
+    if hw1 < 0xE800 { return share(wide_16(hw1, arch), arch) }
+    if arch & A_THUMB2 == 0 { return NOTHING }
+    let w = hw1 << 16 | hw2
+    if hw1 & 0xEC00 == 0xEC00 {                     // coprocessor space: NEON data, VFP, CP15
+        if hw1 & 0xEF00 == 0xEF00 { return as_arm(w, 0xF200_0000 | (w >> 28 & 1) << 24 | w & 0xFF_FFFF, true, arch) }
+        let coproc = hw2 >> 8 & 15
+        if (coproc == 10 || coproc == 11 || coproc == 15) && w >> 28 == 0xE { return as_arm(w, w & 0x0FFF_FFFF, false, arch) }
+        return undefined(w, ALWAYS, EXT_V7)
+    }
+    if hw1 & 0xFF10 == 0xF900 { return as_arm(w, 0xF400_0000 | w & 0xFF_FFFF, true, arch) }
+    let kind = hw1 >> 11
+    let i = if kind == 0b11101 {
+        if on(hw1, 9) { wide_data_reg(w) } else if on(hw1, 6) { wide_dual(w) } else { wide_multiple(w) }
+    } else if kind == 0b11110 {
+        if on(hw2, 15) { wide_branch(w) } else if on(hw1, 9) { wide_plain_imm(w) } else { wide_data_imm(w) }
+    } else if hw1 >> 9 == 0xF800 >> 9 { wide_single(w) }
+    else if hw1 >> 8 == 0xFA { wide_registers(w) }
+    else if on(hw1, 7) { wide_long_multiply(w, arch) }
+    else { wide_multiply(w) }
+    share(i, arch)
+}

@@ -131,6 +131,19 @@ class Function:
     backs: set = field(default_factory=set)         # returns by way of a register: POP {r1}; BX r1, as code for ARMv4T writes it
     guesses: dict = field(default_factory=dict)     # address -> what was decided there by how it looks, not by proof
 
+    def __getattr__(self, name):
+        """`code` of a function that the Blood program found (tools/blood_arm.py) is worked out when somebody asks for it"""
+        lazy = self.__dict__.get('lazy_code')
+        if name != 'code' or lazy is None:
+            raise AttributeError(name)
+        self.code = lazy.insns()
+        return self.code
+
+    def spans(self):
+        """(address, size) of every instruction"""
+        lazy = self.__dict__.get('lazy_code')
+        return lazy.spans() if lazy is not None and 'code' not in self.__dict__ else ((a, i.size) for a, i in self.code.items())
+
     @property
     def key(self):
         return self.entry, self.thumb
@@ -174,8 +187,8 @@ class Program:
     def bytes_of_code(self):
         seen = set()
         for f in self.functions.values():
-            for a, i in f.code.items():
-                seen.update(range(a, a + i.size, 2))
+            for a, size in f.spans():
+                seen.update(range(a, a + size, 2))
         return 2 * len(seen)
 
 
@@ -1244,7 +1257,15 @@ def discover(image, entries, arch, pointers=True, gaps=True, hints=(), progress=
     """-> Program with every function that can be found. entries are believed. hints are values that
     point to code (bit 0: Thumb), from a relocation table for instance: a function, or a place inside
     one. pointers: look at everything the code loads and the data holds; not for a module with
-    a relocation table, where those are no addresses yet."""
+    a relocation table, where those are no addresses yet.
+    The Blood program does this work where it can (tools/blood_arm.py); what is below is what it is tested against."""
+    import blood_arm
+    python = lambda: python_discover(image, entries, arch, pointers, gaps, hints, progress)
+    return blood_arm.discover(image, entries, arch, pointers, gaps, hints, progress, python) or python()
+
+
+def python_discover(image, entries, arch, pointers=True, gaps=True, hints=(), progress=None):
+    """discover(), all of it in Python"""
     borders = set()
     image.written = frozenset()
     for _ in range(ROUNDS):     # (what was found by following one state's code into the other's is all wrong: so from the beginning)

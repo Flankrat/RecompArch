@@ -86,17 +86,20 @@ pub fn lift_job(d: [u8]) -> std.bytes.Bytes needs { std.tasks.Tasks } fails { Ba
 
 pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
     let args = std.os.args()
-    if args.len() != 3 || (args[0] != "lift" && args[0] != "hwscan") {
+    if args.len() != 3 || (args[0] != "lift" && args[0] != "hwscan" && !args[0].starts_with("arm-")) {
         std.sys.Stdio.eprintln("usage: recomparch-lift lift|hwscan JOB RESULT   (started by tools/blood_lift.py)")
         return 2
     }
     try {
         let job = std.sys.Fs.read(args[1])?
-        let out = provide { std.tasks.PoolTasks } { if args[0] == "lift" { lift_job(job)? } else { scan_program(job)? } }
+        let out = provide { std.tasks.PoolTasks } {
+            if args[0].starts_with("arm-") { arm.run(args[0], job)? } else if args[0] == "lift" { lift_job(job)? } else { scan_program(job)? }
+        }
         std.sys.Fs.write(args[2], out.into_vec())?
         0
     } catch {
         BadJob { at } => { std.sys.Stdio.eprintln("damaged job file (at $at)"); 1 }
+        arm.Refuse { at } => { std.sys.Stdio.eprintln("left to Python (at $at)"); 1 }
         std.sys.IoError { path, kind } => { std.sys.Stdio.eprintln("$path: $kind"); 1 }
     }
 }

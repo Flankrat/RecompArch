@@ -1,0 +1,195 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// One decoded instruction (tools/arm/isa.py Insn, v5te.py V5Insn, v6k.py VInsn, neon.py NInsn in one).
+namespace arm
+
+/// Something the Python side does itself: it would stop with an error there, or it isn't supported here.
+@derive(Show)
+pub struct Refuse { at: i64 }
+
+/// A register or number that isn't there (Python's None).
+pub const NO: u8 = 255
+pub const SP: u8 = 13
+pub const LR: u8 = 14
+pub const PC: u8 = 15
+pub const ALWAYS: u8 = 14
+
+// where the instruction sends the program
+pub const FL_NONE: u8 = 0
+pub const FL_JUMP: u8 = 1
+pub const FL_CALL: u8 = 2
+pub const FL_CALLX: u8 = 3
+pub const FL_RETURN: u8 = 4
+pub const FL_COMPUTED: u8 = 5
+pub const FL_COMPUTED_CALL: u8 = 6
+pub const FL_TABLE: u8 = 7
+pub const FL_EXCEPTION: u8 = 8
+
+// whose emit() knows the meaning
+pub const EXT_NONE: u8 = 0
+pub const EXT_V5: u8 = 1
+pub const EXT_V6: u8 = 2
+pub const EXT_V7: u8 = 3
+
+// the Python class
+pub const IS_INSN: u8 = 0
+pub const IS_V5: u8 = 1
+pub const IS_VFP: u8 = 2
+pub const IS_NEON: u8 = 3
+
+pub const SH_NONE: u8 = 0
+pub const SH_LSL: u8 = 1
+pub const SH_LSR: u8 = 2
+pub const SH_ASR: u8 = 3
+pub const SH_ROR: u8 = 4
+pub const SH_RRX: u8 = 5
+
+// isa.Mem, a bit each
+pub const M_HAS: u32 = 1
+pub const M_STORE: u32 = 2
+pub const M_SIGNED: u32 = 4
+pub const M_ADD: u32 = 8
+pub const M_INDEX: u32 = 16
+pub const M_WRITEBACK: u32 = 32
+pub const M_EXCLUSIVE: u32 = 64
+pub const M_USER: u32 = 128
+/// what Mem() has when nothing else is said
+pub const M_PLAIN: u32 = 1 | 8 | 16
+
+// V5Insn's own
+pub const V5_PRE: u8 = 1
+pub const V5_UP: u8 = 2
+pub const V5_WRITEBACK: u8 = 4
+pub const V5_X: u8 = 8
+pub const V5_Y: u8 = 16
+
+@derive(Copy, Eq)
+pub struct Insn {
+    op: u16, size: u8 = 4, cond: u8 = 14,
+    rd: u8 = 255, rn: u8 = 255, rm: u8 = 255, rs: u8 = 255, ra: u8 = 255, rt2: u8 = 255,
+    has_imm: bool = false, has_target: bool = false, sets_flags: bool = false, regular: bool = true, double: bool = false,
+    flow: u8 = 0, ext: u8 = 0, class: u8 = 0,
+    shift: u8 = 0, amount: u8 = 255,
+    carry: u8 = 255, lsb: u8 = 255, width: u8 = 255,
+    vd: u8 = 255, vn: u8 = 255, vm: u8 = 255,
+    v5: u8 = 0, mem_size: u8 = 0, mem_count: u8 = 0,
+    it_count: u8 = 0, it: u32 = 0,
+    /// Insn.writes, a bit mask
+    writes: u16 = 0,
+    mem: u32 = 0,
+    /// -1: none
+    reglist: i32 = -1,
+    target: i32 = 0,
+    word: u32 = 0,
+    /// VFP, NEON: the word in its ARM spelling
+    arm: u32 = 0,
+    /// NEON loads and stores: how far the last element lies from the first
+    last_offset: u32 = 0,
+    /// a double's constant is a bit pattern
+    imm: i64 = 0,
+}
+
+pub const NOTHING: Insn = Insn { op: 0 }
+
+@inline
+pub fn Insn.none(i: Insn) -> bool { i.op == 0 }
+@inline
+pub fn Insn.m(i: Insn, bits: u32) -> bool { i.mem & bits != 0 }
+@inline
+pub fn Insn.shifted(i: Insn) -> bool { i.shift != SH_NONE }
+@inline
+pub fn Insn.is_data(i: Insn) -> bool { i.op >= 1 && i.op <= DATA_OPS }
+@inline
+pub fn Insn.in_set(i: Insn, set: u32) -> bool { i.op < 32 && set >> i.op.to_u32() & 1 != 0 }
+
+@inline
+pub fn bit(r: u8) -> u32 { if r == NO { 0 } else { 1u32 << r.to_u32() } }
+
+/// Insn.reads (V5Insn.reads)
+pub fn Insn.reads(i: Insn) -> u32 {
+    let op = i.op
+    if i.class == IS_V5 {
+        let m = bit(i.rm) | bit(i.rs)
+        if op == OP_SMLA || op == OP_SMLAW || op == OP_QADD || op == OP_QSUB || op == OP_QDADD || op == OP_QDSUB || op == OP_LDRD
+            || op == OP_STRD || op == OP_PLD { m |= bit(i.rn) }
+        if op == OP_SMLAL16 { m |= bit(i.rd) | bit(i.rn) }
+        if op == OP_STRD { m |= bit(i.rd) | bit(i.rd + 1) }
+        if op == OP_BLX_PAIR { m |= bit(LR) }
+        return m
+    }
+    let m = bit(i.rn) | bit(i.rm) | bit(i.rs) | bit(i.ra)
+    if i.m(M_STORE) && op != OP_SWP && op != OP_SWPB {
+        m |= if i.reglist >= 0 { i.reglist.to_u32() } else { (if i.m(M_EXCLUSIVE) { 0 } else { bit(i.rd) }) | bit(i.rt2) }
+    }
+    if op == OP_MOVT || op == OP_BFI || op == OP_BFC { m |= bit(i.rd) }
+    if op == OP_UMLAL || op == OP_SMLAL || op == OP_UMAAL || op == OP_DUALMULL { m |= bit(i.rd) | bit(i.rt2) }
+    if op == OP_BL_SUFFIX { m |= bit(LR) }
+    m
+}
+
+/// Insn.writes (V5Insn.writes), worked out once
+pub fn Insn.find_writes(i: Insn) -> u32 {
+    let op = i.op
+    if i.class == IS_V5 {
+        if op == OP_BLX || op == OP_BLX_REG || op == OP_BLX_PAIR { return bit(LR) | bit(PC) }
+        if op == OP_SMLAL16 { return bit(i.rd) | bit(i.rn) }
+        let m: u32 = 0
+        if op == OP_LDRD { m = bit(i.rd) | bit(i.rd + 1) }
+        else if op != OP_STRD && op != OP_PLD && op != OP_BKPT && op != OP_COP2 { m = bit(i.rd) }
+        if i.v5 & V5_WRITEBACK != 0 { m |= bit(i.rn) }
+        return m
+    }
+    let m: u32 = 0
+    if i.m(M_HAS) {
+        if !i.m(M_STORE) { m = if i.reglist >= 0 { i.reglist.to_u32() } else { bit(i.rd) | bit(i.rt2) } }
+        else if op == OP_SWP || op == OP_SWPB || i.m(M_EXCLUSIVE) { m = bit(i.rd) }
+        if i.m(M_WRITEBACK) { m |= bit(i.rn) }
+    } else if !i.in_set(COMPARES) { m = bit(i.rd) | bit(i.rt2) }
+    if op == OP_BL || op == OP_BLX || op == OP_BL_PREFIX || op == OP_BL_SUFFIX { m |= bit(LR) }
+    if i.flow != FL_NONE && i.flow != FL_EXCEPTION { m |= bit(PC) }
+    m
+}
+
+/// isa.conditional
+@inline
+pub fn Insn.conditional(i: Insn) -> bool { i.cond != ALWAYS || i.op == OP_CBZ || i.op == OP_CBNZ }
+
+/// A call of any kind.
+@inline
+pub fn Insn.calls(i: Insn) -> bool { i.flow == FL_CALL || i.flow == FL_CALLX || i.flow == FL_COMPUTED_CALL }
+
+/// Bits of a word.
+@inline
+pub fn f(w: u32, low: u32, width: u32) -> u32 { w >> low & ((1u32 << width) - 1) }
+/// A register's number out of a word.
+@inline
+pub fn r4(w: u32, low: u32) -> u8 { (w >> low & 15).to_u8() }
+@inline
+pub fn on(w: u32, b: u32) -> bool { w >> b & 1 != 0 }
+
+/// The lowest `bits` bits as a signed number.
+@inline
+pub fn sx(value: u32, bits: u32) -> i32 {
+    let v = value.to_i64()
+    (if value >> (bits - 1) & 1 != 0 { v - (1i64 << bits.to_i64()) } else { v }).to_i32()
+}
+
+@inline
+pub fn turn_right(v: u32, n: u32) -> u32 { if n == 0 { v } else { v >> n | v << (32 - n) } }
+
+pub fn ones(v: u32) -> u8 {
+    let n: u8 = 0
+    let x = v
+    while x != 0 { x &= x - 1; n += 1 }
+    n
+}
+
+// ---------------------------------------------------------------- features (isa.V4 and so on)
+pub const A_THUMB: u32 = 1
+pub const A_V5: u32 = 2
+pub const A_BLX: u32 = 4
+pub const A_V6: u32 = 8
+pub const A_HINTS: u32 = 16
+pub const A_UNALIGNED: u32 = 32
+pub const A_V7: u32 = 64
+pub const A_THUMB2: u32 = 128
+pub const A_DIV: u32 = 256

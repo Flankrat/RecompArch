@@ -93,9 +93,9 @@ class Code:
 
     def take(self, program):
         for f in program.functions.values():
-            for address, insn in f.code.items():
+            for address, size in f.spans():
                 step = 2 if f.thumb else 4
-                for k in range(0, insn.size, step):
+                for k in range(0, size, step):
                     if address + k not in self.insns[f.thumb]:
                         self._add(address + k, f.thumb)
 

@@ -1,0 +1,77 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// The program's memory as the file gives it (tools/arm/flow.py Image).
+namespace arm
+
+/// `from`: where its bytes begin in Image.bytes, and what covers them in Search.covered.
+@derive(Copy)
+pub struct Seg { addr: i64, end: i64, from: i64, code: bool, constant: bool }
+
+pub struct Image { segs: Vec<Seg>, bytes: Vec<u8>, patched: Set<i64>, written: Set<i64> }
+
+/// The number of the piece that holds an address, or NOWHERE. (The pieces are in order and don't overlap.)
+@inline
+pub fn Image.seg(m: Image, a: i64) -> u32 {
+    let lo: u64 = 0
+    let hi = m.segs.len()
+    while lo < hi {
+        let mid = (lo + hi) / 2
+        if m.segs[mid].addr <= a { lo = mid + 1 } else { hi = mid }
+    }
+    if lo == 0 || a >= m.segs[lo - 1].end { NOWHERE } else { (lo - 1).to_u32() }
+}
+
+pub const ANY: u32 = 0
+pub const CODE: u32 = 1
+pub const CONSTANT: u32 = 2
+
+/// A little-endian value, or -1.
+pub fn Image.read(m: Image, a: i64, size: i64, what: u32) -> i64 {
+    let k = m.seg(a)
+    if k == NOWHERE { return -1 }
+    let s = m.segs[k.to_u64()]
+    if a + size > s.end || (what == CODE && !s.code) || (what == CONSTANT && !s.constant) { return -1 }
+    if what == CONSTANT && (!m.patched.is_empty() || !m.written.is_empty()) {
+        let word = a & ~3i64
+        while word < a + size {
+            if m.patched.contains(word) || m.written.contains(word) { return -1 }
+            word += 4
+        }
+    }
+    let at = (a - s.addr + s.from).to_u64()
+    match size {
+        4 => std.bytes.load_u32_le(m.bytes.view_of(), at).to_i64(),
+        2 => std.bytes.load_u16_le(m.bytes.view_of(), at).to_i64(),
+        _ => m.bytes[at].to_i64(),
+    }
+}
+
+@inline
+pub fn Image.is_code(m: Image, a: i64) -> bool {
+    let k = m.seg(a)
+    k != NOWHERE && m.segs[k.to_u64()].code
+}
+
+/// isa.decode_at
+pub fn Image.decode(m: Image, a: i64, thumb: bool, arch: u32) -> Insn {
+    if !thumb {
+        let w = m.read(a, 4, CODE)
+        return if w < 0 { NOTHING } else { finished(decode_word(w.to_u32(), arch)) }
+    }
+    let first = m.read(a, 2, CODE)
+    if first < 0 { return NOTHING }
+    // (only a two-piece instruction needs the second)
+    decode_pieces(first.to_u32(), if first >= 0xE800 || first >> 11 == 30 { m.read(a + 2, 2, CODE) } else { -1 }, arch)
+}
+
+/// isa.reads_pc_as
+@inline
+pub fn pc_at(a: i64, thumb: bool) -> i64 { a + (if thumb { 4i64 } else { 8i64 }) & 0xFFFF_FFFF }
+
+/// Where a jump or call with a fixed target goes, as a key; -1: none (isa.target_of)
+pub fn target_of(i: Insn, a: i64, thumb: bool) -> i64 {
+    if i.flow == FL_CALL && i.ext == EXT_V5 { return key(pc_at(a, false) + i.imm & 0xFFFF_FFFF, true) }
+    if !i.has_target { return -1 }
+    let to = pc_at(a, thumb) + i.target.to_i64() & 0xFFFF_FFFF
+    if i.flow == FL_CALLX { return if thumb { key(to & ~3i64, false) } else { key(to, true) } }
+    key(to, thumb)
+}
