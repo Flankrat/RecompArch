@@ -49,7 +49,7 @@ if __name__ == '__main__' and ('-h' in sys.argv or '--help' in sys.argv):
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from dol import Section                                          # noqa: E402
 import analyze                                                    # noqa: E402
-from analyze import find_functions                                # noqa: E402
+from analyze import functions_of                                  # noqa: E402
 from rso import Image, fnv1a64                                    # noqa: E402
 import rel_link                                                   # noqa: E402
 import rso_link                                                   # noqa: E402
@@ -64,7 +64,7 @@ def write_module(region, begin, img, data, extra, outdir=None, starts=()):
     more function starts (e.g. what other modules call: tools/rel_modules.py)."""
     text = Section('text', 1, 0, begin, img)
     datas = [Section('data', i, 0, a, d) for i, (a, d) in enumerate(data, start=2)]
-    _, funcs = find_functions(Image(text, datas), [begin] + [s for s in starts if begin <= s < begin + len(img)])
+    funcs = functions_of(Image(text, datas), [begin] + [s for s in starts if begin <= s < begin + len(img)])
     end = begin + len(img)
     funcs = [f for f in funcs if begin <= f.start < end]
     print(f'{len(funcs)} functions')

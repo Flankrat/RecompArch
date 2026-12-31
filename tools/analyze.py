@@ -32,6 +32,9 @@ import os
 import struct
 import sys
 
+import blood_find   # the same analysis in Blood (falls back to this one)
+import blood_run
+
 # Bumped whenever a change can move function bounds, so builds analyse again.
 VERSION = 6
 
@@ -115,6 +118,12 @@ NEVER_STOPPING_GROUP_31 = frozenset((EXTENDED_OPCODE_STWX, EXTENDED_OPCODE_CMP,
 SYMBOL_SECTION_BASES = {1: 0x80004000, 2: 0x80026C00}
 
 DEFAULT_OUTPUT_PATH = 'functions.json'
+
+# The progress lines.
+PROGRESS = {'orphans': 'switch tables told by their entries alone: %d',
+            'code': 'function addresses made in code: %d new function starts',
+            'data': 'code pointers in data: %d new function starts',
+            'later': 'later partition: %d functions, %d new split starts'}
 
 
 # ---- field readers (bit 0 is the most significant bit of the word) ----
@@ -644,10 +653,10 @@ class CodeFinder(BoundaryAnalysis):
     def refine_first_partition(self, functions, report):
         orphan_count = self.adopt_orphan_tables(functions)
         if orphan_count:
-            report('switch tables told by their entries alone: %d' % orphan_count)
+            report(PROGRESS['orphans'] % orphan_count)
             functions = self.run_partition()
         code_constant_starts = self.starts_from_code_constants(functions)
-        report('function addresses made in code: %d new function starts' % len(code_constant_starts))
+        report(PROGRESS['code'] % len(code_constant_starts))
         self.start_set.add_all(code_constant_starts)
         return functions
 
@@ -1004,10 +1013,37 @@ def report_unfinished_tables(analysis, functions, log):
         return
     for analysed_function in functions:
         unfinished = unfinished.difference(analysed_function.switch_tables)
-    if unfinished:
-        listed = sorted(unfinished)
+    log_unfinished(sorted(unfinished), log)
+
+
+def log_unfinished(listed, log):
+    if listed:
         log('switch tables not looked for to the end, treated as not found (too many values to follow): %d, at %s%s'
             % (len(listed), ' '.join('%08X' % address for address in listed[:20]), ' ...' if len(listed) > 20 else ''))
+
+
+def functions_of(dol, seeds=(), log=None):
+    """find_functions' list of functions, from the Blood program when it can be used (tools/blood_find.py)."""
+    seeds = list(seeds)
+    if sum(section.size for section in dol.text) < blood_find.SMALLEST or blood_run.program() is None:
+        return find_functions(dol, seeds, log)[1]
+    lines, unfinished = [], []
+
+    def report(kind, *numbers):
+        lines.append(PROGRESS[kind] % numbers)
+
+    functions = blood_find.find(dol, seeds, AnalysedFunction, report, unfinished.extend)
+    if functions is None:
+        return find_functions(dol, seeds, log)[1]
+    log_unfinished(unfinished, lines.append if log else print_to_standard_error)
+    if blood_run.checking():
+        reference_lines = []
+        reference = find_functions(dol, seeds, reference_lines.append)[1]
+        if [f.to_json() for f in reference] != [f.to_json() for f in functions] or log and reference_lines != lines:
+            raise SystemExit('tools/analyze.py: Blood and Python find different functions (RECOMP_BLOOD=check)')
+    for line in lines:
+        log(line)
+    return functions
 
 
 def find_functions(dol, seeds=(), log=None, analysis_class=CodeFinder):
@@ -1022,14 +1058,13 @@ def find_functions(dol, seeds=(), log=None, analysis_class=CodeFinder):
     analysis = analysis_class(dol, seeds)
     functions = analysis.refine_first_partition(analysis.run_partition(), report)
     data_pointer_starts = analysis.starts_from_data_pointers(functions)
-    report('code pointers in data: %d new function starts' % len(data_pointer_starts))
+    report(PROGRESS['data'] % len(data_pointer_starts))
     analysis.start_set.add_all(data_pointer_starts)
     while True:
         functions = analysis.run_partition()
         split_start_set = analysis.split_starts(functions)
         split_start_set.difference_update(analysis.start_set.members)
-        report('later partition: %d functions, %d new split starts'
-               % (len(functions), len(split_start_set)))
+        report(PROGRESS['later'] % (len(functions), len(split_start_set)))
         if not split_start_set:
             report_unfinished_tables(analysis, functions, log or print_to_standard_error)
             return analysis, functions
@@ -1084,7 +1119,7 @@ def run_command_line(arguments):
     seeds = list(symbol_map)
     if len(arguments) > 3:
         seeds.extend(read_extra_starts(arguments[3], program))
-    analysis, functions = find_functions(program, seeds, print_to_standard_error)
+    functions = functions_of(program, seeds, print_to_standard_error)
     attach_symbol_names(functions, symbol_map)
     table_total = sum(len(analysed_function.switch_tables) for analysed_function in functions)
     output_objects = [analysed_function.to_json() for analysed_function in functions]

@@ -46,7 +46,7 @@ from recipes import all_games                           # noqa: E402
 os.environ.setdefault('RECOMP_GAME', all_games()[0])
 import blood_lift                                       # noqa: E402
 import recomp                                           # noqa: E402
-from analyze import find_functions                      # noqa: E402
+from analyze import functions_of                        # noqa: E402
 from dol import Section                                 # noqa: E402
 from ppc import decode                                  # noqa: E402
 from rso import Image                                   # noqa: E402
@@ -60,6 +60,7 @@ LAST_INDIRECT_CALL = re.compile(r'\bPPC_CALL_INDIRECT\(([^;\n]*)\);\s*return;')
 CALL = re.compile(r'(ctx\.lr = ([^;\n]+);\n(\s*)(?:(?:fn|imp)_\w+\(ctx, base\)|PPC_CALL_INDIRECT\([^;\n]*\));)'
                   r'(?:\n\s*if \(ctx\.lr != \2\) return;)?')
 ENTRY = re.compile(r'^(\s*)\[\[maybe_unused\]\] const uint32_t incoming_lr = ctx\.lr;$', re.M)
+BCTR = 0x4C000420                            # bcctr's opcode bits, not linked
 LIGHTWEIGHT_SYNC = 1                         # sync's L field: lwsync
 
 
@@ -312,12 +313,12 @@ class CafeProgram:
                         names[address] = symbol.name
         for name, address in placed.functions.items():
             names.setdefault(address, name)
-        functions = find_functions(image, sorted(seeds))[1]
+        functions = functions_of(image, sorted(seeds))
         cases = {case for f in functions for table in f.switch_tables.values() for case in table}
         starts = {f.start for f in functions}
         pointed = inside(self.linked.code_pointers) - cases - starts
         if pointed:
-            functions = find_functions(image, sorted(seeds | pointed))[1]
+            functions = functions_of(image, sorted(seeds | pointed))
         found = []
         for f in functions:
             f.symbol_name = names.get(f.start)
@@ -332,6 +333,10 @@ class CafeProgram:
         its switch, before a loop. Taking one too many changes nothing: the switch is made over the
         addresses themselves, and one that isn't among them goes through the runtime."""
         start, end = function['start'], function['end']
+        section = image.section_at(start)
+        words = struct.unpack_from(f'>{(end - start) // 4}I', section.data, start - section.addr)
+        if not any(w & 0xFC0007FF == BCTR for w in words):
+            return   # (no jump through CTR: nothing to look for, and decoding every word takes long)
         code = {address: decode(image.read32(address)) for address in range(start, end, 4)}
         for site, last in code.items():
             if last.op != 'bcctr' or last.lk or str(site) in function.get('jt', {}):

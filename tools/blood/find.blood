@@ -1,0 +1,885 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Where each function begins and ends, and the cases of its switches (tools/analyze.py CodeFinder, which says
+// what each rule is for). The Python side is the reference: both must find the same.
+namespace lift
+
+/// Following the values behind one jump took more steps than allowed.
+struct TooMany {}
+
+/// A code section: its addresses, and where its words stand in Finder.w.
+@derive(Copy)
+struct Area { addr: u32, end: u32, first: u64 }
+
+/// One function: its bounds and its switches (the bctr, the number of its table in Finder.tables).
+struct Cut { start: u32, end: u32, switches: Vec<(u32, u64)> }
+
+/// How a bctr's target is loaded: from (one of two registers + add).
+struct Load { at: u32, regs: (u32, u32), add: u32 }
+
+struct Finder {
+    /// every section, in the order lookups go; the code; the numbers of the data sections
+    sects: Vec<Sect>, areas: Vec<Area>, data: Vec<u64>,
+    w: Vec<u32>,
+    /// by word: a function starts here; data the code steps over; a "call" that only fetches the PC, and where
+    /// it lands (0: none); such a landing; something branches here
+    starts: Vec<bool>, inline: Vec<bool>, steps_to: Vec<u32>, landing: Vec<bool>, branched: Vec<bool>,
+    /// tables, and the bctrs whose table was found at some time
+    tables: Vec<Vec<u32>>, known: Map<u32, u64>,
+    /// functions cut before: a start and its last limit give the same end (0: not cut yet), and its switches
+    cut_stop: Vec<u32>, cut_end: Vec<u32>, cut_switches: Map<u32, Vec<(u32, u64)>>,
+    /// possible_constants' answers for the jump being looked at
+    constants: Map<u64, Vec<u32>>,
+    steps: i64, steps_all: i64, unfinished: Vec<u32>,
+}
+
+const TABLE_STEPS: i64 = 2_000_000
+const PROGRAM_STEPS: i64 = 40_000_000
+const WINDOW: u32 = 96 // SWITCH_WINDOW_BYTES
+const SEQUENCE: u32 = 64 // JUMP_SEQUENCE_BYTES
+const MOST_CASES: u32 = 4096
+const FARTHEST_CASE: u32 = 0x10000
+const DEEPEST: u32 = 6
+const MOST_CONSTANTS: u64 = 8
+const FRAME_WORDS: u32 = 6
+const W_BLR: u32 = 0x4E80_0020
+const W_BCTR: u32 = 0x4E80_0420
+const W_RFI: u32 = 0x4C00_0064
+const W_MFLR_R0: u32 = 0x7C08_02A6
+const NO_WORD: u64 = 0xFFFF_FFFF_FFFF_FFFF
+
+@inline
+fn xo10(w: u32) -> u32 { (w >> 1) & 0x3FF }
+@inline
+fn volatile_register(r: u32) -> bool { r == 0 || (r >= 3 && r <= 12) }
+/// lo, or n below a when that is higher.
+@inline
+fn window(lo: u32, a: u32, n: u32) -> u32 { if a - lo > n { a - n } else { lo } }
+
+/// The number of the word at a, or NO_WORD.
+fn Finder.at(p: Finder, a: u32) -> u64 {
+    if a % 4 != 0 { return NO_WORD }
+    for s in p.areas {
+        if a >= s.addr && a < s.end { return s.first + ((a - s.addr) / 4).to_u64() }
+    }
+    NO_WORD
+}
+
+/// The word at a; 0 where there is none.
+fn Finder.word(p: Finder, a: u32) -> u32 {
+    let i = p.at(a)
+    if i == NO_WORD { 0 } else { p.w[i] }
+}
+
+fn Finder.is_start(p: Finder, a: u32) -> bool {
+    let i = p.at(a)
+    i != NO_WORD && p.starts[i]
+}
+
+fn Finder.add_start(mut p: Finder, a: u32) {
+    let i = p.at(a)
+    if i != NO_WORD { p.starts[i] = true }
+}
+
+/// The word at a in any section. Python fails on a word that a section holds only a part of: left to it.
+fn Finder.read32(p: Finder, d: [u8], a: u32) -> Option<u32> fails { Unsure } {
+    for s in p.sects {
+        if a >= s.addr && a - s.addr < s.size {
+            if a - s.addr + 4 > s.size { fail Unsure { at: a } }
+            return .Some(std.bytes.load_u32_be(d, s.at + (a - s.addr).to_u64()))
+        }
+    }
+    .None
+}
+
+fn Finder.in_section(p: Finder, a: u32) -> bool {
+    for s in p.sects { if a >= s.addr && a - s.addr < s.size { return true } }
+    false
+}
+
+/// The general register a word writes, or 32.
+fn written(w: u32) -> u32 {
+    match w >> 26 {
+        7 | 8 | 12 | 13 | 14 | 15 | 32 | 33 | 34 | 35 | 40 | 41 | 42 | 43 => rd(w),
+        20 | 21 | 23 | 24 | 25 | 26 | 27 | 28 | 29 => ra(w),
+        31 => match xo10(w) {
+            0 | 4 | 32 | 54 | 86 | 144 | 146 | 150 | 151 | 183 | 210 | 215 | 242 | 246 | 247 | 278 | 306 | 407 | 439 | 467
+            | 470 | 598 | 661 | 662 | 663 | 695 | 725 | 727 | 759 | 854 | 918 | 982 | 983 | 1014 | 535 | 567 | 599 | 631 => 32,
+            24 | 26 | 28 | 60 | 124 | 284 | 316 | 412 | 444 | 476 | 536 | 792 | 824 | 922 | 954 => ra(w),
+            _ => rd(w),
+        },
+        _ => 32,
+    }
+}
+
+// ---- before the first cut ----
+
+fn is_branch(w: u32) -> bool { w >> 26 == 16 || w >> 26 == 18 }
+
+/// "bl over some data; mflr rN": the call only fetches the PC, the data after it is no code.
+fn Finder.pc_pairs(mut p: Finder) {
+    let calls: Vec<(u32, u32)> = []
+    let sources: Map<u32, Vec<u32>> = Map.new()
+    for k in 0..p.areas.len() {
+        let s = p.areas[k]
+        for i in 0..((s.end - s.addr) / 4).to_u64() {
+            let w = p.w[s.first + i]
+            if w >> 26 != 18 || !lk(w) { continue }
+            let a = s.addr + 4 * i.to_u32()
+            let t = branch_target(a, w)
+            if !(t.to_u64() >= a.to_u64() + 8 && t.to_u64() <= a.to_u64() + 1024) { continue }
+            let landing = p.word(t)
+            if landing & ~(31u32 << 21) != W_MFLR_R0 || rd(landing) == 0 { continue }
+            calls.push((a, t))
+            if !sources.contains(t) { sources.insert(t, []) }
+        }
+    }
+    if calls.is_empty() { return }
+    for k in 0..p.areas.len() {
+        let s = p.areas[k]
+        for i in 0..((s.end - s.addr) / 4).to_u64() {
+            let w = p.w[s.first + i]
+            if !is_branch(w) { continue }
+            let a = s.addr + 4 * i.to_u32()
+            let t = branch_target(a, w)
+            if sources.lookup(t) is .Some(old) {
+                let more = old.clone()
+                more.push(a)
+                sources.insert(t, more)
+            }
+        }
+    }
+    for c in calls {
+        if sources.get_view(c.1) is .Some(from) && from.len() == 1 { p.add_pair(c.0, c.1) }
+    }
+    // a word of one pair's data can read as a branch to another pair's target: it is no branch
+    let certain = p.inline.clone()
+    let later: Vec<(u32, u32)> = []
+    for c in calls {
+        let i = p.at(c.0)
+        if p.steps_to[i] != 0 || certain[i] { continue }
+        let alone = true
+        if sources.get_view(c.1) is .Some(from) {
+            for source in from { if source != c.0 && !certain[p.at(source)] { alone = false } }
+        }
+        if alone { later.push(c) }
+    }
+    for c in later { p.add_pair(c.0, c.1) }
+}
+
+fn Finder.add_pair(mut p: Finder, call: u32, target: u32) {
+    p.steps_to[p.at(call)] = target
+    p.landing[p.at(target)] = true
+    let a = call + 4
+    while a < target {
+        let i = p.at(a)
+        if i != NO_WORD { p.inline[i] = true }
+        a += 4
+    }
+}
+
+fn Finder.first_starts(mut p: Finder, entry: u32, seeds: Vec<u32>) {
+    p.add_start(entry)
+    for s in seeds {
+        let i = p.at(s)
+        if i != NO_WORD && !p.landing[i] { p.starts[i] = true }
+    }
+    for k in 0..p.areas.len() {
+        let s = p.areas[k]
+        for n in 0..((s.end - s.addr) / 4).to_u64() {
+            let i = s.first + n
+            let w = p.w[i]
+            if !is_branch(w) { continue }
+            let a = s.addr + 4 * n.to_u32()
+            let t = p.at(branch_target(a, w))
+            if t == NO_WORD { continue }
+            p.branched[t] = true
+            if w >> 26 == 18 && lk(w) && !p.inline[i] && p.steps_to[i] == 0 && branch_target(a, w) != a + 4 { p.starts[t] = true }
+        }
+    }
+}
+
+// ---- cutting ----
+
+/// Every function by the starts known now, in the sections' order.
+fn Finder.partition(mut p: Finder, d: [u8]) -> Vec<Cut> fails { Unsure } {
+    let out: Vec<Cut> = []
+    for k in 0..p.areas.len() {
+        let s = p.areas[k]
+        let count = ((s.end - s.addr) / 4).to_u64()
+        // the next start above each word (starts added on the way lie behind the cut)
+        let next: Vec<u32> = Vec.filled(count + 1, s.end)
+        for back in 0..count {
+            let n = count - 1 - back
+            next[n] = if n + 1 < count && p.starts[s.first + n + 1] { s.addr + 4 * (n + 1).to_u32() } else { next[n + 1] }
+        }
+        let a = s.addr
+        loop {
+            while a < s.end && p.w[s.first + ((a - s.addr) / 4).to_u64()] == 0 { a += 4 }
+            if a >= s.end { break }
+            let n = ((a - s.addr) / 4).to_u64()
+            p.starts[s.first + n] = true
+            let cut = p.cut(d, s, a, next[n])?
+            a = cut.end
+            out.push(cut)
+        }
+    }
+    out
+}
+
+/// The function at start, which ends at stop at the latest.
+fn Finder.cut(mut p: Finder, d: [u8], s: Area, start: u32, stop: u32) -> Cut fails { Unsure } {
+    let first = s.first + ((start - s.addr) / 4).to_u64()
+    if p.cut_stop[first] == stop && p.cut_end[first] != 0 {
+        return Cut { start, end: p.cut_end[first], switches: p.cut_switches.lookup(start) ?? [] }
+    }
+    let farthest: u32 = 0
+    let switches: Vec<(u32, u64)> = []
+    let a = start
+    while a < stop {
+        let i = s.first + ((a - s.addr) / 4).to_u64()
+        let over = p.steps_to[i]
+        if over != 0 && over < stop { a = over; continue }
+        let w = p.w[i]
+        if w == 0 { break }
+        let ends = false
+        if is_branch(w) {
+            if !lk(w) {
+                farthest = p.farther(farthest, a, branch_target(a, w), stop)
+                ends = w >> 26 == 18 || always(w)
+            }
+        } else if w >> 26 == 19 {
+            let plain = !lk(w) && always(w)
+            let xo = xo10(w)
+            if xo == 50 {
+                ends = true
+            } else if xo == 16 {
+                ends = plain
+            } else if xo == 528 && plain {
+                ends = true
+                if p.switch_at(d, a, start)? is .Some(table) {
+                    switches.push((a, table))
+                    let cases = p.tables[table].clone()
+                    for t in cases { farthest = p.farther(farthest, a, t, stop) }
+                }
+            }
+        }
+        a += 4
+        if ends && a > farthest {
+            a = p.dead_return(a, stop)
+            break
+        }
+    }
+    p.cut_stop[first] = stop
+    p.cut_end[first] = a
+    if switches.is_empty() { p.cut_switches.remove(start) } else { p.cut_switches.insert(start, switches.clone()) }
+    Cut { start, end: a, switches }
+}
+
+/// farthest, or a jump's target when the function goes on at least to there.
+fn Finder.farther(p: Finder, farthest: u32, a: u32, t: u32, stop: u32) -> u32 {
+    if a < t && t < stop && t > farthest && !(p.follows_an_end(t) && p.opens_frame(t)) { t } else { farthest }
+}
+
+/// Whether a function that makes a stack frame starts at a.
+fn Finder.opens_frame(p: Finder, a: u32) -> bool {
+    let w = p.word(a)
+    if w >> 16 == 0x9421 { return w & 0x8000 != 0 && p.word(a - 4) != W_MFLR_R0 && p.word(a - 8) != W_MFLR_R0 }
+    if w != W_MFLR_R0 { return false }
+    for k in 1..FRAME_WORDS {
+        let later = p.word(a + 4 * k)
+        if later >> 16 == 0x9421 { return later & 0x8000 != 0 }
+        if is_branch(later) || later >> 26 == 19 { return false }
+    }
+    false
+}
+
+fn terminator(w: u32) -> bool { w == W_BLR || w == W_BCTR || w == W_RFI }
+
+fn Finder.follows_an_end(p: Finder, a: u32) -> bool {
+    let i = p.at(a.wrapping_sub(4))
+    if i == NO_WORD { return false }
+    let w = p.w[i]
+    w == 0 || terminator(w) || (w >> 26 == 18 && !lk(w))
+}
+
+/// Whether something branches to the word at a.
+fn Finder.is_branched(p: Finder, a: u32) -> bool {
+    let i = p.at(a)
+    i != NO_WORD && p.branched[i]
+}
+
+/// The unreachable blr after a tail call, and the nops after an rfi, belong to the function before.
+fn Finder.dead_return(p: Finder, end: u32, stop: u32) -> u32 {
+    if end < stop && p.word(end) == W_BLR && p.word(end - 4) != W_BLR && !p.is_branched(end) { return end + 4 }
+    let after = end
+    if p.word(end - 4) == W_RFI {
+        while after < stop && p.word(after) == 0x6000_0000 && !p.is_branched(after) { after += 4 }
+    }
+    if p.word(after) != 0 { after } else { end }
+}
+
+// ---- switches ----
+
+/// The table of the bctr at a: found now, or at some time before.
+fn Finder.switch_at(mut p: Finder, d: [u8], a: u32, start: u32) -> Option<u64> fails { Unsure } {
+    if !p.calls_a_list(a, start) {
+        let cases = p.plain_switch(d, a, start)?
+        if cases.is_empty() { cases = p.switch_by_value(d, a, start)? }
+        if !cases.is_empty() {
+            p.known.insert(a, p.tables.len())
+            p.tables.push(cases)
+        }
+    }
+    p.known.lookup(a)
+}
+
+/// A jump through a list of functions: no frame is open and nothing limited the index.
+fn Finder.calls_a_list(p: Finder, a: u32, start: u32) -> bool {
+    let lo = window(start, a, WINDOW)
+    let x = a
+    while x > lo {
+        x -= 4
+        let w = p.word(x)
+        if w >> 26 == 10 { return false }
+        if w >> 16 == 0x3821 { return true }
+    }
+    x = start
+    while x < a {
+        let w = p.word(x)
+        if w >> 16 == 0x9421 || w & 0xFFFF_07FF == 0x7C21_016E { return false }
+        x += 4
+    }
+    true
+}
+
+/// The compilers' usual sequence: a table made with lis/addi, an index limited by cmplwi.
+fn Finder.plain_switch(p: Finder, d: [u8], a: u32, start: u32) -> Vec<u32> fails { Unsure } {
+    let lo = window(start, a, WINDOW)
+    let stage: u32 = 1
+    let loaded: u32 = 0
+    let base: u32 = 0
+    let second: u32 = 32
+    let low: Option<u32> = .None
+    let table: Option<u32> = .None
+    let count: Option<u32> = .None
+    let x = a
+    while x > lo {
+        x -= 4
+        let w = p.word(x)
+        let op = w >> 26
+        if stage == 1 {
+            if op == 31 && xo10(w) == 467 && spr(w) == 9 { loaded = rd(w); stage = 2 }
+            continue
+        }
+        if stage == 2 {
+            if op == 31 && xo10(w) == 23 && rd(w) == loaded { base = ra(w); stage = 3 }
+            continue
+        }
+        if table.is_none() {
+            if op == 14 && rd(w) == base {
+                if ra(w) == base {
+                    low = .Some(simm(w))
+                } else if ra(w) != 0 {
+                    low = .Some(simm(w))
+                    second = ra(w)
+                }
+            } else if op == 15 && ra(w) == 0 && (rd(w) == base || rd(w) == second) && low is .Some(l) {
+                table = .Some((uimm(w) << 16).wrapping_add(l))
+            }
+        }
+        if count.is_none() && op == 10 { count = .Some(uimm(w) + 1) }
+        if table.is_some() && count.is_some() { break }
+    }
+    if stage != 3 { return [] }
+    if table.is_none() { table = p.constant_before(base, a - 4, start, 0, true) }
+    let .Some(at) = table else { return [] }
+    if !p.in_section(at) { return [] }
+    let cases: Vec<u32> = []
+    for k in 0..(count ?? MOST_CASES) {
+        let far = at.to_u64() + 4 * k.to_u64()
+        if far > 0xFFFF_FFFF { break }
+        let .Some(v) = p.read32(d, far.to_u32())? else { break }
+        if p.at(v) == NO_WORD { break }
+        if count.is_none() && !(start <= v && v.to_u64() <= start.to_u64() + FARTHEST_CASE.to_u64()) { break }
+        cases.push(v)
+    }
+    cases
+}
+
+/// The constant reg holds after the word at x runs, when that can be told.
+fn Finder.constant_before(p: Finder, reg: u32, x: u32, start: u32, depth: u32, ignore_lwzx: bool) -> Option<u32> {
+    if depth > DEEPEST { return .None }
+    let a = x + 4
+    while a > start {
+        a -= 4
+        let w = p.word(a)
+        let op = w >> 26
+        let to = rd(w)
+        let from = ra(w)
+        if (op == 14 || op == 15) && to == reg {
+            let v = if op == 15 { uimm(w) << 16 } else { simm(w) }
+            if from == 0 { return .Some(v) }
+            let .Some(b) = p.constant_before(from, a - 4, start, depth + 1, false) else { return .None }
+            return .Some(b.wrapping_add(v))
+        }
+        if op == 24 && from == reg {
+            let .Some(b) = p.constant_before(to, a - 4, start, depth + 1, false) else { return .None }
+            return .Some(b | uimm(w))
+        }
+        if op == 31 {
+            let xo = xo10(w)
+            if xo == 444 && from == reg && to == rb(w) { return p.constant_before(to, a - 4, start, depth + 1, false) }
+            if xo == 23 && ignore_lwzx { continue }
+            let arith = xo & 0x1FF
+            if xo == 23 || xo == 87 || xo == 279 || arith == 266 || arith == 40 || arith == 235 {
+                if to == reg { return .None }
+                continue
+            }
+            if from == reg && xo != 151 && xo != 0 && xo != 32 { return .None }
+            continue
+        }
+        match op {
+            7 | 8 | 12 | 13 | 32 | 33 | 34 | 35 | 40 | 41 | 42 | 43 => if to == reg { return .None },
+            20 | 21 | 23 | 25 | 26 | 27 | 28 | 29 => if from == reg { return .None },
+            _ => {}
+        }
+    }
+    .None
+}
+
+/// How the target of the bctr at a is loaded, or none when it is no indexed load.
+fn Finder.table_load(p: Finder, a: u32, start: u32) -> Option<Load> {
+    let lo = window(start, a, SEQUENCE)
+    let wanted: u32 = 32
+    let pointer: u32 = 32
+    let add: u32 = 0
+    let x = a
+    while x > lo {
+        x -= 4
+        let w = p.word(x)
+        let op = w >> 26
+        if op == 18 || op == 19 || (op == 16 && (lk(w) || always(w))) { break }
+        if pointer != 32 {
+            if op == 31 && xo10(w) & 0x1FF == 266 && rd(w) == pointer { return .Some(Load { at: x, regs: (ra(w), rb(w)), add }) }
+            if written(w) == pointer { return .None }
+            continue
+        }
+        if wanted == 32 {
+            if op == 31 && xo10(w) == 467 && spr(w) == 9 { wanted = rd(w) }
+            continue
+        }
+        if op == 31 && xo10(w) == 23 && rd(w) == wanted { return .Some(Load { at: x, regs: (ra(w), rb(w)), add: 0 }) }
+        if op == 32 && rd(w) == wanted {
+            pointer = ra(w)
+            add = simm(w)
+            continue
+        }
+        if written(w) == wanted { return .None }
+    }
+    .None
+}
+
+/// The cases of a jump whose table is found by following the values its load adds up.
+fn Finder.switch_by_value(mut p: Finder, d: [u8], a: u32, start: u32) -> Vec<u32> fails { Unsure } {
+    let .Some(load) = p.table_load(a, start) else { return [] }
+    if p.unfinished.contains(a) { return [] }
+    let allowed = if TABLE_STEPS < p.steps_all { TABLE_STEPS } else { p.steps_all }
+    p.steps = allowed
+    p.constants = Map.new()
+    let cases = p.follow(d, load, a, start) catch {
+        TooMany {} => { p.unfinished.push(a); [] }
+        Unsure { at } => fail Unsure { at }
+    }
+    p.steps_all -= allowed - (if p.steps > 0 { p.steps } else { 0 })
+    p.constants = Map.new()
+    cases
+}
+
+fn Finder.spend(mut p: Finder, n: u64) fails { TooMany } {
+    p.steps -= n.to_i64()
+    if p.steps < 0 { fail TooMany {} }
+}
+
+fn Finder.follow(mut p: Finder, d: [u8], load: Load, a: u32, start: u32) -> Vec<u32> fails { TooMany, Unsure } {
+    let count: Option<u32> = .None
+    let lo = window(start, a, WINDOW)
+    let x = load.at
+    while x > lo {
+        x -= 4
+        if p.word(x) >> 26 == 10 { count = .Some(uimm(p.word(x)) + 1); break }
+    }
+    for side in 0..2 {
+        let reg = if side == 0 { load.regs.0 } else { load.regs.1 }
+        let constants = p.possible(reg, load.at, start, 0)?
+        for c in constants {
+            let cases = p.checked_table(d, c.wrapping_add(load.add), count, start)?
+            if !cases.is_empty() { return cases }
+        }
+    }
+    []
+}
+
+/// The targets of a table at `at` if every entry is a place in this function.
+fn Finder.checked_table(mut p: Finder, d: [u8], at: u32, limit: Option<u32>, start: u32) -> Vec<u32> fails { TooMany, Unsure } {
+    if at % 4 != 0 || !p.in_section(at) { return [] }
+    let count = limit
+    if limit is .Some(n) && n > MOST_CASES { count = .None }
+    let cases: Vec<u32> = []
+    for k in 0..(count ?? MOST_CASES) {
+        let far = at.to_u64() + 4 * k.to_u64()
+        let entry: Option<u32> = if far > 0xFFFF_FFFF { .None } else { p.read32(d, far.to_u32())? }
+        let v = entry ?? 0
+        if entry.is_none() || p.at(v) == NO_WORD || !(start < v && v.to_u64() <= start.to_u64() + FARTHEST_CASE.to_u64()) {
+            if count.is_some() {
+                p.spend(k.to_u64() + 1)?
+                return []
+            }
+            break
+        }
+        cases.push(v)
+    }
+    p.spend(cases.len() + 1)?
+    if cases.len() < (if count.is_some() { 2 } else { 3 }) { return [] }
+    cases
+}
+
+/// The constants reg may hold just before `before`, ascending.
+fn Finder.possible(mut p: Finder, reg: u32, before: u32, start: u32, depth: u32) -> Vec<u32> fails { TooMany } {
+    if depth > DEEPEST { return [] }
+    let question = before.to_u64() << 16 | (depth << 8 | reg).to_u64()
+    let out: Vec<u32> = []
+    if p.constants.lookup(question) is .Some(known) { out = known } else {
+        out = p.search(reg, before, start, depth)?
+        p.constants.insert(question, out.clone())
+    }
+    p.spend(out.len() + 1)?
+    out
+}
+
+/// Adds what isn't in the ascending `into` yet.
+fn unite(mut into: Vec<u32>, more: Vec<u32>) {
+    let grew = false
+    for v in more { if !has(into, v) { into.push(v); into.sort(); grew = true } }
+}
+
+fn Finder.search(mut p: Finder, reg: u32, before: u32, start: u32, depth: u32) -> Vec<u32> fails { TooMany } {
+    let nearest = true
+    let out: Vec<u32> = []
+    let crossed = false
+    let a = before
+    while a > start {
+        a -= 4
+        p.spend(1)?
+        let w = p.word(a)
+        if w >> 26 == 18 && lk(w) { crossed = true }
+        if written(w) != reg { continue }
+        if nearest && crossed && volatile_register(reg) { return [] } // (a call came between: whatever it was is gone)
+        let more = p.made_by(w, a, start, depth)?
+        unite(mut out, more)
+        if (nearest && !out.is_empty()) || out.len() >= MOST_CONSTANTS { break }
+        nearest = false
+        if volatile_register(reg) { break }
+    }
+    out
+}
+
+/// What the word at a may put in the register it writes, when that is constant.
+fn Finder.made_by(mut p: Finder, w: u32, a: u32, start: u32, depth: u32) -> Vec<u32> fails { TooMany } {
+    let op = w >> 26
+    let out: Vec<u32> = []
+    if op == 14 || op == 15 {
+        let v = if op == 15 { uimm(w) << 16 } else { simm(w) }
+        if ra(w) == 0 { return [v] }
+        let from = p.possible(ra(w), a, start, depth + 1)?
+        for c in from { out.push(c.wrapping_add(v)) }
+        out.sort()
+        return out
+    }
+    if op == 24 {
+        let from = p.possible(rd(w), a, start, depth + 1)?
+        for c in from { if !out.contains(c | uimm(w)) { out.push(c | uimm(w)) } }
+        out.sort()
+        return out
+    }
+    if op == 31 && xo10(w) == 444 && rd(w) == rb(w) { return p.possible(rd(w), a, start, depth + 1)? }
+    if op == 32 && ra(w) == 1 {
+        // a value the compiler ran out of registers for: whatever the function stored there
+        p.spend(((a - start) / 4).to_u64())?
+        let x = start
+        while x < a {
+            let s = p.word(x)
+            if s >> 26 == 36 && s & 0x1F_FFFF == w & 0x1F_FFFF {
+                let more = p.possible(rd(s), x, start, depth + 1)?
+                unite(mut out, more)
+            }
+            x += 4
+        }
+    }
+    out
+}
+
+/// Runs of data words that all name places inside a function whose jump nobody could read are its tables.
+fn Finder.adopt(mut p: Finder, d: [u8], cuts: Vec<Cut>) -> u64 {
+    let waiting: Vec<u64> = [] // numbers of cuts, by their start
+    let jumps: Map<u32, Vec<u32>> = Map.new()
+    for k in 0..cuts.len() {
+        let c: view Cut = cuts[k]
+        let mine: Vec<u32> = []
+        let a = c.start
+        while a < c.end {
+            if p.word(a) == W_BCTR && p.at(a) != NO_WORD {
+                let read = false
+                for s in c.switches { if s.0 == a { read = true } }
+                if !read && p.table_load(a, c.start).is_some() { mine.push(a) }
+            }
+            a += 4
+        }
+        if !mine.is_empty() { waiting.push(k); jumps.insert(c.start, mine) }
+    }
+    if waiting.is_empty() { return 0 }
+    waiting.sort_by({ a, b => cuts[a].start.cmp(cuts[b].start) })
+    let firsts: Vec<u32> = []
+    for k in waiting { firsts.push(cuts[k].start) }
+    let claimed = Vec.filled(p.w.len(), false)
+    for id in p.known.values() { for t in p.tables[id] { let i = p.at(t); if i != NO_WORD { claimed[i] = true } } }
+    let found: Map<u32, Vec<u32>> = Map.new()
+    let run: Vec<u32> = []
+    let owner: Option<u32> = .None
+    let before: u64 = 1 // (no address: 4 above it never comes)
+    for n in p.data {
+        let s = p.sects[n]
+        for k in 0..(s.size / 4).to_u64() {
+            let v = std.bytes.load_u32_be(d, s.at + 4 * k)
+            if p.at(v) == NO_WORD { continue }
+            let a = s.addr.to_u64() + 4 * k
+            let i = lower_bound(firsts, v)
+            let mine: Option<u32> = .None
+            if i > 0 && v < cuts[waiting[i - 1]].end && !p.opens_frame(v) { mine = .Some(firsts[i - 1]) }
+            if mine != owner || a != before + 4 {
+                p.close_run(owner, run, claimed, mut found)
+                run.clear()
+                owner = mine
+            }
+            run.push(v)
+            before = a
+        }
+    }
+    p.close_run(owner, run, claimed, mut found)
+    let adopted: u64 = 0
+    for start in found.keys() {
+        let all = found.lookup(start) ?? []
+        all.sort()
+        let cases: Vec<u32> = []
+        for v in all { if cases.is_empty() || cases[cases.len() - 1] != v { cases.push(v) } }
+        p.tables.push(cases)
+        for a in jumps.lookup(start) ?? [] {
+            p.known.insert(a, p.tables.len() - 1)
+            adopted += 1
+        }
+    }
+    if adopted != 0 {
+        for i in 0..p.cut_end.len() { p.cut_end[i] = 0 }
+    }
+    adopted
+}
+
+fn Finder.close_run(p: Finder, owner: Option<u32>, run: Vec<u32>, claimed: Vec<bool>, mut found: Map<u32, Vec<u32>>) {
+    let .Some(start) = owner else { return }
+    if run.len() < 3 { return }
+    let news = false
+    for v in run { if !claimed[p.at(v)] { news = true } }
+    if !news { return }
+    let all = found.lookup(start) ?? []
+    for v in run { all.push(v) }
+    found.insert(start, all)
+}
+
+// ---- new starts between cuts ----
+
+fn Finder.is_code_pointer(p: Finder, v: u32, cases: Vec<bool>) -> bool {
+    let i = p.at(v)
+    if i == NO_WORD || cases[i] { return false }
+    p.follows_an_end(v) || p.opens_frame(v)
+}
+
+/// Starts whose address the code makes with lis and addi/ori.
+fn Finder.from_code(p: Finder, cuts: Vec<Cut>) -> Vec<u32> {
+    let cases = Vec.filled(p.w.len(), false)
+    for id in p.known.values() { for t in p.tables[id] { let i = p.at(t); if i != NO_WORD { cases[i] = true } } }
+    let new = Vec.filled(p.w.len(), false)
+    let out: Vec<u32> = []
+    for c in cuts {
+        let high: [u32; 32] = [0; 32]
+        let held: u32 = 0
+        let a = c.start
+        while a < c.end {
+            let w = p.word(a)
+            a += 4
+            let op = w >> 26
+            if op == 15 && ra(w) == 0 {
+                high[rd(w).to_u64()] = uimm(w) << 16
+                held |= 1u32 << rd(w)
+                continue
+            }
+            let r = if op == 14 { ra(w) } else { rd(w) }
+            if (op == 14 || op == 24) && held & 1u32 << r != 0 {
+                let v = if op == 14 { high[r.to_u64()].wrapping_add(simm(w)) } else { high[r.to_u64()] | uimm(w) }
+                let i = p.at(v)
+                if i != NO_WORD && !p.starts[i] && !new[i] && (p.w[i] == W_BLR || p.opens_frame(v)) && p.is_code_pointer(v, cases)
+                    && !(c.start < v && v < c.end) {
+                    new[i] = true
+                    out.push(v)
+                }
+            }
+            let to = written(w)
+            if to != 32 { held &= ~(1u32 << to) }
+        }
+    }
+    out
+}
+
+/// Starts that data words name.
+fn Finder.from_data(p: Finder, d: [u8], cuts: Vec<Cut>) -> Vec<u32> {
+    let cases = Vec.filled(p.w.len(), false)
+    for c in cuts { for s in c.switches { for t in p.tables[s.1] { let i = p.at(t); if i != NO_WORD { cases[i] = true } } } }
+    let new = Vec.filled(p.w.len(), false)
+    let out: Vec<u32> = []
+    for n in p.data {
+        let s = p.sects[n]
+        for k in 0..(s.size / 4).to_u64() {
+            let v = std.bytes.load_u32_be(d, s.at + 4 * k)
+            let i = p.at(v)
+            if i == NO_WORD || p.starts[i] || new[i] || !p.is_code_pointer(v, cases) { continue }
+            new[i] = true
+            out.push(v)
+        }
+    }
+    out
+}
+
+/// Notes t when it lies inside another function than c.
+fn Finder.consider(p: Finder, firsts: Vec<u32>, c: Cut, t: u32, mut new: Vec<bool>, mut out: Vec<u32>) {
+    let i = p.at(t)
+    if i == NO_WORD || p.inline[i] || (c.start <= t && t < c.end) || new[i] || p.starts[i] { return }
+    // (Python's bisect_right, step for step: the starts may be out of order across sections)
+    let lo: u64 = 0
+    let hi = firsts.len()
+    while lo < hi {
+        let mid = (lo + hi) / 2
+        if t < firsts[mid] { hi = mid } else { lo = mid + 1 }
+    }
+    if lo > 0 && firsts[lo - 1] != t { new[i] = true; out.push(t) }
+}
+
+/// Branch and case targets inside another function: it is split there.
+fn Finder.splits(p: Finder, cuts: Vec<Cut>) -> Vec<u32> {
+    let firsts = Vec.with_capacity<u32>(cuts.len())
+    for c in cuts { firsts.push(c.start) }
+    let new = Vec.filled(p.w.len(), false)
+    let out: Vec<u32> = []
+    for c in cuts {
+        let a = c.start
+        while a < c.end {
+            let i = p.at(a)
+            let w = p.word(a)
+            if i != NO_WORD && !p.inline[i] && is_branch(w) {
+                let t = branch_target(a, w)
+                if !(w >> 26 == 18 && lk(w) && (t == a + 4 || p.steps_to[i] != 0)) { p.consider(firsts, c, t, mut new, mut out) }
+            }
+            a += 4
+        }
+        for s in c.switches {
+            if !p.inline[p.at(s.0)] { for t in p.tables[s.1] { p.consider(firsts, c, t, mut new, mut out) } }
+        }
+    }
+    out
+}
+
+// ---- the whole of it ----
+
+/// Job "RLF1": the entry, the seeds, every section (address, 1 code / 0 data / 2 neither, bytes).
+/// Result "RLG1": jumps told by their tables alone; starts from code; starts from data; for each later cut its
+/// functions and splits; the jumps not followed to the end; the functions with their switches.
+pub fn find_program(d: [u8]) -> std.bytes.Bytes fails { BadJob } {
+    let r = Reader { at: 0 }
+    if r.u32(d)? != 0x31464C52 { fail BadJob { at: 0 } }
+    let entry = r.u32(d)?
+    let seeds = r.list(d)?
+    let sects: Vec<Sect> = []
+    let areas: Vec<Area> = []
+    let data: Vec<u64> = []
+    let w: Vec<u32> = []
+    for _ in 0..r.count(d)? {
+        let addr = r.u32(d)?
+        let kind = r.u32(d)?
+        let s = r.blob(d)?
+        // (odd addresses, code that overlaps: Python has its own ways there)
+        if addr < 0x1000 || addr.to_u64() + s.len > 0xFFFE_0000 { fail BadJob { at: r.at } }
+        let end = addr + s.len.to_u32()
+        if kind == 0 { data.push(sects.len()) }
+        sects.push(Sect { addr, size: s.len.to_u32(), at: s.at })
+        if kind != 1 { continue }
+        if addr % 4 != 0 || s.len % 4 != 0 { fail BadJob { at: r.at } }
+        for o in areas { if addr < o.end && o.addr < end { fail BadJob { at: r.at } } }
+        areas.push(Area { addr, end, first: w.len() })
+        for k in 0..s.len / 4 { w.push(std.bytes.load_u32_be(d, s.at + 4 * k)) }
+    }
+    for a in areas { if entry > a.addr && entry < a.end && entry % 4 != 0 { fail BadJob { at: r.at } } }
+    let n = w.len()
+    let p = Finder {
+        sects, areas, data, w, starts: Vec.filled(n, false), inline: Vec.filled(n, false), steps_to: Vec.filled(n, 0),
+        landing: Vec.filled(n, false), branched: Vec.filled(n, false), tables: [], known: Map.new(), cut_stop: Vec.filled(n, 0),
+        cut_end: Vec.filled(n, 0), cut_switches: Map.new(), constants: Map.new(), steps: 0, steps_all: PROGRAM_STEPS, unfinished: [],
+    }
+    p.run(d, entry, seeds) catch { Unsure { at } => fail BadJob { at: at.to_u64() } }
+}
+
+fn Finder.run(mut p: Finder, d: [u8], entry: u32, seeds: Vec<u32>) -> std.bytes.Bytes fails { Unsure } {
+    let out = std.bytes.Bytes.new()
+    out.push_u32_le(0x31474C52)
+    p.pc_pairs()
+    p.first_starts(entry, seeds)
+    let cuts = p.partition(d)?
+    let orphans = p.adopt(d, cuts)
+    if orphans != 0 { cuts = p.partition(d)? }
+    let from_code = p.from_code(cuts)
+    for a in from_code { p.add_start(a) }
+    let from_data = p.from_data(d, cuts)
+    for a in from_data { p.add_start(a) }
+    out.push_u32_le(orphans.to_u32())
+    out.push_u32_le(from_code.len().to_u32())
+    out.push_u32_le(from_data.len().to_u32())
+    let rounds: Vec<(u64, u64)> = []
+    loop {
+        cuts = p.partition(d)?
+        let splits = p.splits(cuts)
+        rounds.push((cuts.len(), splits.len()))
+        if splits.is_empty() { break }
+        for a in splits { p.add_start(a) }
+    }
+    out.push_u32_le(rounds.len().to_u32())
+    for x in rounds { out.push_u32_le(x.0.to_u32()); out.push_u32_le(x.1.to_u32()) }
+    let open = p.unfinished.clone()
+    for c in cuts { for s in c.switches { if open.contains(s.0) { open = without(open, s.0) } } }
+    open.sort()
+    out.push_u32_le(open.len().to_u32())
+    for a in open { out.push_u32_le(a) }
+    out.push_u32_le(cuts.len().to_u32())
+    for c in cuts {
+        out.push_u32_le(c.start)
+        out.push_u32_le(c.end)
+        out.push_u32_le(c.switches.len().to_u32())
+        for s in c.switches {
+            out.push_u32_le(s.0)
+            out.push_u32_le(p.tables[s.1].len().to_u32())
+            for t in p.tables[s.1] { out.push_u32_le(t) }
+        }
+    }
+    out
+}
+
+fn without(v: Vec<u32>, x: u32) -> Vec<u32> {
+    let out: Vec<u32> = []
+    for y in v { if y != x { out.push(y) } }
+    out
+}

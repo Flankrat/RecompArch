@@ -2928,7 +2928,7 @@ HEX_LITERAL_CONVENTION = re.compile(r'(?<![A-Za-z0-9_])0x[0-9A-F]+(?:ull|u)?')
 # the text before a literal that labels a switch case (a compile-time constant: never offset)
 SWITCH_CASE_ENDING = re.compile(r'\bcase\s*$')
 # a recompiled function's name in the generated code (every one starts with fn_)
-FN_NAME = re.compile(r'\bfn_\w+')
+FN_NAME = re.compile(r'fn_(?<!\wfn_)\w+')   # \bfn_\w+, but searched for by its first letters: 2.5 times faster
 # its base: up to its address (a release's own body of a function adds _<ns>: fn_80001234_rmge01)
 FN_BASE = re.compile(r'(fn_.*?[0-9A-F]{8})(?:_|$)')
 # Where one generated file ends is chosen by the functions themselves, not by counting from the
@@ -3397,7 +3397,7 @@ class Generator:
             ones that changed compile again. They were all in ppc_recomp_base.h, which every
             file includes, so any such change recompiled every file (v0.1.34: Naruto 2, one
             function changed, 57 of 58 files compiled)."""
-            ovrs = set(re.findall(r'\bovr_(\w+)', text)) & set(override_names)
+            ovrs = set(re.findall(r'ovr_(?<!\wovr_)(\w+)', text)) & set(override_names)
             if 'PPC_STACK_SWITCH(' in text:   # (ppc_context.h's macro calls ovr_GameStackSwitch)
                 ovrs.add('GameStackSwitch')
             hooks = set(hook_re.findall(text)) if hook_re else set()
@@ -3417,7 +3417,7 @@ class Generator:
         # not every file (and no file parses the whole list)
         cost = {}
         for name, code in pending:
-            used = sorted({decl_of[n] for n in set(re.findall(r'\bfn_\w+', code)) if n in decl_of})
+            used = sorted({decl_of[n] for n in set(FN_NAME.findall(code)) if n in decl_of})
             body = ''.join(decls[i] for i in used)
             out(name, f'#include "ppc_recomp_base.h"\n\n' + externals(body + code)
                 + f'\nnamespace {NS} {{\n\n' + body + '\n' + code + f'}}   // namespace {NS}\n')
