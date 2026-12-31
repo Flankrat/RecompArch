@@ -52,10 +52,11 @@ def reg(funct, s, t, d, sa=0):
 
 
 class Maker:
-    def __init__(self, rng):
-        self.rng = rng
+    def __init__(self, rng, known=None):
+        self.rng, self.known = rng, known           # known: another program, and where its code lies
         self.base = rng.choice((0x80001000, 0x80001000, 0x80246000, 0x80000400, 0x00000000, 0x00002000, 0x807FF000))
         self.words, self.starts, self.calls, self.tables, self.pointers, self.ends = [], [], [], [], [], []
+        self.held = []          # (lui, lw) that load an address from a word behind their function
         self.plain = [r for r in vr4300.VR4300.rows if r.flow is None]
 
     def op(self):
@@ -91,7 +92,11 @@ class Maker:
             self.calls.append((len(self.words) + (0 if rng.random() < 0.5 else len(back)), 2, None))
             self.words += [NOP, *(back or [NOP])] if self.calls[-1][0] == len(self.words) else [*back, NOP, NOP]
         elif x < 0.8 and self.ends:     # a shared ending
-            self.words += [imm(4, 0, 0, rng.choice(self.ends) - len(self.words) - 1), NOP]
+            end = rng.choice(self.ends)
+            if rng.random() < 0.2:      # (which it calls as well)
+                self.calls.append((len(self.words), 3, end))
+                self.words += [NOP, NOP]
+            self.words += [imm(4, 0, 0, end - len(self.words) - 1), NOP]
         elif x < 0.94:                  # nothing: the last call never comes back
             self.words = self.words[:-1] if back else self.words
             self.call(rng.choice((None, 'endless')))
@@ -129,6 +134,10 @@ class Maker:
             how = rng.choice((how, 1)) if out else how
         if how == 1:
             pass
+        elif how > 0.96:                # cut to size, and on one of two ways compared with just that size
+            words += [imm(12, x, x, 7), imm(rng.choice((4, 5)), 16, 0, 4), NOP, imm(11, x, at, rng.choice((8, 8, 7, 9)))]
+            out.append((len(words), 4, at, 0))
+            words += [NOP, NOP]
         elif how < 0.03:                # (a bound that says nothing)
             words.append(imm(11, x, at, rng.choice((0, -1, -n, 0x8000))))
             out.append((len(words), 4, at, 0))
@@ -146,7 +155,7 @@ class Maker:
             out.append((len(words), 5, at, 0))
         else:
             words.append(imm(12, x, x, rng.choice((3, 7))))
-        if out and out[-1][0] == len(words):
+        if out and out[-1][0] == len(words) and how <= 0.96:
             words += [NOP, rng.choice((NOP, reg(0, 0, x, t, 2), self.op()))]
         if rng.random() < 0.25:         # over the stack
             words += [imm(0x2B, SP, x, 16), *([self.op()] * rng.randint(0, 2)), imm(rng.choice((0x23, 0x23, 0x27)), SP, x, 16)]
@@ -217,7 +226,10 @@ class Maker:
             if enter:
                 words[w] = imm(4, 0, 0, len(words) - w - 1)
             words += [imm(rng.choice((5, 0x15, 7)), rng.choice((2, 4, 16)), 0, top - len(words) - 1), self.op()]
-        elif x < 0.88:                                  # over a hole, by a jump
+        elif x < 0.87:                                  # through a variable that lies in between
+            self.held.append(len(words))
+            words += [imm(15, 0, 2, 0), imm(0x23, 2, 2, 0), 2 << 21 | rng.choice((8, 31 << 11 | 9)), NOP]
+        elif x < 0.9:                                   # over a hole, by a jump
             w = len(words)
             words += [('j', 0), NOP]
             if rng.random() < 0.5:
@@ -225,7 +237,7 @@ class Maker:
             else:
                 self.ops(3)
                 words += [imm(4, 0, 0, w - 2 - len(words)), NOP]
-            words[w] = 'j', len(words)
+            words[w] = 'j', len(words) - (rng.random() < 0.2)   # (or into its last slot)
 
     def function(self):
         rng = self.rng
@@ -240,6 +252,12 @@ class Maker:
         self.leave()
         if rng.random() < 0.05:         # an ending nothing reaches
             self.words += [imm(4, 0, 0, -rng.randint(2, 9)), NOP]
+        for w in self.held:
+            at = self.base + 4 * len(self.words)
+            self.words[w] |= at + 0x8000 >> 16 & 0xFFFF
+            self.words[w + 1] |= at & 0xFFFF
+            self.words += [self.base + 4 * rng.randrange(len(self.words))] + [NOP] * rng.choice((0, 0, 0, 1, 2))
+        self.held = []
         filler = rng.choice((0, 0, 0, 0, 0xFFFFFFFF, 0x0000000D))
         while len(self.words) & 3 and rng.random() < 0.8:
             self.words.append(filler)
@@ -249,6 +267,9 @@ class Maker:
     def address(self, exact=0.8):
         rng = self.rng
         x = rng.random()
+        if self.known and rng.random() < 0.3:
+            prog, lo, hi = self.known
+            return rng.choice((lo, hi, hi, hi - 4, lo - 4, hi + 4, rng.choice(prog.functions).start, rng.randrange(lo, hi + 1) & ~3)) & 0xFFFFFFFF
         if x < 0.06:
             return rng.choice((0x80000000, 0x80700000, 0x80800000, 0x80002000, 0x90000000))
         if x < exact:
@@ -282,7 +303,7 @@ class Maker:
             words[place] |= where + 0x8000 >> 16 & 0xFFFF
             words[load if add is None else add] |= where & 0xFFFF
         for w, op, where in self.calls:
-            to = self.base + 4 * endless if where else self.address(0.97)
+            to = self.address(0.97) if where is None else self.base + 4 * (endless if where == 'endless' else where)
             if isinstance(words[w], int):
                 words[w] = op << 26 | to >> 2 & 0x3FFFFFF
         for hi, lo in self.pointers:
@@ -310,7 +331,7 @@ class Maker:
 def beside(prog, rng):
     """What n64_code.py tells about the first piece."""
     lo = prog.pieces[0].base
-    span = lo, rng.choice((prog.code_end or lo, prog.pieces[0].end + 64))
+    span = lo, rng.choice((prog.code_end, prog.pieces[0].end, prog.pieces[0].end + 64))
 
     def elsewhere(t):
         return prog.good(t) if span[0] <= t < span[1] else None
@@ -406,7 +427,8 @@ def main():
     first = None
     for n in range(o.rounds):
         rng = random.Random(o.seed * 1000003 + n)
-        make = Maker(rng).make(beside(first, rng) if first and rng.random() < 0.3 else None)
+        elsewhere = beside(first, rng) if first and rng.random() < 0.3 else None
+        make = Maker(rng, elsewhere and elsewhere.known).make(elsewhere)
         try:
             a = compare(make, rng.random() < 0.95, f'round {n}')
             if n % 10 == 0:

@@ -56,7 +56,7 @@ class Maker:
     def __init__(self, rng, variant):
         self.rng, self.v = rng, variant
         self.few = rng.random() < 0.6           # few registers: loads, prefixes and writes meet more often
-        self.plain = [r for r in variant.rows if r.flow is None or r.flow == 'sync']
+        self.plain = [r for r in variant.rows if r.flow in (None, 'sync', 'eret')]
         self.loads = [r for r in variant.rows if r.mem or r.form == 'mfc']
         self.branches = [r for r in variant.rows if r.flow == 'branch']
         self.vector = [r for r in variant.rows if variant is allegrex.ALLEGREX and r.name in allegrex._VECTOR and r.flow is None]
