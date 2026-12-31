@@ -77,12 +77,15 @@ class Recompiler(unittest.TestCase):
                 subprocess.run([sys.executable, os.path.join(TEST, 'random_program.py'), '--repo', ROOT,
                                 '--out', code, *args], check=True, stdout=subprocess.DEVNULL)
                 subprocess.run([sys.executable, os.path.join(TOOLS, 'dsp_recomp.py'), code, '--base', '0',
-                                '--name', name, '--chunk', '128', '--out', src], check=True, stdout=subprocess.DEVNULL)
+                                '--name', name, '--chunk', '128', '--apart', '0' if name == 'r1' else '2', '--out', src],
+                               check=True, stdout=subprocess.DEVNULL)
+                parts = [src, *glob.glob(os.path.join(tmp, name + '_[0-9]*.cpp'))]
+                self.assertEqual(len(parts) > 1, name != 'r1')
                 decls.append(f'extern const FreeProgram2 {name}_Program2;')
                 rows.append(f'{{"{name}", R"({code})", &DSP::Aot::{name}_Program2}},')
                 # (as tools/build_game_dll.py builds it)
-                jobs.append((src, [*base, '-O2', '-ffreestanding', '-nostdlibinc', '-fno-exceptions', '-fno-rtti',
-                                   '-I' + SHIM, '-I' + LLE]))
+                jobs += [(part, [*base, '-O2', '-ffreestanding', '-nostdlibinc', '-fno-exceptions', '-fno-rtti',
+                                 '-I' + SHIM, '-I' + LLE]) for part in parts]
             with open(os.path.join(tmp, 'programs.inc'), 'w', encoding='utf-8') as fp:
                 fp.write('namespace DSP::Aot { ' + ' '.join(decls) + ' }\n'
                          'struct Prog { const char* name; const char* file; const DSP::Aot::FreeProgram2* prog; };\n'
