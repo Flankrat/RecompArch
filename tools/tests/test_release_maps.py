@@ -155,7 +155,7 @@ class Rel:
 
 class SharedFunction(unittest.TestCase):
     """S03."""
-    CODE = close_if(cut(read_source('recomp.py'), '# what wraps the function in each release', 'chunk.append(self.func_text'),
+    CODE = close_if(cut(read_source('recomp.py'), '# what wraps the function in each release', 'add_function(*self.func_pieces'),
                     'RESULT.append(("branch", hk, ovr))', 'RESULT.append(("else",))')
 
     def run_code(self, rels, members, merge_returns):
