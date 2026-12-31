@@ -373,10 +373,34 @@ def find(piece):
 
 
 def recompile(rom, folder, name='nds_game_code', comments=False, log=None, extra=()):
-    """Writes the C++ for everything in a game file, and for `extra` pieces (code known some other way) -> Report"""
+    """Writes the C++ for everything in a game file, and for `extra` pieces (code known some other way) -> Report.
+    The Blood program does this work where it can (tools/blood_nds.py); python_recompile() is what it is tested against."""
+    import blood_nds
     os.makedirs(folder, exist_ok=True)
+    pieces = [*pieces_of(rom), *extra]
+    python = lambda: python_recompile(pieces, folder, name, comments, log)
+    done = blood_nds.recompile(pieces, ARCH, name, _prefix(name), comments, PER_FILE, HEAD, _access_macros, python, folder)
+    if done is None:
+        return python()
+    for piece, (functions, instructions) in zip(pieces, done.pieces):
+        if log:
+            log(f'{piece.name}: {functions} functions, {instructions} instructions')
+    for file, text in done.files:
+        _put(os.path.join(folder, file), text)
+    report = Report(done.functions, done.instructions, done.hard, [file for file, _ in done.files])
+    _remove_old(folder, report)
+    return report
+
+
+def _prefix(name):
+    """What the functions of a module are called by (several modules in one program: the test's)"""
+    return '' if name == 'nds_game_code' else name + '_'
+
+
+def python_recompile(pieces, folder, name, comments, log):
+    """recompile(), all of it in Python"""
     report, table, names = Report(), [], {}
-    prefix = '' if name == 'nds_game_code' else name + '_'     # (several modules in one program: the test's)
+    prefix = _prefix(name)
     body, size, cpu_now = [], 0, None
     declared = []
 
@@ -387,7 +411,7 @@ def recompile(rom, folder, name='nds_game_code', comments=False, log=None, extra
             _put(os.path.join(folder, file), HEAD + _access_macros(cpu_now) + '\n' + '\n\n'.join(body) + '\n')
             report.files.append(file)
             body, size = [], 0
-    for piece in [*pieces_of(rom), *extra]:
+    for piece in pieces:
         image, program = find(piece)
         if log:
             log(f'{piece.name}: {len(program.functions)} functions, {sum(len(f.code) for f in program.functions.values())} instructions')
@@ -422,10 +446,15 @@ def recompile(rom, folder, name='nds_game_code', comments=False, log=None, extra
     out += ['{} };', f'extern const NdsCodeModule {name};', f'const NdsCodeModule {name} = {{ functions, {len(table)} }};']
     _put(os.path.join(folder, 'table.cpp'), '\n'.join(out) + '\n')
     report.files.append('table.cpp')
+    _remove_old(folder, report)
+    return report
+
+
+def _remove_old(folder, report):
+    """The files of an earlier run that this one didn't write"""
     for old in os.listdir(folder):
         if re.fullmatch(r'code_\d+\.cpp', old) and old not in report.files:
             os.remove(os.path.join(folder, old))
-    return report
 
 
 def _put(path, text):
