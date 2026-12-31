@@ -14,6 +14,7 @@ import os
 import random
 import struct
 import sys
+import types
 
 ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
 ap.add_argument('repo')
@@ -131,6 +132,12 @@ def random_shapes(rng, program, funcs):
     return out
 
 
+def python_words(program, funcs, a):
+    """sdk_find.Game.words."""
+    end = next(f['end'] for f in funcs if f['start'] == a)
+    return [program.read32(x) for x in range(a, end, 4)]
+
+
 def python_shapes(program, funcs, builds):
     """sdk_libs._exact's loop."""
     out = []
@@ -143,7 +150,7 @@ def python_shapes(program, funcs, builds):
 
 if any((sdk_find.norm(op << 26 | 0x03E3FFFF) != op << 26 | 0x03E3FFFF) != (op in sdk_find.ADDR_IMM_OPS or op in (16, 18)) for op in range(64)):
     sys.exit('tools/sdk_find.py norm changed: change library.blood too')
-functions = uses = shapes = left = 0
+functions = uses = shapes = left = callers = 0
 for k in range(o.rounds):
     rng = random.Random(o.seed + k)
     program, funcs = random_program(rng)
@@ -154,6 +161,14 @@ for k in range(o.rounds):
     if got != want or list(got[1]) != list(want[1]):
         what = next((n for n, a, b in zip(('addresses', 'references', 'tables'), got or (0, 0, 0), want) if a != b), 'order')
         sys.exit(f'seed {o.seed + k}: {what} differ\n python {want}\n blood  {got}')
+    # (the callers sdk_libs finds through them: those of every function, looked at one by one)
+    game = types.SimpleNamespace(funcs=funcs, words=lambda a: python_words(program, funcs, a))
+    for target in rng.sample(funcs, min(len(funcs), 6)):
+        right = lambda a, seq, t=target['start']: a != t and t in seq
+        found = [sdk_libs._calling(game, target['start'], refs, right) for refs in (got[1], None)]
+        if found[0] != found[1]:
+            sys.exit(f'seed {o.seed + k}: the callers of {target["start"]:08X} differ: {found}')
+        callers += len(found[0])
     builds = random_shapes(rng, program, funcs)
     keys, pairs = blood_library.prints(program, funcs, builds) or sys.exit(f'seed {o.seed + k}: no fingerprints')
     for f, key in zip(funcs, keys):
@@ -164,4 +179,4 @@ for k in range(o.rounds):
     if None not in keys and pairs != python_shapes(program, funcs, builds):
         sys.exit(f'seed {o.seed + k}: shapes differ\n python {python_shapes(program, funcs, builds)}\n blood  {pairs}')
     functions, uses, shapes = functions + len(funcs), uses + sum(map(len, want[1].values())), shapes + len(pairs)
-print(f'{o.rounds} programs, {functions:,} functions, {uses:,} references and {shapes:,} shapes the same; {left} functions left to Python')
+print(f'{o.rounds} programs, {functions:,} functions, {uses:,} references and {shapes:,} shapes the same, {callers:,} callers too; {left} functions left to Python')

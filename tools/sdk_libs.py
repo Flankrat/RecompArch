@@ -41,6 +41,7 @@ TOOLS = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, TOOLS)
 import blood_library   # noqa: E402  (the slow part in Blood; falls back to what is here)
 import blood_run   # noqa: E402
+import native_layers   # noqa: E402
 import sdk_find   # noqa: E402
 from code_shape import CodeShape   # noqa: E402
 
@@ -117,7 +118,7 @@ def find(dol, funcs_json, pack=None):
     out.update(_pe_token(g, set(out.values())))
     out.update(_breakpoints(g, out))
     out.update(_set_gp_fifo(g, out))
-    out.update(_by_calls(g, out))
+    out.update(_by_calls(g, out, _known_references(g)))
     return out
 
 
@@ -155,7 +156,26 @@ def _bl_targets(g, start):
     return out
 
 
-def _by_calls(g, names):
+def _known_references(g):
+    """{function start: who refers to it} when the Blood program can say (tools/native_layers.py asks for the same afterwards),
+    else None. A program inside another one isn't in there."""
+    if blood_run.program() is None or any(s.embedded for s in g.dol.text):
+        return None
+    return native_layers._uses(g.dol, g.funcs)[1]
+
+
+def _calling(g, target, refs, right):
+    """[start] of the functions that call target and for which right(start, targets of its calls in order).
+    refs: _known_references, so that only those are looked at; None: every function is."""
+    starts = [f['start'] for f in g.funcs]
+    some = starts if refs is None else sorted(a for a in refs.get(target, ()) if isinstance(a, int))
+    hits = [a for a in some if right(a, _bl_targets(g, a))]
+    if blood_run.checking() and hits != [a for a in starts if right(a, _bl_targets(g, a))]:
+        sys.exit('tools/sdk_libs.py: Blood and Python find different callers (RECOMP_BLOOD=check)')
+    return hits
+
+
+def _by_calls(g, names, refs=None):
     """{address: name} of library functions named by where their named callers call them:
     small functions whose code doesn't tell them apart (their sdata offsets differ per game)
     but whose place in a caller's call sequence is fixed in every SDK build (OSInterrupt.c,
@@ -169,7 +189,7 @@ def _by_calls(g, names):
       DSPAddTask: the one function whose calls start OSDisableInterrupts, __DSP_insert_task,
           OSRestoreInterrupts
       OSFatal: the one function that calls both __OSStopAudioSystem and OSSwitchFiber
-    A target is named only when it has no name yet and the pattern holds exactly."""
+    A target is named only when it has no name yet and the pattern holds exactly. refs: _known_references."""
     by = {n: a for a, n in names.items()}
     out = {}
 
@@ -201,8 +221,7 @@ def _by_calls(g, names):
     # them so
     ins, odi, ori = by.get('__DSP_insert_task'), by.get('OSDisableInterrupts'), by.get('OSRestoreInterrupts')
     if 'DSPAddTask' not in by and None not in (ins, odi, ori):
-        hits = [f['start'] for f in g.funcs if free(f['start'])
-                and _bl_targets(g, f['start'])[:3] == [odi, ins, ori]]
+        hits = _calling(g, ins, refs, lambda a, seq: free(a) and seq[:3] == [odi, ins, ori])
         if len(hits) == 1:
             out[hits[0]] = 'DSPAddTask'
     # OSFatal (OSFatal.c): stops the sound (__OSStopAudioSystem) and switches to its own fiber
@@ -211,8 +230,7 @@ def _by_calls(g, names):
     # (tools/native_layers.py library_helpers): Enter the Matrix's, unnamed in its SDK build
     stop, fib = by.get('__OSStopAudioSystem'), by.get('OSSwitchFiber')
     if 'OSFatal' not in by and None not in (stop, fib):
-        hits = [f['start'] for f in g.funcs if free(f['start'])
-                and {stop, fib} <= set(_bl_targets(g, f['start']))]
+        hits = _calling(g, stop, refs, lambda a, seq: free(a) and stop in seq and fib in seq)
         if len(hits) == 1:
             out[hits[0]] = 'OSFatal'
     ar = by.get('ARInit')
@@ -556,10 +574,11 @@ def _sda_holds_pe_base(g, d):
     """Whether some function stores the pixel engine's register base into small-data word d:
     "lis rB,0xCC00 (or 0xCD00) ... addi rS,rB,0x1000 ... stw rS,d(r13)" within a few
     instructions, as GXInit sets __peReg (it isn't in the DOL's initialised data)."""
+    store = 0x900D0000 | d
     for f in g.funcs:
         ws = g.words(f['start'])
         for i, w in enumerate(ws):
-            if w >> 26 != 36 or (w >> 16) & 31 != 13 or w & 0xFFFF != d:   # stw rS,d(r13)
+            if w & 0xFC1FFFFF != store:   # stw rS,d(r13)
                 continue
             rs = (w >> 21) & 31
             for j in range(i - 1, max(-1, i - 9), -1):
