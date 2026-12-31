@@ -367,17 +367,18 @@ class CafeProgram:
         """How much is settled: the share of the code words inside functions, words that are no
         instruction, and jumps through a register whose table was not recognised."""
         words = covered = strange = 0
-        open_jumps = []
+        open_jumps, illegal = [], {}     # (illegal: a word seen before isn't decoded again)
         for image, functions in zip(self.images, self.functions):
             words += sum(1 for section in image.text for word in image.words(section) if word)
             for f in functions:
-                for address in range(f['start'], f['end'], 4):
-                    word = image.read32(address)
-                    covered += bool(word)
-                    op = decode(word).op
-                    strange += op == 'illegal'
-                    if (op == 'bcctr' and not word & 1 and str(address) not in f.get('jt', {})):
-                        open_jumps.append(address)
+                section = image.section_at(f['start'])
+                for number, word in enumerate(struct.unpack_from(f">{(f['end'] - f['start']) // 4}I", section.data, f['start'] - section.addr)):
+                    covered += word != 0
+                    if word not in illegal:
+                        illegal[word] = decode(word).op == 'illegal'
+                    strange += illegal[word]
+                    if word & 0xFC0007FF == BCTR and str(f['start'] + 4 * number) not in f.get('jt', {}):
+                        open_jumps.append(f['start'] + 4 * number)
         return {'functions': sum(map(len, self.functions)), 'code_words': words, 'in_functions': covered,
                 'not_instructions': strange, 'jumps_through_a_register': open_jumps}
 
