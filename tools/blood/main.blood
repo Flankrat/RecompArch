@@ -102,8 +102,12 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
                 "mips-n64" => mips.n64_job(job)?,
                 "ps3" => ps3.job(job)?,
                 other => {
-                    if !other.starts_with("sh-") { std.sys.Stdio.eprintln("no command $other"); return 2 }
-                    superh.run(other, job)?
+                    if other.starts_with("arm-") {
+                        arm.run(other, job)?
+                    } else {
+                        if !other.starts_with("sh-") { std.sys.Stdio.eprintln("no command $other"); return 2 }
+                        superh.run(other, job)?
+                    }
                 }
             }
         }
@@ -111,6 +115,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
         0
     } catch {
         BadJob { at } => { std.sys.Stdio.eprintln("damaged job file (at $at)"); 1 }
+        arm.Refuse { at } => { std.sys.Stdio.eprintln("left to Python (at $at)"); 1 }
         std.sys.IoError { path, kind } => { std.sys.Stdio.eprintln("$path: $kind"); 1 }
     }
 }

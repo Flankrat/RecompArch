@@ -1,0 +1,264 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Works through a few instructions with one register known (tools/arm/flow.py _Tracer).
+namespace arm
+
+/// An unknown value. (Known ones are never negative.)
+pub const UNKNOWN: i64 = -1
+pub const NO_REGS: [i64; 16] = [-1; 16]
+
+/// What lies at a base register plus an offset: a value, or, when that is UNKNOWN, whatever has this number in Tracer.same.
+@derive(Copy)
+struct Kept { base: u8, offset: i64, value: i64, same: u32 }
+
+pub struct Tracer {
+    r: [i64; 16], same: [u32; 16], numbers: u32, kept: Vec<Kept>, given: bool,
+    has_flags: bool, n: bool, z: bool, c: bool, v: bool,
+    /// even addresses of the constants loaded since a register was given its value
+    read: Vec<i64>,
+}
+
+pub fn Tracer.new(r: [i64; 16]) -> Tracer {
+    Tracer {
+        r, same: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15], numbers: 16, kept: [], given: false,
+        has_flags: false, n: false, z: false, c: false, v: false, read: [],
+    }
+}
+
+/// Register n turns out to hold this, and so does every register and place with a copy of it.
+pub fn Tracer.know(mut t: Tracer, n: u8, value: i64) {
+    t.given = true
+    let number = t.same[n.to_u64()]
+    for m in 0..15u64 { if t.same[m] == number { t.r[m] = value } }
+    for k in 0..t.kept.len() { if t.kept[k].value == UNKNOWN && t.kept[k].same == number { t.kept[k].value = value } }
+}
+
+fn Tracer.changed(mut t: Tracer, n: u64) {
+    t.same[n] = t.numbers
+    t.numbers += 1
+    if t.kept.len() != 0 { t.kept.retain { p => p.base.to_u64() != n } }
+}
+
+pub fn Tracer.forget(mut t: Tracer, n: u64) {
+    t.r[n] = UNKNOWN
+    t.changed(n)
+}
+
+pub fn Tracer.forget_all(mut t: Tracer, mask: u32) {
+    for n in 0..15u64 { if mask >> n.to_u32() & 1 != 0 { t.forget(n) } }
+}
+
+/// 1 yes, 0 no, -1 nobody knows
+pub fn Tracer.holds(t: Tracer, cond: u8) -> i32 {
+    if cond == ALWAYS { return 1 }
+    if !t.has_flags { return -1 }
+    let value = match cond >> 1 { 0 => t.z, 1 => t.c, 2 => t.n, 3 => t.v, 4 => t.c && !t.z, 5 => t.n == t.v, _ => !t.z && t.n == t.v }
+    if value != (cond & 1 != 0) { 1 } else { 0 }
+}
+
+@inline
+fn Tracer.reg(t: Tracer, n: u8, at: i64, thumb: bool) -> i64 { if n == PC { pc_at(at, thumb) } else { t.r[n.to_u64()] } }
+
+fn Tracer.operand(t: Tracer, i: Insn, at: i64, thumb: bool) -> i64 {
+    if i.rm == NO { return if i.has_imm { i.imm } else { UNKNOWN } }
+    let v = t.reg(i.rm, at, thumb)
+    if v < 0 || !i.shifted() { return v }
+    let amount = i.amount.to_i64()
+    if i.amount == NO {
+        amount = t.reg(i.rs, at, thumb)
+        if amount < 0 { return UNKNOWN }
+        amount &= 0xFF
+    }
+    match i.shift {
+        SH_LSL => if amount < 32 { v << amount & 0xFFFF_FFFF } else { 0 },
+        SH_LSR => if amount < 32 { v >> amount } else { 0 },
+        SH_ASR => (if v >> 31 & 1 != 0 { v - 0x1_0000_0000 } else { v }) >> std.num.min(amount, 31) & 0xFFFF_FFFF,
+        SH_ROR => { amount &= 31; (v >> amount | v << (32 - amount)) & 0xFFFF_FFFF }
+        _ => UNKNOWN,
+    }
+}
+
+/// Where a load or store goes: its lowest address, its bytes, the base register afterwards (or UNKNOWN).
+@derive(Copy)
+pub struct Reach { known: bool, at: i64, size: i64, moved: i64 }
+const NO_REACH: Reach = Reach { known: false, at: 0, size: 0, moved: -1 }
+
+pub fn Tracer.access(t: Tracer, i: Insn, at: i64, thumb: bool) -> Reach {
+    let base = t.reg(i.rn, at, thumb)
+    if base < 0 { return NO_REACH }
+    if i.rn == PC && thumb { base &= ~3i64 }
+    let offset: i64 = 0
+    let known = true
+    let size: i64 = 8
+    let add = i.v5 & V5_UP != 0
+    let before = i.v5 & V5_PRE != 0
+    if i.ext == EXT_V5 {                            // LDRD, STRD
+        offset = if i.rm == NO { i.imm } else { t.reg(i.rm, at, thumb) }
+        known = i.rm == NO || offset >= 0
+    } else {
+        size = i.mem_size.to_i64() * i.mem_count.to_i64()
+        add = i.m(M_ADD)
+        before = i.m(M_INDEX)
+        if i.op == OP_VLDN || i.op == OP_VSTN {
+            // NEON VLD1-4, VST1-4: always at the base; the base moves by the bytes (imm) or by rm
+            let moved = UNKNOWN
+            if i.rm == NO { if i.has_imm { moved = base + i.imm & 0xFFFF_FFFF } }
+            else if t.reg(i.rm, at, thumb) >= 0 { moved = base + t.reg(i.rm, at, thumb) & 0xFFFF_FFFF }
+            return Reach { known: true, at: base & 0xFFFF_FFFF, size: i.last_offset.to_i64() + (1i64 << i.width.to_i64()), moved }
+        }
+        if i.reglist >= 0 || i.op == OP_VLDM || i.op == OP_VSTM {
+            let move_by = if i.reglist >= 0 { size } else { i.imm }
+            let first = if add { base + (if before && i.reglist >= 0 { 4i64 } else { 0i64 }) } else { base - move_by + (if before { 0i64 } else { 4i64 }) }
+            return Reach { known: true, at: first & 0xFFFF_FFFF, size, moved: base + (if add { move_by } else { -move_by }) & 0xFFFF_FFFF }
+        }
+        if i.m(M_EXCLUSIVE) || i.op == OP_SWP || i.op == OP_SWPB || i.rm == NO { offset = i.imm }
+        else {
+            offset = t.operand(i, at, thumb)
+            known = offset >= 0
+        }
+    }
+    let moved = if known { base + (if add { offset } else { -offset }) & 0xFFFF_FFFF } else { UNKNOWN }
+    if before && !known { return NO_REACH }
+    Reach { known: true, at: if before { moved } else { base }, size, moved }
+}
+
+/// step()'s answers beside a key: it doesn't jump; it goes somewhere unknown
+pub const STAYS: i64 = -1
+pub const LOST: i64 = -2
+
+fn Tracer.note_read(mut t: Tracer, place: i64, size: i64) {
+    let a = place & ~1i64
+    while a < place + size {
+        if !t.read.contains(a) { t.read.push(a) }
+        a += 2
+    }
+}
+
+/// Runs one instruction whose condition holds: the key of the address it jumps to, STAYS or LOST.
+pub fn Tracer.step(mut t: Tracer, m: Image, i: Insn, at: i64, thumb: bool) -> i64 fails { Refuse } {
+    let word = i.mem_size == 4
+    let has_place = (i.op == OP_LDR || i.op == OP_STR) && i.rm == NO && i.m(M_INDEX) && !i.m(M_WRITEBACK)
+    let offset = if i.m(M_ADD) { i.imm } else { -i.imm }
+    let slot: u64 = t.kept.len()
+    if has_place { for k in 0..t.kept.len() { if t.kept[k].base == i.rn && t.kept[k].offset == offset { slot = k } } }
+    let rd = if i.rd == NO { 0u64 } else { i.rd.to_u64() }
+    if i.op == OP_STR && has_place && word {
+        let new = Kept { base: i.rn, offset, value: t.r[rd], same: t.same[rd] }
+        if slot == t.kept.len() { t.kept.push(new) } else { t.kept[slot] = new }
+        return STAYS
+    }
+    let held = false
+    let held_value = UNKNOWN
+    let held_same: u32 = 0
+    if slot < t.kept.len() {
+        if i.op == OP_STR { t.kept.swap_remove(slot) catch { std.NotFound => fail Refuse { at } } }
+        else {
+            held = true
+            held_value = t.kept[slot].value
+            held_same = t.kept[slot].same
+        }
+    }
+    let kept = t.r[rd]
+    let writes = i.writes.to_u32()
+    for n in 0..15u64 { if writes >> n.to_u32() & 1 != 0 { t.changed(n) } }
+    if i.is_data() || i.op == OP_ADR {
+        let b = if i.op != OP_ADR { t.operand(i, at, thumb) } else { (pc_at(at, true) & ~3i64) + i.imm }
+        let a = if i.rn != NO { t.reg(i.rn, at, thumb) } else { 0 }
+        let known = a >= 0 && (b >= 0 || i.op == OP_ADR)
+        let v: i64 = 0
+        if known {
+            match i.op {
+                OP_ADD | OP_CMN => v = a + b,
+                OP_SUB | OP_CMP => v = a - b,
+                OP_RSB => v = b - a,
+                OP_MOV | OP_ADR => v = b,
+                OP_MVN => v = ~b,
+                OP_AND | OP_TST => v = a & b,
+                OP_ORR => v = a | b,
+                OP_EOR | OP_TEQ => v = a ^ b,
+                OP_BIC => v = a & ~b,
+                _ => known = false,
+            }
+        }
+        let w = v & 0xFFFF_FFFF
+        if i.sets_flags {
+            t.has_flags = false
+            if known && (i.op == OP_CMP || i.op == OP_SUB) {
+                t.has_flags = true
+                t.n = w >> 31 != 0
+                t.z = w == 0
+                t.c = a >= b
+                t.v = ((a ^ b) & (a ^ w)) >> 31 & 1 != 0
+            } else if known && (i.op == OP_TST || i.op == OP_AND || i.op == OP_MOV || i.op == OP_ORR) && !(i.rm != NO && i.shifted()) {
+                t.has_flags = true
+                t.n = w >> 31 != 0
+                t.z = w == 0
+                t.c = false
+                t.v = false
+            }
+        }
+        if i.rd != NO {
+            if i.rd == PC { return if !known { LOST } else { key(w & (if thumb { ~1i64 } else { ~3i64 }), thumb) } }
+            t.r[rd] = if known { w } else { UNKNOWN }
+            if i.op == OP_MOV && i.rm != NO && i.rm != PC && !i.shifted() { t.same[rd] = t.same[i.rm.to_u64()] }
+            else if i.op == OP_ADD && i.has_imm && i.imm == 0 && i.rn != NO && i.rn != PC && i.rn != i.rd { t.same[rd] = t.same[i.rn.to_u64()] }
+        }
+        return STAYS
+    }
+    if i.op == OP_LDR {
+        let base = if i.rn == PC { pc_at(at, thumb) & (if thumb { ~3i64 } else { ~0i64 }) } else { t.r[i.rn.to_u64()] }
+        let by = if i.rm == NO { i.imm } else { t.operand(i, at, thumb) }
+        let v = if held && word { held_value } else { UNKNOWN }
+        if v < 0 && base >= 0 && by >= 0 {
+            let moved = base + (if i.m(M_ADD) { by } else { -by }) & 0xFFFF_FFFF
+            let place = if i.m(M_INDEX) { moved } else { base }
+            let size = i.mem_size.to_i64()
+            v = m.read(place, size, CONSTANT)
+            if t.given && (i.rn != PC || i.rm != NO) { t.note_read(place, size) }
+            if v >= 0 && i.m(M_SIGNED) {
+                let top = 1i64 << (8 * size - 1)
+                v = ((v ^ top) - top) & 0xFFFF_FFFF
+            }
+            if i.m(M_WRITEBACK) { t.r[i.rn.to_u64()] = moved }
+        } else if i.m(M_WRITEBACK) { t.r[i.rn.to_u64()] = UNKNOWN }
+        if i.rd == PC {
+            if v < 0 { return LOST }
+            return if v & 1 != 0 { key(v & ~1i64, true) } else { key(v & ~3i64, false) }
+        }
+        t.r[rd] = v
+        if held && held_value == UNKNOWN && word { t.same[rd] = held_same }
+        return STAYS
+    }
+    if i.op == OP_MOVT {
+        t.r[rd] = if kept < 0 { UNKNOWN } else { kept & 0xFFFF | i.imm << 16 }
+        return STAYS
+    }
+    if i.op == OP_TBB || i.op == OP_TBH {           // Thumb-2: a table of distances, counted in halfwords from here
+        let base = t.reg(i.rn, at, thumb)
+        let k = t.reg(i.rm, at, thumb)
+        if base < 0 || k < 0 { return LOST }
+        let size = i.mem_size.to_i64()
+        let place = base + k * size & 0xFFFF_FFFF
+        let v = m.read(place, size, CONSTANT)
+        if t.given { t.note_read(place, size) }
+        return if v < 0 { LOST } else { key(at + 4 + 2 * v & 0xFFFF_FFFF, true) }
+    }
+    if i.op == OP_BX {
+        let v = t.reg(i.rm, at, thumb)
+        if v < 0 { return LOST }
+        return if v & 1 != 0 { key(v & ~1i64, true) } else { key(v & ~3i64, false) }
+    }
+    if i.op == OP_B || i.op == OP_BL || i.op == OP_BLX {
+        if i.class == IS_V5 { fail Refuse { at } }   // (flow.py asks such a BLX for a field it hasn't got)
+        if i.has_target {
+            if i.op != OP_B { t.r[14] = at + i.size.to_i64() | (if thumb { 1i64 } else { 0i64 }) }
+            return target_of(i, at, thumb)
+        }
+    }
+    if i.flow != FL_NONE && i.flow != FL_EXCEPTION { return LOST }
+    let moves = if i.ext == EXT_V5 { (i.op == OP_LDRD || i.op == OP_STRD) && i.v5 & V5_WRITEBACK != 0 } else { i.m(M_WRITEBACK) }
+    let reach = if moves { t.access(i, at, thumb) } else { NO_REACH }
+    for n in 0..15u64 { if writes >> n.to_u32() & 1 != 0 { t.r[n] = UNKNOWN } }
+    if reach.known { t.r[i.rn.to_u64()] = reach.moved }
+    t.has_flags = false
+    STAYS
+}

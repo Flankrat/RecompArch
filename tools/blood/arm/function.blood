@@ -1,0 +1,505 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// One function as C++ (tools/arm/emit_functions.py _Function).
+namespace arm
+
+pub const ALL_FLAGS: u8 = 15
+const FLAG: [u8; 4] = [8, 4, 2, 1]
+const FLAG_NAME: [str; 4] = ["N", "Z", "C", "V"]
+const FLAG_FIELD: [str; 4] = ["n", "z", "c", "v"]
+
+/// emit_functions.Options
+pub struct Options { movable: bool, fold: bool, exact: bool, leaves: bool, number: i32, start: i64, per_file: u64, arch: u32 }
+
+/// Where an instruction leaves to: a function's number, or one of these.
+pub const TO_UNKNOWN: i32 = -1
+pub const TO_CALLER: i32 = -2
+const NO_CALL: i32 = -3
+
+/// An instruction as C++, before anybody knows what must be saved. `next` holds numbers of instructions of the function.
+pub struct Step {
+    lines: Vec<str>, when: str, reads: u32, writes: u32, flags_read: u8, flags_set: u8, flags_maybe: u8, syncs: bool,
+    call: i32, direct: bool, leaves: Vec<i32>, next: Vec<u32>,
+}
+
+/// A function the job file asks for, its instructions ascending.
+pub struct Wanted {
+    f: Func,
+}
+
+pub struct Written {
+    steps: Vec<Step>, cost: Vec<u32>, leader: Vec<bool>, returns: Vec<i64>,
+}
+
+fn name_of(k: i64) -> str { "f_${plain8(at_of(k))}${if thumb_of(k) { "t" } else { "" }}" }
+
+/// All of the program that a function's text needs to know.
+pub struct Whole { m: Image, o: Options, funcs: Vec<Func>, places: Map<i64, u32> }
+
+/// The number of a function, or TO_UNKNOWN.
+fn Whole.number(w: Whole, k: i64) -> i32 { if w.places.get_cloned(k) is .Some(n) { n.to_i32() } else { TO_UNKNOWN } }
+
+
+/// Adds up the registers and flags a piece of C++ reads and sets (_REG and _FLAGS).
+fn Step.scan(mut s: Step, text: str) {
+    let b: [u8] = text
+    let n = b.len()
+    let i: u64 = 0
+    while i + 5 <= n {
+        if b[i] != 'A' || b[i + 1] != 'R' || b[i + 2] != 'M' || b[i + 3] != '_' { i += 1; continue }
+        i += 4
+        let what = b[i]
+        let bit: u32 = 0
+        let flag: u8 = 0
+        if what == 'R' && i + 1 < n && b[i + 1] == '(' {
+            let k = i + 2
+            let number: u32 = 0
+            while k < n && b[k] >= '0' && b[k] <= '9' { number = number * 10 + (b[k] - '0').to_u32(); k += 1 }
+            if k == i + 2 || k >= n || b[k] != ')' { continue }
+            bit = 1u32 << number
+            i = k + 1
+        } else if what == 'N' || what == 'Z' || what == 'C' || what == 'V' {
+            if i + 1 < n && is_word(b[i + 1]) { continue }
+            flag = if what == 'N' { 8 } else if what == 'Z' { 4 } else if what == 'C' { 2 } else { 1 }
+            i += 1
+        } else { continue }
+        let set = i + 3 <= n && b[i] == ' ' && b[i + 1] == '=' && b[i + 2] == ' ' && !(i + 3 < n && b[i + 3] == '=')
+        if set { s.writes |= bit; s.flags_set |= flag } else { s.reads |= bit; s.flags_read |= flag }
+    }
+}
+
+fn is_word(c: u8) -> bool { (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' }
+
+/// What a jump back does first: others may want their turn (_back).
+fn back(o: Options, a: i64, to: i64, mut tops: Ints) -> str {
+    if to > a { return "" }
+    if !o.leaves { return "ARM_TICK(); " }
+    tops.add(to)
+    "$TICK${plain8(to)}$TICK "
+}
+
+/// _switch, but for its value: the cases.
+fn cases_of(o: Options, f: Func, a: i64, mut tops: Ints) -> str {
+    let start = if o.movable { o.start } else { 0 }
+    let out = ""
+    for t in f.tables.vals[f.tables.find(a).to_u64()] {
+        if !f.at.has(t) { continue }
+        if out.len() != 0 { out.push(" ") }
+        out.push("case 0x${plain8(t - start & 0xFFFF_FFFF)}u: ${back(o, a, t, mut tops)}goto L_${plain8(t)};")
+    }
+    out
+}
+
+/// _enter: go on in another function for good.
+fn Whole.enter(w: Whole, x: Ctx, k: i64) -> str {
+    let c = with_bit(x.address(at_of(k)), state(thumb_of(k)))
+    if w.places.contains(k) { "{ $SAVE ARM_TAIL(${name_of(k)}, $c); }" } else { "{ $SAVE ARM_TAIL_TO($c); }" }
+}
+
+/// _step
+fn Whole.step(w: Whole, f: Func, mut x: Ctx, n: u64, mut tops: Ints) -> Step fails { Refuse } {
+    let o: view Options = w.o
+    let i = f.code[n]
+    let a = f.at.keys[n]
+    let s = Step { lines: [], when: test_of(i), reads: 0, writes: 0, flags_read: 0, flags_set: 0, flags_maybe: 0, syncs: false, call: NO_CALL, direct: false, leaves: [], next: [] }
+    let site = Site { i, pc: a }
+    let there = with_bit(x.address(a + i.size.to_i64()), state(f.thumb))
+    let next: Vec<i64> = []
+    let far = f.far.has(a)
+    let table = f.tables.find(a)
+    x.go = GO_LEAVE
+    if f.calls.keys.has(a) {
+        let to = f.calls.get(a)
+        s.call = w.number(to)
+        s.direct = true
+        s.lines.push("ARM_R(14) = $there;")
+        s.lines.push(if s.call >= 0 { "$SAVE ${name_of(to)}(c, 0);" } else { "$SAVE arm_call(c, ${with_bit(x.address(at_of(to)), state(thumb_of(to)))});" })
+        if table != NOWHERE {
+            let value = "c->r[15] & ~1u"
+            s.lines.push(LOAD.clone())
+            s.lines.push("switch (${if o.movable { "($value) - base" } else { value }}) { ${cases_of(o, f, a, mut tops)} default: return; }")
+            for t in f.tables.vals[table.to_u64()] {
+                next.push(t)
+                if o.leaves && f.at.has(t) { tops.add(t) }
+            }
+        } else if f.lost.has(a) { s.lines.push("return;") }
+        else {
+            s.lines.push("if (c->r[15] != $there) return;")
+            s.lines.push(LOAD.clone())
+        }
+        s.syncs = true
+    } else if (i.flow == FL_COMPUTED_CALL && i.op == OP_BLX_REG) || f.links.has(a) {
+        let after = if f.lost.has(a) { "return;" } else { "if (c->r[15] != $there) return; $LOAD" }
+        if f.links.has(a) {
+            x.go = GO_CALL
+            x.go_text = after
+            emit(x, site, w.m, mut s.lines)?
+        } else {
+            let target = if i.rm == PC { x.address(pc_at(a, f.thumb)) } else { "ARM_R(${i.rm})" }
+            s.lines.push("{ const uint32_t t = $target; ARM_R(14) = $there; $SAVE arm_call(c, (t & 1u ? t : t & ~3u)); $after }")
+        }
+        s.call = TO_UNKNOWN
+        s.syncs = true
+    } else if f.tails.keys.has(a) && f.fixed.find(a) == NOWHERE {
+        // (what flow.py worked out is for finding code: the jump itself is computed)
+        if far { s.lines.push("ARM_R(14) = $there;") }
+        s.lines.push(w.enter(x, f.tails.get(a)))
+        s.leaves.push(w.number(f.tails.get(a)))
+    } else if i.flow == FL_JUMP || far {
+        let to = at_of(target_of(i, a, f.thumb))
+        if far { s.lines.push("ARM_R(14) = $there;") }
+        if f.at.has(to) {
+            s.lines.push("${back(o, a, to, mut tops)}goto L_${plain8(to)};")
+            next.push(to)
+        } else {
+            s.lines.push("{ $SAVE c->r[15] = ${with_bit(x.address(to), state(f.thumb))}; return; }")
+            s.leaves.push(TO_UNKNOWN)
+        }
+    } else if f.backs.has(a) {
+        emit(x, site, w.m, mut s.lines)?
+        s.leaves.push(TO_CALLER)
+    } else if table != NOWHERE {
+        x.go = GO_SWITCH
+        x.go_text = cases_of(o, f, a, mut tops)
+        emit(x, site, w.m, mut s.lines)?
+        for t in f.tables.vals[table.to_u64()] { next.push(t) }
+        s.leaves.push(TO_UNKNOWN)
+        w.add_cuts(f, a, mut s.leaves)
+    } else if i.flow == FL_COMPUTED || i.flow == FL_TABLE {
+        x.go = GO_TAIL
+        emit(x, site, w.m, mut s.lines)?
+        s.leaves.push(if f.tails.keys.has(a) { w.number(f.tails.get(a)) } else { TO_UNKNOWN })
+        w.add_cuts(f, a, mut s.leaves)
+    } else {
+        emit(x, site, w.m, mut s.lines)?
+        if (i.ext == EXT_V5 || i.ext == EXT_V6) && o.movable {      // (extensions write PC-relative addresses as numbers)
+            let old = "0x${plain8(a + 8)}u"
+            let new = x.address(a + 8)
+            for k in 0..s.lines.len() { if s.lines[k].contains(old) { s.lines[k] = s.lines[k].replace(old, new) } }
+        }
+        if i.flow == FL_RETURN { s.leaves.push(TO_CALLER) }
+    }
+    for k in 0..s.lines.len() {
+        let line = std.mem.replace(mut s.lines[k], "")
+        s.scan(line)
+        s.lines[k] = line
+    }
+    let when = s.when.clone()
+    s.scan(when)
+    if i.op == OP_MRS && some_has(s.lines, "ARM_CPSR()") { s.flags_read = ALL_FLAGS }
+    if i.op == OP_MSR && some_has(s.lines, "ARM_SET_CPSR(") { s.flags_maybe = ALL_FLAGS }
+    if s.when.len() != 0 {
+        s.flags_maybe |= s.flags_set
+        s.flags_set = 0
+    }
+    if i.op == OP_SVC {                             // the system reads and writes the registers
+        let lines: Vec<str> = [SAVE.clone()]
+        if o.leaves { lines.push("c->r[15] = $there;") }
+        for l in s.lines { lines.push(l.clone()) }
+        if o.leaves { lines.push("if (c->leave) return;") }
+        lines.push(LOAD.clone())
+        s.lines = move lines
+        s.syncs = true
+    } else {                                        // (never comes back, but whoever looks at the crash wants to see them)
+        for k in 0..s.lines.len() { if s.lines[k].contains("ARM_UNDEF(") { s.lines[k] = s.lines[k].replace("ARM_UNDEF(", "$SAVE ARM_UNDEF(") } }
+    }
+    let onward = f.next(n)
+    if onward >= 0 {
+        if f.falls.keys.has(a) { s.leaves.push(w.number(f.falls.get(a))) } else { next.push(onward) }
+    }
+    for t in next {
+        let k = f.at.find(t)
+        if k != NOWHERE { s.next.push(k) }
+    }
+    s
+}
+
+fn some_has(lines: Vec<str>, what: str) -> bool {
+    for l in lines { if l.contains(what) { return true } }
+    false
+}
+
+fn Whole.add_cuts(w: Whole, f: Func, a: i64, mut leaves: Vec<i32>) {
+    let k = f.cuts.find(a)
+    if k == NOWHERE { return }
+    for to in f.cuts.vals[k.to_u64()] { if w.number(to) >= 0 { leaves.push(w.number(to)) } }
+}
+
+/// _Function.__init__
+pub fn Whole.build(w: Whole, number: u64) -> Written fails { Refuse } {
+    let f: view Func = w.funcs[number]
+    let count = f.code.len()
+    let start = f.at.find(f.entry)
+    if start == NOWHERE { fail Refuse { at: f.entry } }
+    let leader = Vec.filled(count, false)
+    leader[start.to_u64()] = true
+    for l in f.labels.keys { let k = f.at.find(l); if k != NOWHERE { leader[k.to_u64()] = true } }
+    let returns = f.doors.keys.clone()
+    returns.sort()
+    for n in 0..count {
+        let i = f.code[n]
+        if i.flow == FL_NONE && !(w.o.leaves && i.op == OP_SVC) { continue }
+        let a = f.at.keys[n]
+        let after = a + i.size.to_i64()
+        if (f.calls.keys.has(a) || f.links.has(a) || i.flow == FL_COMPUTED_CALL || (w.o.leaves && i.op == OP_SVC)) && f.at.has(after) && !f.doors.has(after) { returns.push(after) }
+    }
+    for r in returns { let k = f.at.find(r); if k != NOWHERE { leader[k.to_u64()] = true } }
+    for n in 0..count {
+        let after = f.next(n)
+        if after < 0 { continue }
+        let k = f.at.find(after)
+        if k == NOWHERE { continue }
+        let jumps = f.code[n].flow != FL_NONE && f.code[n].flow != FL_EXCEPTION
+        if jumps || k.to_u64() != n + 1 { leader[k.to_u64()] = true }
+    }
+    // _costs: how many instructions run from each leader to the next
+    let cost: Vec<u32> = Vec.filled(count, 0)
+    let at: u64 = 0
+    for n in 0..count {
+        if n == 0 || leader[n] || f.next(n - 1) != f.at.keys[n] {
+            at = n
+            leader[n] = true
+        }
+        cost[at] += 1
+    }
+    let x = Ctx.new(w.o.arch, f.thumb)
+    x.movable = w.o.movable
+    x.start = w.o.start
+    x.fold = w.o.fold
+    let tops = Ints.new()
+    let steps = Vec.with_capacity<Step>(count)
+    for n in 0..count { steps.push(w.step(f, mut x, n, mut tops)?) }
+    let more: Vec<i64> = []
+    for t in tops.keys { if t != f.entry && !returns.contains(t) { more.push(t) } }
+    more.sort()
+    for t in more { returns.push(t) }
+    Written { steps, cost, leader, returns }
+}
+
+// ---------------------------------------------------------------- what must be kept
+
+/// What the flags' analysis finds out about one function (flags_at_entry).
+pub struct Flags { live: Vec<u8>, live_after: Vec<u8> }
+
+/// A round of flags_at_entry. saved: read after this function returned; entries: read at the start of every function.
+/// told: (function, or TO_UNKNOWN for all, flags) read after a call. The flags read before anything sets them.
+pub fn flags_at_entry(o: Options, f: Func, t: Written, entries: Vec<u8>, saved: u8, guess: bool, mut told: Vec<(i32, u8)>, mut out: Flags) -> u8 {
+    let count = t.steps.len()
+    out.live.clear()
+    out.live.resize_u8(count, 0)
+    out.live_after.clear()
+    out.live_after.resize_u8(count, 0)
+    let inner: Vec<u8> = Vec.filled(count, 0)
+    let exact: u8 = if o.exact { ALL_FLAGS } else { 0 }
+    let has_lost = guess && f.lost.len() != 0
+    let changed = true
+    while changed {
+        changed = false
+        let n = count
+        while n > 0 {
+            n -= 1
+            let s: view Step = t.steps[n]
+            let after: u8 = 0
+            let mine: u8 = 0
+            for k in s.next {
+                after |= out.live[k.to_u64()]
+                mine |= inner[k.to_u64()]
+            }
+            for to in s.leaves { after |= if to >= 0 { entries[to.to_u64()] } else { saved | exact } }
+            if has_lost && f.lost.has(f.at.keys[n]) { after = ALL_FLAGS }
+            let before = after & ~s.flags_set | s.flags_read
+            let mine_before = mine & ~s.flags_set | s.flags_read
+            if s.call != NO_CALL {
+                before |= if s.call >= 0 { entries[s.call.to_u64()] } else { exact }
+                mine_before = s.flags_read
+                if after != 0 && s.call >= 0 { told.push((s.call, after)) }
+                else if mine != 0 && !guess && !o.exact && !s.direct { told.push((TO_UNKNOWN, mine)) }
+            }
+            out.live_after[n] = after
+            if before != out.live[n] || mine_before != inner[n] {
+                out.live[n] = before
+                inner[n] = mine_before
+                changed = true
+            }
+        }
+    }
+    out.live[f.at.find(f.entry).to_u64()]
+}
+
+/// _dirty: which registers (bits 0-14) and flags (bits 16-19) may differ from memory before each step.
+fn dirty_before(t: Written) -> Vec<u32> {
+    let count = t.steps.len()
+    let dirty: Vec<u32> = Vec.filled(count, 0)
+    let queued = Vec.filled(count, true)
+    let todo: Vec<u32> = []
+    let n = count
+    while n > 0 { n -= 1; todo.push(n.to_u32()) }
+    while todo.try_pop() is .Some(k) {
+        queued[k.to_u64()] = false
+        let s: view Step = t.steps[k.to_u64()]
+        let before = dirty[k.to_u64()]
+        let out = if s.syncs { if s.when.len() != 0 { before } else { 0 } } else { before | s.changes() }
+        for next in s.next {
+            let j = next.to_u64()
+            if out | dirty[j] != dirty[j] {
+                dirty[j] |= out
+                if !queued[j] { queued[j] = true; todo.push(next) }
+            }
+        }
+    }
+    dirty
+}
+
+fn Step.changes(s: Step) -> u32 { s.writes | (s.flags_set | s.flags_maybe).to_u32() << 16 }
+/// _after
+fn Step.after(s: Step, dirty: u32) -> u32 { if s.syncs { if s.when.len() != 0 { dirty } else { 0 } } else { dirty | s.changes() } }
+
+/// _stores
+fn stores_text(dirty: u32, flags: u8) -> str {
+    let out = ""
+    for n in 0..15u32 { if dirty >> n & 1 != 0 { if out.len() != 0 { out.push(" ") }; out.push("c->r[$n] = r$n;") } }
+    for k in 0..4u64 {
+        if flags & FLAG[k] != 0 && dirty >> 16 & FLAG[k].to_u32() != 0 {
+            if out.len() != 0 { out.push(" ") }
+            out.push("c->${FLAG_FIELD[k]} = (uint8_t)f${FLAG_NAME[k]};")
+        }
+    }
+    out
+}
+
+/// _save: everything that must be in memory when the function is left at a step.
+fn save_text(o: Options, s: Step, dirty_: u32, entries: Vec<u8>, saved: u8, live: Vec<u8>, fall: bool, lost: bool) -> str {
+    let dirty = if fall { dirty_ } else { dirty_ | s.writes }
+    let wanted: u8 = 0
+    let exact: u8 = if o.exact { ALL_FLAGS } else { 0 }
+    if s.call != NO_CALL { wanted = (if s.call >= 0 { entries[s.call.to_u64()] } else { 0 }) | (if lost { ALL_FLAGS } else { exact }) }
+    else if s.syncs { wanted = ALL_FLAGS }
+    for to in s.leaves { wanted |= if to >= 0 { entries[to.to_u64()] } else { saved | exact } }
+    if s.syncs { for k in s.next { wanted |= live[k.to_u64()] } }
+    let kept = stores_text(dirty, wanted)
+    if kept.len() != 0 { "$kept c->ticks -= k; k = 0;" } else { "c->ticks -= k; k = 0;" }
+}
+
+// ---------------------------------------------------------------- all together
+
+/// _Function.write. saved: flags somebody reads after this function returned.
+pub fn Whole.text(w: Whole, number: u64, t: Written, flags: Flags, entries: Vec<u8>, saved: u8) -> std.bytes.Bytes {
+    let f: view Func = w.funcs[number]
+    let o: view Options = w.o
+    let x = Ctx.new(o.arch, f.thumb)
+    x.movable = o.movable
+    x.start = o.start
+    let out = std.bytes.Bytes.with_capacity(256 + 160 * t.steps.len())
+    let used: u32 = 0
+    let used_flags: u8 = 0
+    for s in t.steps {
+        used |= s.reads | s.writes
+        used_flags |= s.flags_read | s.flags_set | s.flags_maybe
+    }
+    let entry = flags.live[f.at.find(f.entry).to_u64()]
+    let inside: u8 = 0
+    for a in t.returns { inside |= flags.live[f.at.find(a).to_u64()] }
+    out.push_str("void ${name_of(f.key())}(ArmCtx* c, uint32_t at)\n{\n    int32_t k = 0;\n")
+    if o.movable { out.push_str("    const uint32_t base = c->code->bases[${o.number}];\n") }
+    let load = ""
+    let declared = ""
+    for n in 0..15u32 {
+        if used >> n & 1 == 0 { continue }
+        if load.len() != 0 { load.push(" "); declared.push(", ") }
+        load.push("r$n = c->r[$n];")
+        declared.push("r$n = c->r[$n]")
+    }
+    if declared.len() != 0 { out.push_str("    uint32_t $declared;\n") }
+    let first = true
+    for k in 0..4u64 {
+        if used_flags & FLAG[k] == 0 { continue }
+        out.push_str(if first { "    uint32_t " } else { ", " })
+        first = false
+        out.push_str("f${FLAG_NAME[k]} = ${if (entry | inside) & FLAG[k] != 0 { "c->${FLAG_FIELD[k]}" } else { "0" }}")
+    }
+    if !first { out.push_str(";\n") }
+    let start = if o.movable { o.start } else { 0 }
+    if t.returns.len() != 0 {
+        out.push_str("    if (at) switch (at)\n    {\n")
+        for a in t.returns { out.push_str("    case 0x${plain8(a - start & 0xFFFF_FFFF)}u: goto L_${plain8(a)};\n") }
+        out.push_str("    default: __builtin_unreachable();\n    }\n")
+    } else { out.push_str("    (void)at;\n") }
+    if f.at.keys[0] != f.entry { out.push_str("    goto L_${plain8(f.entry)};\n") }
+    let dirty = dirty_before(t)
+    let line = std.bytes.Bytes.new()
+    for n in 0..t.steps.len() {
+        let s: view Step = t.steps[n]
+        let a = f.at.keys[n]
+        if t.leader[n] { out.push_str("L_${plain8(a)}: k += ${t.cost[n]};\n") }
+        let marked = false
+        for l in s.lines { if has_mark(l) { marked = true; break } }
+        let save = if marked { save_text(o, s, dirty[n], entries, saved, flags.live, false, f.lost.has(a)) } else { "" }
+        let some: u64 = 0
+        for l in s.lines { if !(l == LOAD && load.len() == 0 && flag_loads(used_flags, flags.live_after[n]).len() == 0) { some += 1 } }
+        let one = s.when.len() != 0 && some == 1
+        if s.when.len() != 0 { out.push_str(if one { "    if (${s.when}) { " } else { "    if (${s.when}) {\n" }) }
+        for l in s.lines {
+            line.clear()
+            if marked { fill(mut line, l, save, load, used_flags, flags, n, w, x, f, dirty[n] | s.writes, saved) } else { line.push_str(l) }
+            if line.len() == 0 { continue }
+            if one { out.push_bytes(line.view_of()); out.push_str(" }\n") }
+            else {
+                out.push_str("    ")
+                out.push_bytes(line.view_of())
+                out.push_byte('\n')
+            }
+        }
+        if s.when.len() != 0 && !one { out.push_str("    }\n") }
+        let onward = f.next(n)
+        if onward < 0 { continue }
+        if f.falls.keys.has(a) {
+            let fall = save_text(o, s, s.after(dirty[n]), entries, saved, flags.live, true, false)
+            out.push_str("    ${w.enter(x, f.falls.get(a)).replace(SAVE, fall)}\n")
+        } else {
+            let k = f.at.find(onward)
+            if k == NOWHERE {
+                let fall = save_text(o, s, s.after(dirty[n]), entries, saved, flags.live, true, false)
+                out.push_str("    { $fall c->r[15] = ${with_bit(x.address(onward), state(f.thumb))}; return; }\n")
+            } else if k.to_u64() != n + 1 { out.push_str("    goto L_${plain8(onward)};\n") }
+        }
+    }
+    out.push_byte('}')
+    out
+}
+
+fn has_mark(l: str) -> bool {
+    let b: [u8] = l
+    for c in b { if c < 4 { return true } }
+    false
+}
+
+/// _flag_loads
+fn flag_loads(used: u8, wanted: u8) -> str {
+    let out = ""
+    for k in 0..4u64 { if used & wanted & FLAG[k] != 0 { out.push(" f${FLAG_NAME[k]} = c->${FLAG_FIELD[k]};") } }
+    out
+}
+
+/// A line with what its marks stand for.
+fn fill(mut out: std.bytes.Bytes, l: str, save: str, load: str, used_flags: u8, flags: Flags, n: u64, w: Whole, x: Ctx, f: Func, dirty: u32, saved: u8) {
+    let b: [u8] = l
+    let i: u64 = 0
+    while i < b.len() {
+        let c = b[i]
+        i += 1
+        if c == 1 { out.push_str(save) }
+        else if c == 2 {
+            out.push_str(load)
+            out.push_str(flag_loads(used_flags, flags.live_after[n]))
+        } else if c == 3 {
+            // _look: ARM_TICK with the registers in *c when time is up, and a way out
+            let to: i64 = 0
+            while b[i] != 3 {
+                to = to * 16 + (if b[i] >= 'a' { b[i] - 'a' + 10 } else { b[i] - '0' }).to_i64()
+                i += 1
+            }
+            i += 1
+            let kept = stores_text(dirty, flags.live[f.at.find(to).to_u64()] | saved)
+            out.push_str("c->ticks -= k; k = 0; if (__builtin_expect(c->ticks < 0, 0)) { $kept c->r[15] = ${with_bit(x.address(to), state(f.thumb))}; c->code->tick(c); if (c->leave) return; }")
+        } else { out.push_byte(c) }
+    }
+}

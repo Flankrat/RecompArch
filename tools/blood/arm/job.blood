@@ -1,0 +1,99 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// The finder's job and result files (tools/blood_arm.py writes the one and reads the other).
+namespace arm
+
+/// The pieces of the program: address, 1 code | 2 constant, bytes. Ascending, none empty, none over another.
+fn read_image(d: [u8], mut r: lift.Reader) -> Image fails { lift.BadJob } {
+    let m = Image { segs: [], bytes: [], patched: Set.new(), written: Set.new() }
+    let last: i64 = 0
+    for _ in 0..r.count(d)? {
+        let addr = r.u32(d)?.to_i64()
+        let flags = r.u32(d)?
+        let b = r.blob(d)?
+        let end = addr + b.len.to_i64()
+        if b.len == 0 || b.at + b.len > d.len() || addr < last || end > 0x1_0000_0000 { fail lift.BadJob { at: r.at } }
+        last = end
+        m.segs.push(Seg { addr, end, from: m.bytes.len().to_i64(), code: flags & 1 != 0, constant: flags & 2 != 0 })
+        m.bytes.push_bytes(d[b.at..b.at + b.len])
+    }
+    m
+}
+
+fn wide_list(d: [u8], mut r: lift.Reader) -> Vec<i64> fails { lift.BadJob } {
+    let out: Vec<i64> = []
+    for v in r.list(d)? { out.push(v.to_i64()) }
+    out
+}
+
+/// Job: "ARF1", the features, 1 pointers | 2 gaps, the pieces, the patched words, the entries' addresses and states, the hints.
+pub fn find_job(d: [u8]) -> std.bytes.Bytes fails { lift.BadJob, Refuse } {
+    let r = lift.Reader { at: 0 }
+    if r.u32(d)? != 0x3146_5241 { fail lift.BadJob { at: 0 } }
+    let arch = r.u32(d)?
+    let flags = r.u32(d)?
+    let m = read_image(d, mut r)?
+    for a in wide_list(d, mut r)? { m.patched.insert(a) }
+    let addresses = wide_list(d, mut r)?
+    let states = r.list(d)?
+    if states.len() != addresses.len() { fail lift.BadJob { at: r.at } }
+    let entries: Vec<i64> = []
+    for i in 0..addresses.len() { entries.push(key(addresses[i], states[i] != 0)) }
+    let hints = wide_list(d, mut r)?
+    if r.at != d.len() { fail lift.BadJob { at: r.at } }
+    let s = discover(move m, arch, Asked { entries, hints, pointers: flags & 1 != 0, gaps: flags & 2 != 0 })?
+    result_of(s)
+}
+
+fn push_one(mut out: std.bytes.Bytes, v: i64) { out.push_u64_le(v.to_u64()) }
+
+fn put_all(mut out: std.bytes.Bytes, xs: [i64]) {
+    push_one(mut out, xs.len().to_i64())
+    for x in xs { push_one(mut out, x) }
+}
+
+fn put_dict(mut out: std.bytes.Bytes, t: Dict) {
+    put_all(mut out, t.keys.keys.view_of())
+    for v in t.vals { push_one(mut out, v) }
+}
+
+fn put_lists(mut out: std.bytes.Bytes, t: Lists) {
+    put_all(mut out, t.keys.keys.view_of())
+    for v in t.vals { put_all(mut out, v.view_of()) }
+}
+
+/// Numbers of 64 bits: "ARR1", the functions, and Program's other fields in the order _Result.program() reads them.
+fn result_of(s: Search) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.with_capacity(1 << 20)
+    push_one(mut out, 0x3152_5241)
+    push_one(mut out, s.funcs.count.to_i64())
+    for n in 0..s.funcs.keys.len() {
+        if !s.funcs.live[n] { continue }
+        let f: view Func = s.funcs.vals[n]
+        push_one(mut out, f.key())
+        put_all(mut out, f.at.keys.view_of())
+        // (its size, and the condition an IT gives it)
+        for k in 0..f.code.len() { push_one(mut out, f.code[k].size.to_i64() | f.it[k].to_i64() << 8) }
+        for set in [f.labels.keys.view_of(), f.links.keys.view_of(), f.unknown.keys.view_of(), f.literals.keys.view_of(), f.data.keys.view_of(),
+                    f.made.keys.view_of(), f.lost.keys.view_of(), f.pads.keys.view_of(), f.doors.keys.view_of(), f.far.keys.view_of(), f.backs.keys.view_of()] {
+            put_all(mut out, set)
+        }
+        put_dict(mut out, f.calls)
+        put_dict(mut out, f.tails)
+        put_dict(mut out, f.falls)
+        put_dict(mut out, f.bad)
+        put_dict(mut out, f.guesses)
+        put_lists(mut out, f.tables)
+        put_lists(mut out, f.fixed)
+        put_lists(mut out, f.cuts)
+    }
+    push_one(mut out, s.found_by.count.to_i64())
+    for n in 0..s.found_by.keys.len() { if s.found_by.live[n] { push_one(mut out, s.found_by.keys[n] << 3 | s.found_by.vals[n].to_i64()) } }
+    put_all(mut out, s.without_code.items_view())
+    put_all(mut out, s.refused.items_view())
+    put_all(mut out, s.pointed.items_view())
+    put_all(mut out, s.fi.m.written.items_view())
+    put_all(mut out, s.progress.view_of())
+    put_lists(mut out, s.missing)
+    put_lists(mut out, s.written)
+    out
+}

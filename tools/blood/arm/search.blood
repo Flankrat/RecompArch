@@ -1,0 +1,720 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Finds every function of a program (tools/arm/flow.py discover and what it calls).
+namespace arm
+
+const ROUNDS: u64 = 12
+
+/// Program.found_by
+pub const W_ENTRY: u8 = 0
+pub const W_CALL: u8 = 1
+pub const W_TABLE: u8 = 2
+pub const W_POINTER: u8 = 3
+pub const W_GAP: u8 = 4
+
+/// A Python dict: what is replaced keeps its place, what is taken out and put in again goes to the end.
+pub struct Found<T> { keys: Vec<i64>, vals: Vec<T>, live: Vec<bool>, places: Map<i64, u32>, count: u64 }
+
+fn no_funcs() -> Found<Func> { Found { keys: [], vals: [], live: [], places: Map.new(), count: 0 } }
+fn no_reasons() -> Found<u8> { Found { keys: [], vals: [], live: [], places: Map.new(), count: 0 } }
+
+@inline
+pub fn Found.has<T>(t: Found<T>, k: i64) -> bool { t.places.contains(k) }
+/// Its place, or NOWHERE.
+@inline
+pub fn Found.find<T>(t: Found<T>, k: i64) -> u32 { t.places.get_cloned(k) ?? NOWHERE }
+
+pub fn Found.put<T>(mut t: Found<T>, k: i64, move v: T) {
+    let i = t.find(k)
+    if i != NOWHERE {
+        t.vals[i.to_u64()] = move v
+        return
+    }
+    t.places.insert(k, t.keys.len().to_u32())
+    t.keys.push(k)
+    t.vals.push(move v)
+    t.live.push(true)
+    t.count += 1
+}
+
+/// (The value stays where it was, unseen.)
+pub fn Found.take_out<T>(mut t: Found<T>, k: i64) {
+    if t.places.remove(k) is .Some(i) {
+        t.live[i.to_u64()] = false
+        t.count -= 1
+    }
+}
+
+const C_FREE: u8 = 0
+const C_ARM: u8 = 1
+const C_THUMB: u8 = 2
+const C_DATA: u8 = 3
+
+/// What the callers of discover() get, and what it works with.
+pub struct Search {
+    fi: Finder,
+    funcs: Found<Func>, found_by: Found<u8>, without_code: Set<i64>, refused: Set<i64>,
+    missing: Lists, written: Lists, pointed: Set<i64>,
+    /// the known starts, ascending: ARM's and Thumb's
+    arm_starts: Vec<i64>, thumb_starts: Vec<i64>,
+    pending: Vec<i64>, added: Vec<i64>,
+    /// starts since settle() last ended: what they may have cut short is to be walked again
+    fresh: Vec<i64>,
+    /// functions with a computed jump nobody could explain that follow_labels() is still to ask about
+    open_jumps: Vec<i64>,
+    runs: Vec<Vec<(i64, i64)>>,
+    /// what covers each byte of the program (C_...), beside Image.bytes
+    covered: Vec<u8>,
+    behind_for: i64, behind: Set<i64>,
+    more: Set<i64>,
+    progress: Vec<i64>,
+}
+
+/// discover()'s arguments.
+pub struct Asked { entries: Vec<i64>, hints: Vec<i64>, pointers: bool, gaps: bool }
+
+fn Search.new(move fi: Finder) -> Search {
+    Search {
+        fi, funcs: no_funcs(), found_by: no_reasons(), without_code: Set.new(), refused: Set.new(), missing: Lists.new(), written: Lists.new(),
+        pointed: Set.new(), arm_starts: [], thumb_starts: [], pending: [], added: [], fresh: [], open_jumps: [], runs: [], covered: [],
+        behind_for: -1, behind: Set.new(), more: Set.new(), progress: [],
+    }
+}
+
+pub fn discover(move m: Image, arch: u32, asked: Asked) -> Search fails { Refuse } {
+    let borders: Set<i64> = Set.new()
+    let progress: Vec<i64> = []
+    let image = move m
+    let round: u64 = 0
+    loop {
+        round += 1
+        let fi = Finder.new(move image, arch)
+        fi.borders = borders.clone()
+        let s = Search.new(move fi)
+        s.search(asked)?
+        for p in s.progress { progress.push(p) }
+        let news = false
+        for k in s.more.items_view() { if borders.insert(k) { news = true } }
+        for w in s.written.keys.keys { if s.fi.m.written.insert(w) { news = true } }
+        if !news || round == ROUNDS {
+            s.progress = move progress
+            return s
+        }
+        image = std.mem.replace(mut s.fi.m, Image { segs: [], bytes: [], patched: Set.new(), written: Set.new() })
+    }
+}
+
+fn Search.starts(s: Search, thumb: bool) -> view Vec<i64> { if thumb { s.thumb_starts } else { s.arm_starts } }
+
+fn Search.walk(mut s: Search, k: i64) -> Func fails { Refuse } {
+    if thumb_of(k) { s.fi.walk(at_of(k), true, s.thumb_starts.view_of())? } else { s.fi.walk(at_of(k), false, s.arm_starts.view_of())? }
+}
+
+fn Search.plausible(mut s: Search, k: i64) -> Option<Func> fails { Refuse } {
+    if thumb_of(k) { s.fi.plausible(at_of(k), true, s.thumb_starts.view_of())? } else { s.fi.plausible(at_of(k), false, s.arm_starts.view_of())? }
+}
+
+fn Search.has_starts(s: Search, thumb: bool) -> bool { if thumb { s.thumb_starts.len() != 0 } else { s.arm_starts.len() != 0 } }
+
+fn Search.put(mut s: Search, k: i64, move f: Func) {
+    let open = f.unknown.len() != 0
+    s.funcs.put(k, move f)
+    if s.open_jumps.len() != 0 && s.open_jumps.contains(k) { s.open_jumps.retain { x => x != k } }
+    if open { s.open_jumps.push(k) }
+}
+
+fn insort(mut xs: Vec<i64>, x: i64) {
+    let i = upper(xs.view_of(), x)
+    xs.push(x)
+    let k = xs.len() - 1
+    while k > i {
+        xs[k] = xs[k - 1]
+        k -= 1
+    }
+    xs[i] = x
+}
+
+fn Search.add(mut s: Search, k: i64, why: u8) {
+    if s.found_by.has(k) || !s.fi.m.is_code(at_of(k)) || at_of(k) & (if thumb_of(k) { 1i64 } else { 3i64 }) != 0 { return }
+    s.found_by.put(k, why)
+    s.added.push(k)
+    if thumb_of(k) { insort(mut s.thumb_starts, at_of(k)) } else { insort(mut s.arm_starts, at_of(k)) }
+    s.pending.push(k)
+    s.fresh.push(k)
+}
+
+fn Search.add_all(mut s: Search, keys: Vec<i64>) { for k in keys { s.add(k, W_CALL) } }
+
+fn Search.follow(mut s: Search) fails { Refuse } {
+    while s.pending.try_pop() is .Some(k) {
+        let f = s.walk(k)?
+        let to = f.leaves_to()
+        s.put(k, move f)
+        s.add_all(to)
+    }
+}
+
+/// Functions found later cut earlier ones shorter: walk those again until nothing changes.
+fn Search.settle(mut s: Search) fails { Refuse } {
+    let next: u64 = 0
+    loop {
+        s.follow()?
+        if next == s.fresh.len() {
+            s.fresh.clear()
+            return
+        }
+        let k = s.fresh[next]
+        next += 1
+        let at = at_of(k)
+        let thumb = thumb_of(k)
+        let i = lower(s.starts(thumb).view_of(), at)
+        if i == 0 { continue }
+        let before = key(s.starts(thumb)[i - 1], thumb)
+        let place = s.funcs.find(before)
+        if place == NOWHERE || at >= s.funcs.vals[place.to_u64()].end() { continue }
+        let again = s.walk(before)?
+        let to = again.leaves_to()
+        if !again.at.same(s.funcs.vals[place.to_u64()].at) || !same_list(to, s.funcs.vals[place.to_u64()].leaves_to()) {
+            s.put(before, move again)
+            s.add_all(to)
+        }
+    }
+}
+
+fn same_list(a: Vec<i64>, b: Vec<i64>) -> bool {
+    if a.len() != b.len() { return false }
+    for i in 0..a.len() { if a[i] != b[i] { return false } }
+    true
+}
+
+/// Functions with a computed jump nobody could explain: is there a table of labels?
+fn Search.follow_labels(mut s: Search, everything: bool) fails { Refuse } {
+    if everything {
+        let known: Set<i64> = Set.new()
+        for k in s.open_jumps { known.insert(k) }
+        for n in 0..s.funcs.keys.len() {
+            let k = s.funcs.keys[n]
+            if s.funcs.live[n] && s.funcs.vals[n].unknown.len() != 0 && !known.contains(k) { s.open_jumps.push(k) }
+        }
+    }
+    while s.open_jumps.len() != 0 {
+        let keys = std.mem.replace(mut s.open_jumps, [])
+        for k in keys {
+            let place = s.funcs.find(k)
+            if place != NOWHERE && s.find_labels(k) {
+                let again = s.walk(k)?
+                let to = again.leaves_to()
+                s.put(k, move again)
+                s.add_all(to)
+            }
+        }
+        s.settle()?
+    }
+}
+
+/// Finder.pointer_runs: rows of four or more words in the program that all point into code.
+fn Search.pointer_runs(mut s: Search) {
+    let m: view Image = s.fi.m
+    let runs: Vec<Vec<(i64, i64)>> = []
+    for g in m.segs {
+        let row: Vec<(i64, i64)> = []
+        let at = g.addr + (-g.addr & 3)
+        while at + 4 <= g.end {
+            let value = m.read(at, 4, ANY)
+            if value != 0 && m.is_code(value & ~1i64) { row.push((at, value)) }
+            else {
+                if row.len() > 3 { runs.push(std.mem.replace(mut row, [])) }
+                row.clear()
+            }
+            at += 4
+        }
+        if row.len() > 3 { runs.push(move row) }
+    }
+    s.runs = move runs
+}
+
+/// Finder.find_labels: whether there is a row of labels inside a function that wasn't known.
+fn Search.find_labels(mut s: Search, k: i64) -> bool {
+    let entry = at_of(k)
+    let thumb = thumb_of(k)
+    let n = upper(s.starts(thumb).view_of(), entry)
+    let end = if n < s.starts(thumb).len() { s.starts(thumb)[n] } else { s.fi.m.segs[s.fi.m.seg(entry).to_u64()].end }
+    let found = Ints.new()
+    let words: Vec<i64> = []
+    for run in s.runs {
+        let row: Vec<i64> = []
+        let places: Vec<i64> = []
+        for i in 0..run.len() + 1 {
+            let at: i64 = 0
+            let value: i64 = 0
+            let goes_on = true                      // (GCC gives Thumb labels without bit 0, and functions with it)
+            if i < run.len() {
+                at = run[i].0
+                value = run[i].1
+                goes_on = i == 0 || value & 1 == run[i - 1].1 & 1
+            }
+            let place = value & ~1i64
+            let inside = entry < place && place < end
+            if !(inside && goes_on) {
+                if row.len() > 3 {
+                    let all = true
+                    for t in row {
+                        let x = s.fi.at(t, thumb)
+                        if x.none() || !x.is_ordinary() || (x.op != OP_BX && x.starts_like_one()) { all = false; break }
+                    }
+                    if all {
+                        for t in row { found.add(t) }
+                        for p in places { words.push(p) }
+                    }
+                }
+                row.clear()
+                places.clear()
+            }
+            if inside {
+                row.push(place)
+                places.push(at)
+            }
+        }
+    }
+    if found.len() == 0 { return false }
+    let news = true
+    if s.fi.labels.get_view(k) is .Some(old) {
+        news = false
+        for t in found.keys { if !old.contains(t) { news = true } }
+    }
+    if !news { return false }
+    let sorted = found.keys.clone()
+    sorted.sort()
+    s.fi.labels.insert(k, move sorted)
+    s.fi.label_words.set(k, move words)
+    true
+}
+
+// ---------------------------------------------------------------- what covers what
+
+/// The byte's place in Search.covered, or -1 outside the code.
+@inline
+fn cover_place(m: Image, a: i64) -> i64 {
+    let k = m.seg(a)
+    if k == NOWHERE { return -1 }
+    let g = m.segs[k.to_u64()]
+    if g.code { a - g.addr + g.from } else { -1 }
+}
+
+fn cover(m: Image, mut covered: Vec<u8>, f: Func) {
+    let what = if f.thumb { C_THUMB } else { C_ARM }
+    for n in 0..f.code.len() { cover_code(m, mut covered, f.at.keys[n], f.code[n].size, what) }
+    cover_words(m, mut covered, f.literals)
+    for a in f.data.keys { mark(m, mut covered, a, C_DATA) }
+}
+
+fn cover_code(m: Image, mut covered: Vec<u8>, a: i64, size: u8, what: u8) {
+    mark(m, mut covered, a, what)
+    if size == 4 { mark(m, mut covered, a + 2, what) }      // (its second half may lie past the end)
+}
+
+fn cover_words(m: Image, mut covered: Vec<u8>, literals: Ints) {
+    for a in literals.keys {
+        mark(m, mut covered, a, C_DATA)
+        mark(m, mut covered, a + 2, C_DATA)
+    }
+}
+
+fn mark(m: Image, mut covered: Vec<u8>, a: i64, what: u8) {
+    let p = cover_place(m, a)
+    if p >= 0 { covered[p.to_u64()] = what }
+}
+
+fn Search.covered_at(s: Search, a: i64) -> u8 {
+    let p = cover_place(s.fi.m, a)
+    if p < 0 { C_FREE } else { s.covered[p.to_u64()] }
+}
+
+fn Search.cover_all(mut s: Search) {
+    s.covered = Vec.filled(s.fi.m.bytes.len(), C_FREE)
+    for n in 0..s.funcs.keys.len() { if s.funcs.live[n] { cover(s.fi.m, mut s.covered, s.funcs.vals[n]) } }
+}
+
+// ---------------------------------------------------------------- the search
+
+/// behind_calls: the places right behind a call, in functions that met words which are no code.
+fn Search.is_behind(mut s: Search, a: i64) -> bool {
+    if s.behind_for != s.funcs.count.to_i64() {
+        s.behind_for = s.funcs.count.to_i64()
+        s.behind = Set.new()
+        for n in 0..s.funcs.keys.len() {
+            if !s.funcs.live[n] || s.funcs.vals[n].bad.vals.len() == 0 { continue }
+            let f: view Func = s.funcs.vals[n]
+            for c in 0..f.code.len() {
+                let i = f.code[c]
+                if i.calls() && i.cond == ALWAYS && !f.far.has(f.at.keys[c]) { s.behind.insert(f.at.keys[c] + i.size.to_i64()) }
+            }
+        }
+    }
+    s.behind.contains(a)
+}
+
+fn Search.try_value(mut s: Search, value: i64, certain: bool) fails { Refuse } {
+    let k = value & ~1i64
+    let thumb = value & 1 != 0
+    let what = key(k, thumb)
+    if !s.fi.m.is_code(k) || (thumb && s.fi.arch & A_THUMB == 0) || s.found_by.has(what) { return }
+    let there = s.covered_at(k)
+    if there != C_FREE {                            // inside a known function: a place to enter it, or no pointer at all
+        if there == (if thumb { C_THUMB } else { C_ARM }) { s.pointed.insert(value); () }
+        else if there != C_DATA {                   // (one of the two is wrong)
+            if s.is_behind(k) && s.plausible(what)?.is_some() { s.more.insert(what); () }
+            else if s.fi.begins(k, thumb) { s.refused.insert(what); () }
+        }
+        return
+    }
+    let like_one = s.fi.at(k, thumb).starts_like_one() || s.fi.begins(k, thumb)
+    if certain || like_one || s.has_starts(thumb) {
+        if s.plausible(what)?.is_some() { s.add(what, W_POINTER) }
+        else if certain || like_one || s.fi.endless { s.refused.insert(what); () }
+    }
+}
+
+fn Search.from_unwind(mut s: Search, addresses: Vec<i64>) fails { Refuse } {
+    let has_thumb = s.fi.arch & A_THUMB != 0
+    for a in addresses {
+        if s.found_by.has(key(a, false)) || s.found_by.has(key(a, true)) { continue }
+        // The table doesn't say ARM or Thumb: a way that returns goes first
+        let chosen: i64 = -1
+        let both = has_thumb && s.thumb_starts.len() != 0
+        for n in 0..(if both { 2i64 } else { 1i64 }) {
+            let k = key(a, n == 1)
+            if s.plausible(k)? is .Some(f) {
+                let returns = f.backs.len() != 0
+                for i in f.code { if i.flow == FL_RETURN { returns = true } }
+                if chosen < 0 { chosen = k }
+                if returns { chosen = k; break }
+            }
+        }
+        if chosen >= 0 { s.add(chosen, W_TABLE) }
+        else if filler_at(s.fi.m, a) == 0 { s.refused.insert(key(a, has_thumb && s.fi.begins(a, true) && !s.fi.begins(a, false))) }
+    }
+}
+
+fn Search.pointers(mut s: Search) fails { Refuse } {
+    loop {
+        let before = s.found_by.count
+        s.cover_all()
+        for n in 0..s.funcs.keys.len() {
+            if !s.funcs.live[n] { continue }
+            for a in python_order(s.funcs.vals[n].literals.keys.view_of()) {
+                let value = s.fi.m.read(a, 4, ANY)
+                if value >= 0 { s.try_value(value, false)? }
+            }
+        }
+        for n in 0..s.fi.m.segs.len() {
+            let g = s.fi.m.segs[n]
+            if g.code { continue }
+            let at = g.addr + (-g.addr & 3)
+            while at + 4 <= g.end {
+                let value = s.fi.m.read(at, 4, ANY)
+                if value != 0 { s.try_value(value, false)? }
+                at += 4
+            }
+        }
+        s.settle()?
+        s.follow_labels(true)?
+        s.progress.push(s.found_by.count.to_i64())
+        if s.found_by.count == before { return }
+    }
+}
+
+/// _fill_gaps: whole functions nobody calls by a fixed address.
+fn Search.fill_gaps(mut s: Search) fails { Refuse } {
+    let has_thumb = s.fi.arch & A_THUMB != 0
+    loop {
+        s.cover_all()
+        let found = false
+        for n in 0..s.fi.m.segs.len() {
+            let g = s.fi.m.segs[n]
+            if !g.code { continue }
+            let at = g.addr
+            let start = at
+            let state = false
+            while at + 2 <= g.end {
+                let there = s.covered[(at - g.addr + g.from).to_u64()]
+                if there != C_FREE {
+                    if there != C_DATA { state = there == C_THUMB }
+                    at += 2
+                    start = at
+                    continue
+                }
+                let filler = filler_at(s.fi.m, at)
+                if filler != 0 {                    // (what is behind it is still the first thing in the gap)
+                    if at == start { start += filler }
+                    at += filler
+                    continue
+                }
+                let first = at == start
+                for way in 0..(if has_thumb { 2u32 } else { 1u32 }) {
+                    let thumb = if has_thumb { state == (way == 0) } else { false }
+                    if at & (if thumb { 1i64 } else { 3i64 }) != 0 || !s.has_starts(thumb) { continue }
+                    let like_one = s.fi.at(at, thumb).starts_like_one()
+                    if !first && !like_one { continue }
+                    let .Some(f) = s.plausible(key(at, thumb))? else { continue }
+                    if first && f.code.len() < 2 && !like_one { continue }
+                    let free = true
+                    for a in f.at.keys { if s.covered_at(a) != C_FREE { free = false; break } }
+                    if !free { continue }
+                    s.add(key(at, thumb), W_GAP)
+                    for c in 0..f.code.len() { cover_code(s.fi.m, mut s.covered, f.at.keys[c], f.code[c].size, if thumb { C_THUMB } else { C_ARM }) }
+                    cover_words(s.fi.m, mut s.covered, f.literals)
+                    found = true
+                    state = thumb
+                    break
+                }
+                at += 2
+            }
+        }
+        s.settle()?
+        if !found { return }
+    }
+}
+
+/// _missing: where code goes to that is no function, though the program has code there -> from where.
+fn Search.find_missing(s: Search) -> Lists {
+    let out = Lists.new()
+    for n in 0..s.funcs.keys.len() {
+        if !s.funcs.live[n] { continue }
+        for to in s.funcs.vals[n].leaves_to() {
+            if !s.funcs.has(to) && !s.without_code.contains(to) && s.fi.m.is_code(at_of(to)) && at_of(to) & (if thumb_of(to) { 1i64 } else { 3i64 }) == 0 {
+                out.add(to, s.funcs.keys[n])
+            }
+        }
+    }
+    out
+}
+
+/// _join: every function that is certainly one is followed once more past the starts that only a jump or a pointer speaks for.
+fn Search.join(mut s: Search) fails { Refuse } {
+    let certain: Set<i64> = Set.new()
+    for n in 0..s.found_by.keys.len() {
+        if !s.found_by.live[n] { continue }
+        let k = s.found_by.keys[n]
+        let why = s.found_by.vals[n]
+        if why == W_ENTRY || why == W_TABLE || s.fi.at(at_of(k), thumb_of(k)).starts_like_one() { certain.insert(k) }
+    }
+    let came_from = Lists.new()
+    for n in 0..s.funcs.keys.len() {
+        if !s.funcs.live[n] { continue }
+        let f: view Func = s.funcs.vals[n]
+        for to in f.calls.vals { certain.insert(to) }
+        for to in f.tails.vals { came_from.add(to, s.funcs.keys[n]) }
+        for to in f.falls.vals { came_from.add(to, s.funcs.keys[n]) }
+        for cut in f.cuts.vals { for to in cut { came_from.add(to, s.funcs.keys[n]) } }
+    }
+    for thumb in [false, true] {
+        let sure: Vec<i64> = []
+        for k in certain.items_view() { if thumb_of(k) == thumb && s.funcs.has(k) { sure.push(at_of(k)) } }
+        sure.sort()
+        let doubtful = Lists.new()
+        for n in 0..s.funcs.keys.len() {
+            let k = s.funcs.keys[n]
+            if s.funcs.live[n] && thumb_of(k) == thumb && !certain.contains(k) {
+                let i = upper(sure.view_of(), at_of(k))
+                if i > 0 { doubtful.add(sure[i - 1], k) }
+            }
+        }
+        for d in 0..doubtful.vals.len() { s.join_one(doubtful.keys.keys[d], thumb, doubtful.vals[d], sure, came_from)? }
+    }
+    s.settle()?
+}
+
+fn Search.join_one(mut s: Search, entry: i64, thumb: bool, pieces: Vec<i64>, sure: Vec<i64>, came_from: Lists) fails { Refuse } {
+    let whole = s.fi.walk(entry, thumb, sure.view_of())?
+    let own: Vec<i64> = []
+    for p in pieces { if whole.at.has(at_of(p)) { own.push(p) } }
+    let me = key(entry, thumb)
+    loop {
+        if own.len() == 0 { return }
+        let apart: Vec<i64> = []
+        for p in own {
+            let i = came_from.find(p)
+            if i == NOWHERE { continue }
+            for k in came_from.vals[i.to_u64()] { if k != me && !own.contains(k) { apart.push(p); break } }
+        }
+        if apart.len() == 0 {
+            let left: Vec<i64> = []
+            for a in s.starts(thumb) { if !own.contains(key(a, thumb)) { left.push(a) } }
+            let joined = s.fi.walk(entry, thumb, left.view_of())?
+            for p in own { if !joined.at.has(at_of(p)) { apart.push(p) } }
+            if apart.len() == 0 {
+                for p in own {
+                    let i = s.found_by.find(p)
+                    if i == NOWHERE { fail Refuse { at: at_of(p) } }
+                    if s.found_by.vals[i.to_u64()] == W_POINTER { s.pointed.insert(at_of(p) | (if thumb { 1i64 } else { 0i64 })); () }
+                    s.found_by.take_out(p)
+                    s.funcs.take_out(p)
+                }
+                if thumb { s.thumb_starts = move left } else { s.arm_starts = move left }
+                s.funcs.put(me, move joined)
+                return
+            }
+        }
+        own.retain { p => !apart.contains(p) }
+    }
+}
+
+/// _borders: places right behind a call where a function of the other state is known to start.
+fn Search.find_borders(mut s: Search) fails { Refuse } {
+    let keys: Vec<i64> = []
+    for n in 0..s.funcs.keys.len() { if s.funcs.live[n] && s.funcs.vals[n].bad.vals.len() != 0 { keys.push(s.funcs.keys[n]) } }
+    for k in s.refused.items_view() { keys.push(k) }
+    for k in keys {
+        let place = s.funcs.find(k)
+        if place == NOWHERE {
+            let f = s.walk(k)?
+            s.borders_of(f, true)
+        } else {
+            let out = s.borders_in(s.funcs.vals[place.to_u64()], s.refused.contains(k))
+            for b in out { s.more.insert(b) }
+        }
+    }
+}
+
+fn Search.borders_of(mut s: Search, f: Func, refused: bool) { for b in s.borders_in(f, refused) { s.more.insert(b) } }
+
+fn Search.borders_in(s: Search, f: Func, refused: bool) -> Vec<i64> {
+    let out: Vec<i64> = []
+    if f.bad.vals.len() == 0 && !refused { return out }
+    let other = s.starts(!f.thumb).view_of()
+    for n in 0..f.code.len() {
+        let i = f.code[n]
+        if i.calls() && i.cond == ALWAYS && !f.far.has(f.at.keys[n]) && is_start(other, f.at.keys[n] + i.size.to_i64()) {
+            out.push(key(f.at.keys[n] + i.size.to_i64(), !f.thumb))
+        }
+    }
+    out
+}
+
+/// _find_doors: addresses of instructions inside a function that the program makes or loads.
+fn Search.find_doors(mut s: Search) {
+    let values: Set<i64> = Set.new()
+    for v in s.pointed.items_view() { values.insert(v) }
+    for n in 0..s.funcs.keys.len() {
+        if !s.funcs.live[n] { continue }
+        for v in s.funcs.vals[n].made.keys { values.insert(v); values.insert(v | 1) }
+        for a in s.funcs.vals[n].literals.keys {
+            let v = s.fi.m.read(a, 4, ANY)
+            values.insert(if v < 0 { 0 } else { v })
+        }
+    }
+    for n in 0..s.funcs.keys.len() {
+        if !s.funcs.live[n] { continue }
+        let doors = Ints.new()
+        let f: view Func = s.funcs.vals[n]
+        for a in f.at.keys { if a != f.entry && values.contains(a & ~1i64 | (if f.thumb { 1i64 } else { 0i64 })) { doors.add(a) } }
+        for p in f.pads.keys { if f.at.has(p) { doors.add(p) } }
+        s.funcs.vals[n].doors = move doors
+    }
+}
+
+fn stores(i: Insn) -> bool { if i.ext == EXT_V5 { i.op == OP_STRD } else { i.m(M_STORE) } }
+
+/// _find_written: words in constant code that the program writes to by a fixed address -> who does.
+fn Search.find_written(mut s: Search) fails { Refuse } {
+    let out = Lists.new()
+    for n in 0..s.funcs.keys.len() {
+        if !s.funcs.live[n] { continue }
+        let f: view Func = s.funcs.vals[n]
+        let any = false
+        for i in f.code { if stores(i) { any = true; break } }
+        if !any { continue }
+        let held = constants(s.fi.m, f)?
+        for c in 0..f.code.len() {
+            if !stores(f.code[c]) || !held.have[c] { continue }
+            let a = f.at.keys[c]
+            let reach = Tracer.new(held.regs[c]).access(f.code[c], a, f.thumb)
+            if !reach.known { continue }
+            let word = reach.at & ~3i64
+            while word < reach.at + reach.size {
+                let g = s.fi.m.seg(word)
+                if g != NOWHERE && s.fi.m.segs[g.to_u64()].code && s.fi.m.segs[g.to_u64()].constant {
+                    let known = out.find(word)
+                    if known == NOWHERE || !out.vals[known.to_u64()].contains(a) { out.add(word, a) }
+                }
+                word += 4
+            }
+        }
+    }
+    s.written = move out
+}
+
+/// _discover
+fn Search.search(mut s: Search, asked: Asked) fails { Refuse } {
+    s.pointer_runs()
+    let pads: Map<i64, Vec<i64>> = Map.new()
+    let addresses = unwind_tables(s.fi.m, mut pads)
+    s.fi.pads = move pads
+    for k in asked.entries { s.add(k, W_ENTRY) }
+    s.settle()?
+    s.follow_labels(true)?
+    s.from_unwind(addresses)?
+    s.settle()?
+    s.follow_labels(true)?
+    s.cover_all()
+    for value in asked.hints {
+        s.added.clear()
+        s.try_value(value, true)?
+        if s.added.len() != 0 {
+            s.settle()?
+            s.follow_labels(false)?
+            for k in s.added {
+                let place = s.funcs.find(k)
+                if place == NOWHERE { fail Refuse { at: at_of(k) } }
+                cover(s.fi.m, mut s.covered, s.funcs.vals[place.to_u64()])
+            }
+        }
+    }
+    s.follow_labels(true)?
+    if asked.pointers { s.pointers()? }
+    if asked.gaps { s.fill_gaps()? }
+    s.join()?
+    let used = Ints.new()
+    for n in 0..s.funcs.keys.len() { if s.funcs.live[n] { for a in s.funcs.vals[n].data.keys { used.add(a) } } }
+    let borrowed: Vec<i64> = []
+    for n in 0..s.fi.label_words.vals.len() {
+        let all = true
+        for w in s.fi.label_words.vals[n] { if !used.has(w) { all = false; break } }
+        if all { borrowed.push(s.fi.label_words.keys.keys[n]) }
+    }
+    for k in borrowed {
+        s.fi.borrowed.insert(k)
+        if s.funcs.has(k) {
+            let f = s.walk(k)?
+            let to = f.leaves_to()
+            s.put(k, move f)
+            s.add_all(to)
+        }
+    }
+    s.follow_labels(true)?
+    loop {                                          // (whatever the steps above did: what code goes to is a function)
+        for k in s.find_missing().keys.keys {
+            s.found_by.take_out(k)
+            s.add(k, W_CALL)
+        }
+        if s.pending.len() == 0 { break }
+        s.settle()?
+    }
+    let empty: Vec<i64> = []
+    for n in 0..s.funcs.keys.len() { if s.funcs.live[n] && s.funcs.vals[n].code.len() == 0 { empty.push(s.funcs.keys[n]) } }
+    for k in empty {
+        s.without_code.insert(k)
+        s.funcs.take_out(k)
+        s.found_by.take_out(k)
+    }
+    s.missing = s.find_missing()
+    s.find_borders()?
+    s.cover_all()
+    let refused: Set<i64> = Set.new()
+    for k in s.refused.items_view() {
+        if !s.funcs.has(k) && s.covered_at(at_of(k)) != (if thumb_of(k) { C_THUMB } else { C_ARM }) { refused.insert(k) }
+    }
+    s.refused = move refused
+    s.find_doors()
+    s.find_written()?
+}

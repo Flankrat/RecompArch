@@ -24,7 +24,7 @@ ARM = ('emit_functions', 'flow', 'isa', 'neon', 'semantics', 'text', 'thumb2', '
 # (glue.cpp also takes in runtime/cpu/game_dll_stack_probe.h: that one is in every kit already, for the GameCube's games)
 CORE = {
     'build': build,
-    'files': ('tools/build_vita_game.py', 'tools/build_game_dll.py', 'tools/vita/system_functions.txt',
+    'files': ('tools/build_vita_game.py', 'tools/build_game_dll.py', 'tools/blood_arm.py', 'tools/blood_run.py', 'tools/vita/system_functions.txt',
               *(f'tools/vita/{n}.py' for n in ('container', 'module', 'recompile', 'relocations', 'survey')), *(f'tools/arm/{n}.py' for n in ARM),
               'runtime/vita/vita_library.h', 'runtime/vita/vita_game.h', 'runtime/vita/cpu/vita_code.h', 'runtime/vita/library/glue.cpp',
               *(f'runtime/vita/library/freestanding/{n}' for n in ('cstddef', 'cstdint', 'cstring', 'string.h', 'type_traits', 'vector')),

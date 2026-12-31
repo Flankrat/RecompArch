@@ -1,0 +1,118 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// What ARM's exception tables tell about a program's code (tools/arm/unwind.py).
+namespace arm
+
+const FEWEST: u64 = 4
+
+/// _prel31: an address stored as a distance in 31 bits, or -1.
+fn prel31(m: Image, at: i64) -> i64 {
+    let w = m.read(at, 4, ANY)
+    if w < 0 || w >> 31 != 0 { return -1 }
+    at + (if w >> 30 & 1 != 0 { w - 0x8000_0000 } else { w }) & 0xFFFF_FFFF
+}
+
+/// One row of the list; table: -1 for none.
+@derive(Copy)
+struct Row { function: i64, table: i64, ends: bool }
+
+fn row_at(m: Image, at: i64) -> Option<Row> {
+    let function = prel31(m, at)
+    if function < 0 || function & 1 != 0 || (!m.is_code(function) && !m.is_code(function - 4)) { return .None }
+    let second = m.read(at + 4, 4, ANY)
+    if second < 0 { return .None }
+    if second == 1 || second >> 24 == 0x80 { return .Some(Row { function, table: -1, ends: second == 1 }) }
+    let table = prel31(m, at + 4)
+    if table < 0 || table & 3 != 0 || m.read(table, 4, ANY) < 0 { return .None }
+    .Some(Row { function, table, ends: false })
+}
+
+/// The next byte; `at` becomes -1 where there is none.
+fn byte_at(m: Image, mut at: i64) -> i64 {
+    if at < 0 { return 0 }
+    let v = m.read(at, 1, ANY)
+    if v < 0 { at = -1; return 0 }
+    at += 1
+    v
+}
+
+/// ULEB128
+fn number_at(m: Image, mut at: i64) -> i64 {
+    let value: i64 = 0
+    let shift: i64 = 0
+    while shift < 35 {
+        let b = byte_at(m, mut at)
+        if at < 0 { return 0 }
+        value |= (b & 127) << shift
+        shift += 7
+        if b >> 7 == 0 { return value }
+    }
+    at = -1
+    0
+}
+
+/// The landing pads of one function, from the table of GCC's and LLVM's C++.
+fn pads_of(m: Image, function: i64, table: i64) -> Vec<i64> {
+    let personality = prel31(m, table)
+    if personality < 0 || !m.is_code(personality & ~1i64) { return [] }
+    let words = m.read(table + 4, 4, ANY)
+    let at = table + 4 + 4 * ((if words < 0 { 0 } else { words }) >> 24) + 4
+    if byte_at(m, mut at) != 0xFF || at < 0 { return [] }
+    if byte_at(m, mut at) != 0xFF { let _ = number_at(m, mut at) }
+    if byte_at(m, mut at) != 1 || at < 0 { return [] }
+    let end = number_at(m, mut at)
+    if at < 0 { return [] }
+    end += at
+    let out: Vec<i64> = []
+    while at < end {
+        let _ = number_at(m, mut at)
+        let _ = number_at(m, mut at)
+        let pad = number_at(m, mut at)
+        let _ = number_at(m, mut at)
+        if at < 0 { return [] }
+        if pad != 0 { out.push(function + (pad & ~1i64)) }
+    }
+    if at != end { return [] }
+    for p in out { if !m.is_code(p) { return [] } }
+    out
+}
+
+/// unwind.read: the addresses of functions, ascending; the pads go into the map.
+pub fn unwind_tables(m: Image, mut pads: Map<i64, Vec<i64>>) -> Vec<i64> {
+    let starts: Vec<i64> = []
+    for s in m.segs {
+        if !s.constant { continue }
+        let at = s.addr + (-s.addr & 3)
+        let walked: [i64; 2] = [at, at]
+        while at + 8 <= s.end {
+            let side = (at >> 2 & 1).to_u64()
+            if at < walked[side] { at += 4; continue }
+            let rows: Vec<Row> = []
+            let last: i64 = -1
+            let end = at
+            while end + 8 <= s.end {
+                let .Some(r) = row_at(m, end) else { break }
+                if r.function <= last { break }
+                rows.push(r)
+                last = r.function
+                end += 8
+            }
+            walked[side] = end
+            while rows.len() != 0 && !rows[rows.len() - 1].ends {
+                rows.truncate(rows.len() - 1)
+                end -= 8
+            }
+            if rows.len() < FEWEST { at += 4; continue }
+            for r in rows {
+                if m.is_code(r.function) { starts.push(r.function) }
+                if r.table >= 0 {
+                    let found = pads_of(m, r.function, r.table)
+                    if found.len() != 0 { pads.insert(r.function, move found) }
+                }
+            }
+            at = end
+        }
+    }
+    starts.sort()
+    starts.dedup()
+    starts
+}

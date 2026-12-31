@@ -8,7 +8,7 @@ emit_functions.py.
   code.take(program)                      everything flow.discover() found
   code.follow([(address, thumb), ..])     more places that are known to be code
   for group in code.groups(limit):        instructions that reach each other without calls
-      text = emit(code, group, names)     one C function
+      text = emit(code, group, names)     one C function; emit_all(code, groups): all of them
 
 An instruction may only be run where the console really is at that moment, so an address wrongly taken
 for code costs space and does no harm.
@@ -93,9 +93,9 @@ class Code:
 
     def take(self, program):
         for f in program.functions.values():
-            for address, insn in f.code.items():
+            for address, size in f.spans():
                 step = 2 if f.thumb else 4
-                for k in range(0, insn.size, step):
+                for k in range(0, size, step):
                     if address + k not in self.insns[f.thumb]:
                         self._add(address + k, f.thumb)
 
@@ -203,6 +203,16 @@ def emit(code, group, places, context=BlockContext, name=name_of):
             out.append(f'    {go(after, thumb) or f"ARM_LEAVE(0x{after & 0xFFFFFFFF:08x}u);"}')
     out.append('}')
     return '\n'.join(out) + '\n'
+
+
+def emit_all(code, groups, name=name_of):
+    """emit() of every group -> [C function]. The Blood program does this work where it can (tools/blood_arm.py)"""
+    import blood_arm
+
+    def python():
+        places = places_of(groups, name)
+        return [emit(code, group, places, name=name) for group in groups]
+    return blood_arm.blocks(code, groups, name, python) or python()
 
 
 _MULTIPLY = {'MUL': (0, 1), 'MLA': (1, 1), 'UMULL': (1, 0), 'SMULL': (1, 1), 'UMLAL': (2, 0), 'SMLAL': (2, 1)}

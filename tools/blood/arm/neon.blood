@@ -1,0 +1,476 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// NEON (tools/arm/neon.py): each function writes the C++ statement an instruction becomes and answers whether there is
+// one. An empty text: no instruction.
+namespace arm
+
+fn type_of(size: u32, unsigned: bool) -> str { "${if unsigned { "u" } else { "" }}int${8u32 << size}_t" }
+fn get(t: str, lanes: u32, reg: u32) -> str { "Get<$t, $lanes>(s, $reg)" }
+fn put(reg: u32, value: str) -> str { "Put(s, $reg, $value);" }
+fn yes_no(b: bool) -> str { if b { "true" } else { "false" } }
+
+/// The parts most forms share.
+@derive(Copy)
+struct Fields { u: bool, q: bool, size: u32, d: u32, n: u32, m: u32 }
+
+fn Fields.of(w: u32) -> Fields {
+    Fields {
+        u: on(w, 24), q: on(w, 6), size: w >> 20 & 3, d: w >> 12 & 15 | (w >> 22 & 1) << 4,
+        n: w >> 16 & 15 | (w >> 7 & 1) << 4, m: w & 15 | (w >> 5 & 1) << 4,
+    }
+}
+fn Fields.lanes(x: Fields, size: u32) -> u32 { (if x.q { 16u32 } else { 8u32 }) >> size }
+fn odd(r: u32) -> bool { r & 1 != 0 }
+
+// ------------------------------------------------------------------- three registers of one length
+
+fn three_same(w: u32) -> str {
+    let x = Fields.of(w)
+    let kind = (w >> 8 & 15) << 1 | w >> 4 & 1
+    let size = x.size
+    if x.q && (odd(x.d) || odd(x.n) || odd(x.m)) { return "" }
+    if kind >= 26 {
+        let op = NEON_FLOAT[((kind - 26) * 4 + (if x.u { 2 } else { 0 }) + (size >> 1)).to_u64()]
+        if op.len() == 0 || size & 1 != 0 { return "" }
+        let t = "uint32_t"
+        let d = get(t, x.lanes(2), x.d)
+        let n = get(t, x.lanes(2), x.n)
+        let m = get(t, x.lanes(2), x.m)
+        if op.starts_with("PAIRS") { return if x.q { "" } else { put(x.d, "Pairs<${op[6..]}>($n, $m, f)") } }
+        if op.starts_with("PLUS") { return put(x.d, "FPlus<${op[5..]}>($d, $n, $m, f)") }
+        return put(x.d, "Each<$op>($n, $m, f)")
+    }
+    if kind == 3 {
+        let op = NEON_LOGIC[((if x.u { 4 } else { 0 }) + size).to_u64()]
+        let t = "uint32_t"
+        let d = get(t, x.lanes(2), x.d)
+        let n = get(t, x.lanes(2), x.n)
+        let m = get(t, x.lanes(2), x.m)
+        if op == "BSL" { return put(x.d, "Select($d, $n, $m)") }
+        if op == "BIT" { return put(x.d, "Select($m, $n, $d)") }
+        if op == "BIF" { return put(x.d, "Select($m, $d, $n)") }
+        return put(x.d, "Each<$op>($n, $m, f)")
+    }
+    if NEON_SAME_SIZES[kind.to_u64()] != 0 {
+        let op = NEON_SAME[kind.to_u64()]
+        if size >= NEON_SAME_SIZES[kind.to_u64()] || ((kind == 20 || kind == 21) && x.q) { return "" }
+        let t = type_of(size, x.u)
+        let d = get(t, x.lanes(size), x.d)
+        let n = get(t, x.lanes(size), x.n)
+        let m = get(t, x.lanes(size), x.m)
+        if kind == 20 || kind == 21 { return put(x.d, "Pairs<$op>($n, $m, f)") }
+        if op.starts_with("Shift") { return put(x.d, "Each<$op>($m, $n, f)") }
+        if kind == 15 { return put(x.d, "Plus<Abd>($d, $n, $m, f)") }
+        return put(x.d, "Each<$op>($n, $m, f)")
+    }
+    let t = type_of(size, true)
+    let d = get(t, x.lanes(size), x.d)
+    let n = get(t, x.lanes(size), x.n)
+    let m = get(t, x.lanes(size), x.m)
+    if kind == 16 { return put(x.d, "Each<${if x.u { "Sub" } else { "Add" }}>($n, $m, f)") }
+    if size == 3 { return "" }
+    if kind == 17 { return put(x.d, "Each<${if x.u { "Eq" } else { "Tst" }}>($n, $m, f)") }
+    if kind == 18 { return put(x.d, "${if x.u { "Minus" } else { "Plus" }}<Mul>($d, $n, $m, f)") }
+    if kind == 19 {
+        if x.u && size != 0 { return "" }
+        return put(x.d, "Each<${if x.u { "MulP" } else { "Mul" }}>($n, $m, f)")
+    }
+    if kind == 22 && (size == 1 || size == 2) {
+        let ts = type_of(size, false)
+        return put(x.d, "Each<DMulH<${yes_no(x.u)}>>(${get(ts, x.lanes(size), x.n)}, ${get(ts, x.lanes(size), x.m)}, f)")
+    }
+    if kind == 23 && !x.u && !x.q { return put(x.d, "Pairs<Add>($n, $m, f)") }
+    ""
+}
+
+// ---------------------------------------------------------------------- results of another length
+
+/// kind: 0 plain, 1 added, 2 taken off; doubled: the saturating ones
+fn long_product(x: Fields, how: u32, doubled: bool, unsigned: bool, size: u32, n: str, m: str) -> str {
+    let d = get(type_of(size + 1, unsigned), 8u32 >> size, x.d)
+    let product = if doubled { "LongDMul($n, $m, f)" } else { "Each<Mul>(Long($n), Long($m), f)" }
+    if how == 0 { return put(x.d, product) }
+    let join = if doubled { if how == 1 { "QAdd" } else { "QSub" } } else { if how == 1 { "Add" } else { "Sub" } }
+    put(x.d, "Each<$join>($d, $product, f)")
+}
+
+fn three_lengths(w: u32) -> str {
+    let x = Fields.of(w)
+    let kind = w >> 8 & 15
+    let size = x.size
+    let lanes = 8u32 >> size
+    let t = type_of(size, x.u)
+    let wide = type_of(size + 1, x.u)
+    let n = get(t, lanes, x.n)
+    let m = get(t, lanes, x.m)
+    if kind == 4 || kind == 6 {                     // to half the length
+        if odd(x.n) || odd(x.m) { return "" }
+        let tw = type_of(size + 1, true)
+        return put(x.d, "HighHalf<${yes_no(x.u)}>(Each<${if kind == 6 { "Sub" } else { "Add" }}>(${get(tw, lanes, x.n)}, ${get(tw, lanes, x.m)}, f))")
+    }
+    if odd(x.d) { return "" }
+    if kind == 0 || kind == 2 { return put(x.d, "Each<${if kind != 0 { "Sub" } else { "Add" }}>(Long($n), Long($m), f)") }
+    if kind == 1 || kind == 3 {
+        if odd(x.n) { return "" }
+        return put(x.d, "Each<${if kind == 3 { "Sub" } else { "Add" }}>(${get(wide, lanes, x.n)}, Long($m), f)")
+    }
+    if kind == 5 || kind == 7 {
+        let apart = "Each<Abd>(Long($n), Long($m), f)"
+        return put(x.d, if kind == 7 { apart } else { "Each<Add>(${get(wide, lanes, x.d)}, $apart, f)" })
+    }
+    if kind == 14 {
+        if x.u || size != 0 { return "" }
+        return put(x.d, "LongMulP(${get("uint8_t", 8, x.n)}, ${get("uint8_t", 8, x.m)})")
+    }
+    if kind == 15 { return "" }
+    let doubled = kind == 9 || kind == 11 || kind == 13
+    if doubled && (x.u || size == 0) { return "" }
+    long_product(x, if kind <= 9 { 1 } else if kind <= 11 { 2 } else { 0 }, doubled, x.u, size, n, m)
+}
+
+fn by_element(w: u32) -> str {
+    let x = Fields.of(w)
+    let kind = w >> 8 & 15
+    let size = x.size
+    let q = x.u
+    if size == 0 { return "" }
+    let low = w & 15
+    let high = w >> 5 & 1
+    let lane = if size == 1 { (low & 7) * 4 + (high << 1 | low >> 3) } else { low * 2 + high }
+    if kind & 3 <= 1 {                              // 0 1 4 5 8 9 12 13
+        if q && (odd(x.d) || odd(x.n)) { return "" }
+        let lanes = (if q { 16u32 } else { 8u32 }) >> size
+        let t = type_of(size, kind < 12)
+        let d = get(t, lanes, x.d)
+        let n = get(t, lanes, x.n)
+        let m = "All<$t, $lanes>(Lane<$t>(s, $lane))"
+        if kind >= 12 { return put(x.d, "Each<DMulH<${yes_no(kind & 1 != 0)}>>($n, $m, f)") }
+        if kind & 1 != 0 && size != 2 { return "" }
+        return put(x.d, match kind {
+            0 => "Plus<Mul>($d, $n, $m, f)", 1 => "FPlus<FAdd>($d, $n, $m, f)",
+            4 => "Minus<Mul>($d, $n, $m, f)", 5 => "FPlus<FSub>($d, $n, $m, f)",
+            8 => "Each<Mul>($n, $m, f)", _ => "Each<FMul>($n, $m, f)",
+        })
+    }
+    if kind >= 14 { return "" }
+    let doubled = kind & 1 != 0
+    if (doubled && x.u) || odd(x.d) { return "" }
+    let t = type_of(size, x.u)
+    let lanes = 8u32 >> size
+    long_product(x, if kind < 4 { 1 } else if kind < 8 { 2 } else { 0 }, doubled, x.u, size, get(t, lanes, x.n), "All<$t, $lanes>(Lane<$t>(s, $lane))")
+}
+
+// --------------------------------------------------------------------------------------- constants
+
+fn shift_by(w: u32) -> str {
+    let x = Fields.of(w)
+    let kind = w >> 8 & 15
+    let field = w >> 16 & 63
+    let long = on(w, 7)
+    let size: u32 = if long { 3 } else if field >= 32 { 2 } else if field >= 16 { 1 } else { 0 }
+    let bits = 8u32 << size
+    // (a field below 8 without `long` is a constant's: neon_data() sends those elsewhere)
+    let right = if long { 64 - field } else { 2 * bits - field }
+    let left = if long { field } else { field.wrapping_sub(bits) }
+    let t = type_of(size, x.u)
+    let un = type_of(size, true)
+    let lanes = x.lanes(size)
+    if kind < 8 {
+        if x.q && (odd(x.d) || odd(x.m)) { return "" }
+        let a = get(t, lanes, x.m)
+        if kind < 4 {
+            let value = "Right<${yes_no(kind & 2 != 0)}>($a, $right)"
+            return put(x.d, if kind & 1 != 0 { "Each<Add>(${get(t, lanes, x.d)}, $value, f)" } else { value })
+        }
+        let du = get(un, lanes, x.d)
+        let mu = get(un, lanes, x.m)
+        if kind == 4 { return if x.u { put(x.d, "Insert($du, $mu, $right, false)") } else { "" } }
+        if kind == 5 { return put(x.d, if x.u { "Insert($du, $mu, $left, true)" } else { "Left($mu, $left)" }) }
+        if kind == 6 {
+            if !x.u { return "" }
+            return put(x.d, "LeftSaturated<$un>(${get(type_of(size, false), lanes, x.m)}, $left, f)")
+        }
+        return put(x.d, "LeftSaturated<$t>($a, $left, f)")
+    }
+    if kind >= 14 {                                 // floating point <-> fixed point
+        if long || field < 32 || (x.q && (odd(x.d) || odd(x.m))) { return "" }
+        return put(x.d, "${if kind & 1 != 0 { "To" } else { "From" }}FixedV<${yes_no(!x.u)}>(${get("uint32_t", x.lanes(2), x.m)}, ${64 - field})")
+    }
+    if long || size == 3 { return "" }
+    lanes = 8u32 >> size
+    if kind == 8 || kind == 9 {
+        if odd(x.m) { return "" }
+        let signed_in = kind == 8 || !x.u
+        let source = if kind == 9 || x.u { type_of(size + 1, !signed_in) } else { type_of(size + 1, true) }
+        let moved = "Right<${yes_no(x.q)}>(${get(source, lanes, x.m)}, $right)"
+        if kind == 8 && !x.u { return put(x.d, "Narrow<$un>($moved)") }
+        return put(x.d, "Saturated<${if kind == 8 || x.u { un } else { type_of(size, false) }}>($moved, f)")
+    }
+    if kind == 10 && !x.q && !odd(x.d) { return put(x.d, "Left(Long(${get(t, lanes, x.m)}), $left)") }
+    ""
+}
+
+@overflow(wrap)
+fn constant(w: u32) -> str {
+    let x = Fields.of(w)
+    let mode = w >> 8 & 15
+    let inverted = on(w, 5)
+    let byte: u64 = ((if x.u { 128u32 } else { 0u32 }) | (w >> 16 & 7) << 4 | w & 15).to_u64()
+    if x.q && odd(x.d) { return "" }
+    let v: u64 = 0
+    if mode < 8 {
+        v = byte << (8 * (mode >> 1)).to_u64()
+        v |= v << 32
+    } else if mode < 12 {
+        v = (byte << (8 * (mode >> 1 & 1)).to_u64()) * 0x0001_0001_0001_0001
+    } else if mode < 14 {
+        v = if mode == 12 { byte << 8 | 0xFF } else { byte << 16 | 0xFFFF }
+        v |= v << 32
+    } else if mode == 14 {
+        if inverted {
+            for k in 0..8u64 { if byte >> k & 1 != 0 { v |= 0xFFu64 << (8 * k) } }
+        } else { v = byte * 0x0101_0101_0101_0101 }
+    } else if inverted { return "" }
+    else {
+        v = (byte >> 7) << 31 | (if byte >> 6 & 1 != 0 { 0x1Fu64 } else { 0x20u64 }) << 25 | (byte & 63) << 19
+        v |= v << 32
+    }
+    let both = mode < 12 && mode & 1 != 0           // joined with what is there: VORR, VBIC
+    if inverted && mode < 14 && !both { v = ~v }
+    let lanes: u32 = if x.q { 2 } else { 1 }
+    let value = "All<uint64_t, $lanes>(0x${hex(v)}ull)"
+    put(x.d, if both { "Each<${if inverted { "Bic" } else { "Orr" }}>(${get("uint64_t", lanes, x.d)}, $value, f)" } else { value })
+}
+
+// ----------------------------------------------------------------------------------- two registers
+
+fn one(x: Fields, op: str, t: str, lanes: u32) -> str { put(x.d, "Each1<$op>(${get(t, lanes, x.m)}, f)") }
+
+fn two(w: u32) -> str {
+    let x = Fields.of(w)
+    let group = w >> 16 & 3
+    let kind = w >> 7 & 15
+    let size = w >> 18 & 3
+    let both_quads = x.q && (odd(x.d) || odd(x.m))
+    let signed_t = type_of(size, false)
+    let t = type_of(size, true)
+    let lanes = x.lanes(size)
+    if group == 0 {
+        if both_quads { return "" }
+        if kind < 3 {
+            if size + kind >= 3 { return "" }
+            return put(x.d, "Reverse<${8u32 >> kind >> size}>(${get(t, lanes, x.m)})")
+        }
+        if kind == 4 || kind == 5 || kind == 12 || kind == 13 {
+            if size == 3 { return "" }
+            let value = "PairsLong(${get(type_of(size, kind & 1 != 0), lanes, x.m)})"
+            return put(x.d, if kind > 8 { "Each<Add>(${get(type_of(size + 1, kind & 1 != 0), lanes / 2, x.d)}, $value, f)" } else { value })
+        }
+        if kind == 8 || kind == 9 { return if size == 3 { "" } else if kind == 8 { one(x, "Cls", signed_t, lanes) } else { one(x, "Clz", t, lanes) } }
+        if kind == 10 || kind == 11 { return if size != 0 { "" } else { one(x, if kind == 10 { "Cnt" } else { "Not" }, t, lanes) } }
+        if kind == 14 || kind == 15 { return if size == 3 { "" } else { one(x, if kind == 14 { "QAbs" } else { "QNeg" }, signed_t, lanes) } }
+        return ""
+    }
+    if group == 1 {
+        let op = kind & 7
+        if both_quads || size == 3 || op == 5 || (kind & 8 != 0 && size != 2) { return "" }
+        if kind & 8 != 0 {
+            return one(x, match op {
+                0 => "With0<FGt, false>", 1 => "With0<FGe, false>", 2 => "With0<FEq, false>", 3 => "With0<FGe, true>",
+                4 => "With0<FGt, true>", 6 => "FAbs1", _ => "FNeg1",
+            }, t, lanes)
+        }
+        return one(x, match op { 0 => "Gt0", 1 => "Ge0", 2 => "Eq0", 3 => "Le0", 4 => "Lt0", 6 => "AbsI", _ => "NegI" }, signed_t, lanes)
+    }
+    if group == 2 {
+        if kind < 4 {
+            if both_quads || size == 3 || (kind == 0 && size != 0) || (kind > 1 && size == 2 && !x.q) { return "" }
+            let s = if kind == 0 { 3u32 } else { size }
+            let name = match kind { 0 => "Swap", 1 => "Transpose", 2 => "Unzip", _ => "Zip" }
+            return "$name<${type_of(s, true)}, ${x.lanes(s)}>(s, ${x.d}, ${x.m});"
+        }
+        if kind == 4 || kind == 5 {
+            if size == 3 || odd(x.m) { return "" }
+            let half = 8u32 >> size
+            if kind == 4 && !x.q { return put(x.d, "Narrow<$t>(${get(type_of(size + 1, true), half, x.m)})") }
+            return put(x.d, "Saturated<${type_of(size, kind == 4 || x.q)}>(${get(type_of(size + 1, kind == 5 && x.q), half, x.m)}, f)")
+        }
+        if kind == 6 && !x.q && size < 3 && !odd(x.d) { return put(x.d, "Left(Long(${get(t, 8u32 >> size, x.m)}), ${8u32 << size})") }
+        if kind == 12 && !x.q && size == 1 && !odd(x.m) { return put(x.d, "ToHalves(${get("uint32_t", 4, x.m)}, f)") }
+        if kind == 14 && !x.q && size == 1 && !odd(x.d) { return put(x.d, "FromHalves(${get("uint16_t", 4, x.m)}, f)") }
+        return ""
+    }
+    if size != 2 || both_quads || kind < 8 { return "" }
+    if kind < 12 { return one(x, match kind { 8 => "RecipU", 9 => "RootU", 10 => "RecipF", _ => "RootF" }, t, lanes) }
+    if kind < 14 { return one(x, "FromInt1<${yes_no(kind & 1 == 0)}>", t, lanes) }
+    put(x.d, "ToFixedV<${yes_no(kind & 1 == 0)}>(${get("uint32_t", lanes, x.m)}, 0)")
+}
+
+/// neon._data's statement
+fn neon_data(w: u32) -> str {
+    let x = Fields.of(w)
+    if !on(w, 23) { return three_same(w) }
+    if on(w, 4) { return if w & 0x38_0080 == 0 { constant(w) } else { shift_by(w) } }
+    if x.size < 3 { return if x.q { by_element(w) } else { three_lengths(w) } }
+    if !x.u {                                       // VEXT
+        let start = w >> 8 & 15
+        let lanes: u32 = if x.q { 16 } else { 8 }
+        if start >= lanes || (x.q && (odd(x.d) || odd(x.n) || odd(x.m))) { return "" }
+        return put(x.d, "Extract(${get("uint8_t", lanes, x.n)}, ${get("uint8_t", lanes, x.m)}, $start)")
+    }
+    if !on(w, 11) { return two(w) }
+    if !on(w, 10) {                                 // VTBL, VTBX
+        let count = (w >> 8 & 3) + 1
+        if x.n + count > 32 { return "" }
+        return "Table(s, ${x.d}, ${x.n}, $count, ${x.m}, ${yes_no(x.q)});"
+    }
+    if w >> 7 & 31 == 24 && w >> 16 & 7 != 0 {      // VDUP from an element
+        let which = w >> 16 & 15
+        let size: u32 = if which & 1 != 0 { 0 } else if which & 2 != 0 { 1 } else { 2 }
+        if x.q && odd(x.d) { return "" }
+        let t = type_of(size, true)
+        return put(x.d, "All<$t, ${x.lanes(size)}>(Lane<$t>(s, ${x.m * (8u32 >> size) + (which >> (size + 1))}))")
+    }
+    ""
+}
+
+/// neon.decode_core's statement
+fn core_text(w: u32) -> str {
+    let rt = w >> 12 & 15
+    let d = w >> 16 & 15 | (w >> 7 & 1) << 4
+    if w & 0x0F90_005F == 0x0E80_0010 {             // VDUP from a register
+        let quad = on(w, 21)
+        let which = w >> 21 & 2 | w >> 5 & 1
+        if which == 3 || (quad && odd(d)) { return "" }
+        let size = 2 - which
+        let t = type_of(size, true)
+        return put(d, "All<$t, ${(if quad { 16u32 } else { 8u32 }) >> size}>(($t)ARM_R($rt))")
+    }
+    let op = (w >> 21 & 3) << 2 | w >> 5 & 3
+    if w & 15 != 0 || (op & 8 == 0 && op & 1 == 0) { return "" }
+    let size: u32 = if op & 8 != 0 { 0 } else { 1 }
+    let lane = if op & 8 != 0 { d * 8 + (op & 7) } else { d * 4 + (op >> 1 & 3) }
+    if on(w, 20) {
+        return "ARM_R($rt) = ${if on(w, 23) { "" } else { "(uint32_t)(int32_t)" }}Lane<${type_of(size, on(w, 23))}>(s, $lane);"
+    }
+    if on(w, 23) { return "" }
+    let t = type_of(size, true)
+    "PutLane<$t>(s, $lane, ($t)ARM_R($rt));"
+}
+
+/// The C++ statement of an instruction by its ARM word.
+pub fn neon_text(w: u32) -> str { if w >> 28 == 15 { neon_data(w) } else { core_text(w) } }
+
+/// neon.decode_core
+fn neon_core(w: u32, cond: u8) -> Insn {
+    if w >> 8 & 15 != 11 || core_text(w).len() == 0 { return NOTHING }
+    let rt = r4(w, 12)
+    let reads = !(w & 0x0F90_005F == 0x0E80_0010) && on(w, 20)
+    Insn {
+        op: OP_NEON, word: w, arm: w, cond, ext: EXT_V7, class: IS_NEON, regular: rt != PC,
+        rd: if reads { rt } else { NO }, rm: if reads { NO } else { rt },
+    }
+}
+
+/// neon.decode
+fn decode_neon(w: u32) -> Insn {
+    if w >> 25 & 7 == 1 {
+        let text = neon_data(w)
+        if text.len() == 0 { return NOTHING }
+        let x = Fields.of(w)
+        let two_ways = text.starts_with("Swap") || text.starts_with("Transpose") || text.starts_with("Unzip") || text.starts_with("Zip")
+        return Insn { op: OP_NEON, word: w, arm: w, ext: EXT_V7, class: IS_NEON, regular: !two_ways || x.d != x.m }
+    }
+    let places: Vec<(u32, u32)> = []
+    neon_memory(w, mut places)
+}
+
+// -------------------------------------------------------------------------------- loads and stores
+
+/// VLD1-4, VST1-4 (neon._memory). places: which byte of the registers each element is and where it lies in memory.
+/// The answer's carry holds how many copies a load to all lanes makes, NO for the others.
+pub fn neon_memory(w: u32, mut places: Vec<(u32, u32)>) -> Insn {
+    let d = w >> 12 & 15 | (w >> 22 & 1) << 4
+    let rn = r4(w, 16)
+    let rm = r4(w, 0)
+    let load = on(w, 21)
+    let kind = w >> 8 & 15
+    if rn == PC { return NOTHING }
+    let size: u32 = 0
+    let copies: u8 = NO
+    let items: u32 = 0
+    let total: u32 = 0
+    let aligned: u32 = 0
+    if !on(w, 23) {                                 // whole registers
+        let shape: (u32, u32, u32) = match kind {
+            7 => (1, 1, 1), 10 => (1, 2, 1), 6 => (1, 3, 1), 2 => (1, 4, 1), 8 => (2, 1, 1), 9 => (2, 1, 2), 3 => (2, 2, 2),
+            4 => (3, 1, 1), 5 => (3, 1, 2), 0 => (4, 1, 1), 1 => (4, 1, 2), _ => (0, 0, 0),
+        }
+        if shape.0 == 0 { return NOTHING }
+        items = shape.0
+        let sets = shape.1
+        let apart = shape.2
+        size = w >> 6 & 3
+        let align = w >> 4 & 3
+        if (items > 1 && size == 3) || ((kind == 7 || kind == 6) && align & 2 != 0) || (kind == 10 && align == 3)
+            || ((kind == 8 || kind == 9) && align == 3) || (items == 3 && align & 2 != 0) { return NOTHING }
+        if items == 1 { apart = 0 }
+        let last = d + (if items == 1 { sets - 1 } else { (items - 1) * apart + (if kind == 3 { sets - 1 } else { 0 }) })
+        if last > 31 { return NOTHING }
+        for k in 0..sets {
+            for e in 0..(8u32 >> size) {
+                for i in 0..items {
+                    places.push((8 * (d + k + i * apart) + (e << size), total))
+                    total += 1u32 << size
+                }
+            }
+        }
+        aligned = match align { 0 => 0, 1 => 8, 2 => 16, _ => 32 }
+    } else {
+        size = kind >> 2
+        items = (kind & 3) + 1
+        if size == 3 {                              // to all lanes
+            if !load { return NOTHING }
+            size = w >> 6 & 3
+            let twice = w >> 5 & 1
+            let a = on(w, 4)
+            let real = if size == 3 { 2u32 } else { size }
+            if (size == 3 && (items != 4 || !a)) || (items == 1 && size == 0 && a) || (items == 3 && a) { return NOTHING }
+            let apart = if items > 1 { twice + 1 } else { 1 }
+            if d + (if items > 1 { (items - 1) * apart } else { twice }) > 31 { return NOTHING }
+            for i in 0..items { places.push((8 * (d + i * apart), i << real)) }
+            copies = ((if items == 1 && twice != 0 { 16u32 } else { 8u32 }) >> real).to_u8()
+            if a {
+                aligned = match items { 1 => 1u32 << real, 2 => 2u32 << real, _ => if size == 3 { 16 } else { std.num.min(4u32 << real, 8) } }
+            }
+            size = real
+            total = items << real
+        } else {                                    // one lane
+            let field = w >> 4 & 15
+            let lane = field >> (size + 1)
+            let apart: u32 = if size == 0 || field >> size & 1 == 0 { 1 } else { 2 }
+            let low = if size == 2 { field & 3 } else { field & 1 }
+            if items == 1 {
+                if (size == 0 && low != 0) || (size != 0 && field >> size & 1 != 0) || (size == 2 && low != 0 && low != 3) { return NOTHING }
+                aligned = if low != 0 { 1u32 << size } else { 0 }
+            } else if items == 2 {
+                if size == 2 && low & 2 != 0 { return NOTHING }
+                aligned = if low != 0 { 2u32 << size } else { 0 }
+            } else if items == 3 {
+                if low != 0 { return NOTHING }
+            } else {
+                if size == 2 && low == 3 { return NOTHING }
+                aligned = if low == 0 { 0 } else if size < 2 { 4u32 << size } else { 4u32 << low }
+            }
+            if d + (items - 1) * apart > 31 { return NOTHING }
+            for i in 0..items { places.push((8 * (d + i * apart) + (lane << size), i << size)) }
+            total = items << size
+        }
+    }
+    let i = Insn {
+        op: if load { OP_VLDN } else { OP_VSTN }, word: w, arm: w, ext: EXT_V7, class: IS_NEON, rn, width: size.to_u8(), lsb: aligned.to_u8(),
+        carry: copies, mem_size: (1u32 << size).to_u8(), mem_count: 0, last_offset: places[places.len() - 1].1,
+        mem: M_HAS | M_ADD | mem_if(!load, M_STORE) | mem_if(rm != PC, M_WRITEBACK),
+    }
+    if rm == SP { i.has_imm = true; i.imm = total.to_i64() } else if rm != PC { i.rm = rm }
+    i
+}
