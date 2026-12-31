@@ -608,18 +608,17 @@ def main():
         fj = r.out('functions.json')
         ran = discovered_main(r, dol_bytes)
         raw = coverage.read_discovered(os.path.join(r.data_dir(), 'recomp_discovered.txt'))
-        cov = coverage.analyse(Dol(r.dol()), coverage.load_functions(fj), ran,
-                               return_points=raw - ran - return_points(r, dol_bytes))
         # modules recompiled for any load address, and the ones that couldn't be linked
         relmods = r.out('relmods')
         entries = patch_sites.module_entries(r)
         done = coverage.relmods_list(relmods)
-        mods = {n: coverage.analyse_module(os.path.join(relmods, n), entries.get(n, ()))
-                for n in done if os.path.exists(os.path.join(relmods, n, 'info.json'))}
+        modules = {n: (os.path.join(relmods, n), entries.get(n, ()))
+                   for n in done if os.path.exists(os.path.join(relmods, n, 'info.json'))}
+        # (the last: modules the game links at one fixed address every time)
+        cov, mods, fixed = coverage.analyse_release(Dol(r.dol()), coverage.load_functions(fj), ran, raw - ran - return_points(r, dol_bytes),
+                                                    modules, os.path.dirname(fj), raw)
         files = rel_modules.wanted_files(r)
         not_linked = [f for f, n in zip(files, rel_modules.module_names(files)) if n not in mods]
-        # modules the game links at one fixed address every time
-        fixed = coverage.fixed_modules(os.path.dirname(fj), raw)
         path = r.out('coverage.txt')
         with open(path, 'w') as fp:
             fp.write(coverage.report(cov)

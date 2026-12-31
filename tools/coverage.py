@@ -60,6 +60,8 @@ import struct
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import blood_coverage       # noqa: E402  (the slow part in Blood; falls back to what is here)
+import blood_run            # noqa: E402
 from dol import Dol          # noqa: E402
 from ppc import decode       # noqa: E402
 
@@ -116,17 +118,33 @@ def read_discovered(path):
     return out
 
 
-def _scan(sections, words, funcs, data=frozenset()):
-    """The per-word counts of the docstring over code [(name, address, word count)], words
-    {address: word}, funcs as load_functions gives them; data: addresses of words known to be
-    data (a module's data between its code sections), never unaccounted."""
+def _scan_all(programs):
+    """_scan of each of [(sections, funcs, data)]: from the Blood program, in one run, when it can be used."""
+    found = blood_coverage.scan(programs)
+    if found is None or blood_run.checking():
+        python = [_scan(*p) for p in programs]
+        if found is not None and found != python:
+            sys.exit('tools/coverage.py: Blood and Python count the code differently (RECOMP_BLOOD=check)')
+        found = python
+    return found
+
+
+def _scan(sections, funcs, data=frozenset()):
+    """The per-word counts of the docstring over code [(name, address, bytes)], funcs as load_functions
+    gives them; data: addresses of words known to be data (a module's data between its code sections),
+    never unaccounted."""
+    words = {}      # address -> word
+    for _, addr, code in sections:
+        n = len(code) // 4
+        words.update(zip(range(addr, addr + 4 * n, 4), struct.unpack_from(f'>{n}I', code)))
     starts = [f[0] for f in funcs]
 
     illegal = {}   # word -> whether it is no instruction: most words come again and again
     r = {'sections': [], 'unaccounted': [], 'not_code': 0, 'switch_tables': 0, 'tail_calls': 0,
          'dynamic_jumps': [], 'bctrl_calls': 0, 'pipe_stores': 0, 'pipe_functions': set()}
     pipe_regs = {}   # register -> address of the "lis rX,0xCC01" that set it (in this function)
-    for name, addr, n in sections:
+    for name, addr, code in sections:
+        n = len(code) // 4
         sec = {'name': name, 'addr': addr, 'words': n, 'in_functions': 0, 'padding': 0, 'unaccounted': 0}
         at = bisect.bisect_right(starts, addr) - 1   # the last function that starts at or before a
         for i in range(n):
@@ -176,14 +194,16 @@ def analyse(dol, funcs, discovered, return_points=()):
     interpreter ran that are places a call returns to, reached by a longjmp-like jump
     (tools/build_generated.py discovered_main leaves them out of the analysis): they stay
     interpreted, so they are listed and count against complete coverage."""
-    words = {}
-    secs = []
-    for s in dol.text:
-        if s.embedded or s.container:
-            continue
-        words.update(zip(range(s.addr, s.addr + s.size, 4), struct.unpack_from(f'>{s.size // 4}I', s.data)))
-        secs.append((f'text{s.index}', s.addr, s.size // 4))
-    r = _scan(secs, words, funcs)
+    return _main_result(_scan_all([_main_code(dol, funcs)])[0], dol, funcs, discovered, return_points)
+
+
+def _main_code(dol, funcs):
+    """What _scan needs of main.dol."""
+    return [(f'text{s.index}', s.addr, s.data[:s.size & ~3]) for s in dol.text if not (s.embedded or s.container)], funcs, frozenset()
+
+
+def _main_result(r, dol, funcs, discovered, return_points):
+    """main.dol's counts (_scan) with what the interpreter ran in it."""
     func_starts = {f[0] for f in funcs}
     text_lo = min(s.addr for s in dol.text)
     text_hi = max(s.end for s in dol.text)
@@ -202,14 +222,27 @@ def analyse_module(folder, entries=(), prefix=''):
     module=" lines, tools/patch_sites.py module_entries): each should be a function start.
     prefix: the files' name prefix ('rso_' for a release's one fixed-place module, which
     tools/modules.py writes as out/<id>/rso_image.bin etc.)."""
-    info = json.load(open(os.path.join(folder, prefix + 'info.json')))
-    img = open(os.path.join(folder, prefix + 'image.bin'), 'rb').read()
-    begin = info['text']
-    n = len(img) // 4
-    words = dict(zip(range(begin, begin + 4 * n, 4), struct.unpack_from(f'>{n}I', img)))
-    funcs = load_functions(os.path.join(folder, prefix + 'functions.json'))
-    r = _scan([(info.get('name', os.path.basename(folder)), begin, n)], words, funcs,
-              data=set(info.get('masked', [])))
+    return _module_results([(folder, entries, prefix)])[0]
+
+
+def _module_code(folder, prefix=''):
+    """What _scan needs of a module."""
+    with open(os.path.join(folder, prefix + 'info.json')) as f:
+        info = json.load(f)
+    with open(os.path.join(folder, prefix + 'image.bin'), 'rb') as f:
+        img = f.read()
+    return ([(info.get('name', os.path.basename(folder)), info['text'], img[:len(img) & ~3])],
+            load_functions(os.path.join(folder, prefix + 'functions.json')), set(info.get('masked', [])))
+
+
+def _module_results(modules):
+    """analyse_module of each of [(folder, entries, prefix)]."""
+    code = [_module_code(folder, prefix) for folder, _, prefix in modules]
+    return [_module_result(r, funcs, entries) for r, (_, funcs, _), (_, entries, _) in zip(_scan_all(code), code, modules)]
+
+
+def _module_result(r, funcs, entries=()):
+    """A module's counts (_scan) with the places other code entered it at."""
     starts = {f[0] for f in funcs}
     r['starts'] = starts
     r['discovered'] = len(set(entries))
@@ -225,14 +258,25 @@ def fixed_modules(out_dir, discovered):
     addresses the interpreter ran (read_discovered); one inside a module's code that isn't a
     function start of any module there is missing (several modules share the place, and the
     file doesn't say which one was loaded: it goes to the first)."""
-    mods = {}
+    found = _fixed_folders(out_dir)
+    return _fixed_results(dict(zip(found, _module_results([(folder, (), prefix) for folder, prefix in found.values()]))), discovered)
+
+
+def _fixed_folders(out_dir):
+    """{name: (folder, prefix)} of those modules."""
+    found = {}
     if os.path.exists(os.path.join(out_dir, 'rso_info.json')):
-        mods['module'] = analyse_module(out_dir, prefix='rso_')
+        found['module'] = out_dir, 'rso_'
     many = os.path.join(out_dir, 'modules')
     if os.path.isdir(many):
         for n in sorted(os.listdir(many)):
             if os.path.exists(os.path.join(many, n, 'info.json')):
-                mods[n] = analyse_module(os.path.join(many, n))
+                found[n] = os.path.join(many, n), ''
+    return found
+
+
+def _fixed_results(mods, discovered):
+    """Those modules' results with the discovered addresses inside them."""
     for a in sorted(discovered):
         here = [r for r in mods.values() if r['sections'][0]['addr'] <= a < r['sections'][0]['addr'] + 4 * r['sections'][0]['words']]
         if not here:
@@ -242,6 +286,18 @@ def fixed_modules(out_dir, discovered):
         if not any(a in r['starts'] for r in here):
             here[0]['discovered_missing'].append(a)
     return mods
+
+
+def analyse_release(dol, funcs, discovered, return_points, modules, out_dir, raw):
+    """(analyse's result for main.dol, {name: analyse_module's} of modules {name: (folder, entries)},
+    fixed_modules(out_dir, raw)), counted together: one run of the Blood program for all of them."""
+    fixed = _fixed_folders(out_dir)
+    folders = [(folder, entries, '') for folder, entries in modules.values()] + [(folder, (), prefix) for folder, prefix in fixed.values()]
+    code = [_main_code(dol, funcs)] + [_module_code(folder, prefix) for folder, _, prefix in folders]
+    main, *others = _scan_all(code)
+    others = [_module_result(r, c[1], entries) for r, c, (_, entries, _) in zip(others, code[1:], folders)]
+    return (_main_result(main, dol, funcs, discovered, return_points), dict(zip(modules, others)),
+            _fixed_results(dict(zip(fixed, others[len(modules):])), raw))
 
 
 def relmods_list(folder):
@@ -340,14 +396,14 @@ def main():
     ap.add_argument('--relmods', help='out/<id>/relmods: count the recompiled code modules too')
     ap.add_argument('--strict', action='store_true')
     a = ap.parse_args()
-    r = analyse(Dol(a.dol), load_functions(a.functions), read_discovered(a.discovered))
+    discovered = read_discovered(a.discovered)
+    modules = {n: (os.path.join(a.relmods, n), ()) for n in relmods_list(a.relmods)} if a.relmods else {}
+    r, mods, fixed = analyse_release(Dol(a.dol), load_functions(a.functions), discovered, (), modules,
+                                     os.path.dirname(os.path.abspath(a.functions)), discovered)
     text = report(r)
-    mods = {}
     if a.relmods:
-        mods = {n: analyse_module(os.path.join(a.relmods, n)) for n in relmods_list(a.relmods)}
         text += '\n'.join(modules_report(mods)) + '\n'
         r['modules_ok'] = modules_ok(mods)
-    fixed = fixed_modules(os.path.dirname(os.path.abspath(a.functions)), read_discovered(a.discovered))
     if fixed:
         text += '\n'.join(modules_report(fixed, title='Code modules loaded at one place')) + '\n'
         r['modules_ok'] = r.get('modules_ok', True) and modules_ok(fixed)

@@ -1,0 +1,139 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Whether every word of a program's or module's code is recompiled, and its jumps through a register
+// (tools/coverage.py _scan). Python says what the counts are for.
+namespace lift
+
+/// One program or module: its code, its functions by ascending start, their switches' bctr addresses
+/// (function i: tables[first[i]..first[i + 1]], ascending) and the words known to be data (ascending).
+struct Code { sects: Vec<Sect>, starts: Vec<u32>, ends: Vec<u32>, first: Vec<u64>, tables: Vec<u32>, data: Vec<u32> }
+
+fn read_code(mut r: Reader, d: [u8]) -> Code fails { BadJob } {
+    let sects: Vec<Sect> = []
+    for _ in 0..r.count(d)? {
+        let addr = r.u32(d)?
+        let s = r.blob(d)?
+        if addr % 4 != 0 || s.len % 4 != 0 || addr.to_u64() + s.len > 0xFFFF_FFF0 { fail BadJob { at: r.at } }
+        sects.push(Sect { addr, size: s.len.to_u32(), at: s.at })
+    }
+    let starts = r.list(d)?
+    let ends = r.list(d)?
+    let counts = r.list(d)?
+    let tables = r.list(d)?
+    let data = r.list(d)?
+    if starts.len() != ends.len() || starts.len() != counts.len() { fail BadJob { at: r.at } }
+    let first: Vec<u64> = [0]
+    let sum: u64 = 0
+    for i in 0..starts.len() {
+        // (ascending starts, or the walk would miss functions)
+        if starts[i] % 4 != 0 || ends[i] > 0xFFFF_FFF0 || (i > 0 && starts[i] < starts[i - 1]) { fail BadJob { at: r.at } }
+        sum += counts[i].to_u64()
+        first.push(sum)
+    }
+    if sum != tables.len() { fail BadJob { at: r.at } }
+    Code { sects, starts, ends, first, tables, data }
+}
+
+fn has_table(c: Code, f: u64, a: u32) -> bool {
+    for k in c.first[f]..c.first[f + 1] { if c.tables[k] == a { return true } }
+    false
+}
+
+/// Whether the function has given its stack frame back before the bctr at a, or never made one (coverage.is_tail_call).
+fn is_tail_call(d: [u8], c: Code, a: u32, start: u32) -> bool {
+    let frame = false
+    let b = start
+    while b < a {
+        if word_in(d, c.sects, b) >> 16 == 0x9421 { frame = true; break }
+        b += 4
+    }
+    if !frame { return true }
+    b = if a >= 48 && a - 48 > start { a - 48 } else { start }
+    while b < a {
+        let w = word_in(d, c.sects, b)
+        if w == 0x7C08_03A6 || w >> 16 == 0x3821 { return true }
+        b += 4
+    }
+    false
+}
+
+/// A store whose displacement can be the command port's: stw, stwu, stb, stbu, sth, sthu, stfs, stfsu, stfd, stfdu.
+fn stores_to_pipe(w: u32) -> bool {
+    match w >> 26 { 36 | 37 | 38 | 39 | 44 | 45 | 52 | 53 | 54 | 55 => uimm(w) == 0x8000, _ => false }
+}
+
+fn push_list(mut out: std.bytes.Bytes, xs: Vec<u32>) {
+    out.push_u32_le(xs.len().to_u32())
+    for x in xs { out.push_u32_le(x) }
+}
+
+/// One program's part of the result: for each section its words in functions, padding and unaccounted; the
+/// words that are no instruction, switches, tail calls, calls through a pointer, stores to the command port;
+/// the unaccounted addresses; the other bctr (address, function, one after the other); the functions with such stores.
+fn scan_code(d: [u8], c: Code) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    let unaccounted: Vec<u32> = []
+    let dynamic: Vec<u32> = []
+    let pipes: Vec<u32> = []
+    let not_code: u32 = 0
+    let switches: u32 = 0
+    let tails: u32 = 0
+    let calls: u32 = 0
+    let stores: u32 = 0
+    // register -> 1 + the address of the lis rX,0xCC01 that set it, 0 for none; kept from section to section, as Python does
+    let pipe: [u64; 32] = [0; 32]
+    for s in c.sects {
+        let inside: u32 = 0
+        let padding: u32 = 0
+        let outside: u32 = 0
+        let next = lower_bound(c.starts, s.addr)
+        for i in 0..(s.size / 4).to_u64() {
+            let a = s.addr + 4 * i.to_u32()
+            let w = std.bytes.load_u32_be(d, s.at + 4 * i)
+            while next < c.starts.len() && c.starts[next] <= a { next += 1 }
+            if next == 0 || a >= c.ends[next - 1] {
+                if w == 0 || has(c.data, a) { padding += 1 } else { outside += 1; unaccounted.push(a) }
+                continue
+            }
+            let start = c.starts[next - 1]
+            inside += 1
+            if a == start { for k in 0..32 { pipe[k] = 0 } }
+            if w >> 26 == 15 && ra(w) == 0 && uimm(w) == 0xCC01 {
+                pipe[rd(w).to_u64()] = a.to_u64() + 1
+            } else if stores_to_pipe(w) && pipe[ra(w).to_u64()] > start.to_u64() {
+                stores += 1
+                pipes.push(start)
+            }
+            if op_of(w) == OP_ILLEGAL { not_code += 1 }
+            if w == BCTR {
+                if has_table(c, next - 1, a) { switches += 1 }
+                else if is_tail_call(d, c, a, start) { tails += 1 }
+                else { dynamic.push(a); dynamic.push(start) }
+            } else if w == 0x4E80_0421 || w == 0x4E80_0021 { calls += 1 }
+        }
+        out.push_u32_le(inside)
+        out.push_u32_le(padding)
+        out.push_u32_le(outside)
+    }
+    for x in [not_code, switches, tails, calls, stores] { out.push_u32_le(x) }
+    push_list(mut out, unaccounted)
+    push_list(mut out, dynamic)
+    pipes.sort()
+    let once: Vec<u32> = []
+    for x in pipes { if once.is_empty() || once[once.len() - 1] != x { once.push(x) } }
+    push_list(mut out, once)
+    out
+}
+
+/// Every program of a job ("RLV1", their number), one after the other in the result.
+pub fn coverage_job(d: [u8]) -> std.bytes.Bytes needs { std.tasks.Tasks } fails { BadJob } {
+    let r = Reader { at: 0 }
+    if r.u32(d)? != 0x31564C52 { fail BadJob { at: 0 } } // "RLV1"
+    let codes: Vec<Code> = []
+    let items: Vec<u64> = []
+    for i in 0..r.count(d)? { codes.push(read_code(mut r, d)?); items.push(i) }
+    let parts = std.tasks.par_map_dynamic(items, 1) { i => scan_code(d, codes[i]) }
+    let out = std.bytes.Bytes.new()
+    out.push_u32_le(0x31574C52) // "RLW1"
+    for p in parts { out.push_bytes(p.view_of()) }
+    out
+}
