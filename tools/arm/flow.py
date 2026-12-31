@@ -144,6 +144,10 @@ class Function:
         lazy = self.__dict__.get('lazy_code')
         return lazy.spans() if lazy is not None and 'code' not in self.__dict__ else ((a, i.size) for a, i in self.code.items())
 
+    def size(self):
+        """How many instructions it has"""
+        return sum(1 for _ in self.spans())
+
     @property
     def key(self):
         return self.entry, self.thumb

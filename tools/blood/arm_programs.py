@@ -31,6 +31,71 @@ def bases():
     return out
 
 
+# words (value, the bits left to chance) around the instructions with few encodings
+RARE = [(0xF57FF000, 0xFF), (0xF1000000, 0xF1FFFF), (0x0320F000, 0xF04000FF), (0x012FFF10, 0xF000002F), (0x010F0000, 0xF040FFFF), (0x0120F000, 0xF04F00FF),
+        (0x01800F90, 0xF07FF00F), (0x00400090, 0xF00FFF0F), (0x06B00070, 0xF0FFFFFF), (0x06800010, 0xF0FFFFEF), (0x06000F10, 0xF07FF0EF), (0x07000010, 0xF0FFFFEF),
+        (0x0E000A00, 0xF0FFF1FF), (0x0EB00A40, 0xF04FF1BF), (0x0C000A00, 0xF1FFF1FF), (0x0E000A10, 0xF0FFFFFF), (0x0E100F10, 0xF00FFFFF), (0xEE100F10, 0x000FFFFF),
+        (0x0E000B10, 0xF0FFF0EF), (0xF2000000, 0x01FFFFFF), (0xF2800010, 0x017FFFEF), (0xF3B00000, 0x004FFFFF), (0xF2800040, 0x017FFFBF), (0xF4000000, 0x00EFFFFF),
+        (0xF5500000, 0x0AAFFFFF), (0xF4500000, 0x03BFFFFF), (0x016F0F10, 0xF000F00F), (0x01200030, 0xF00FFFCF), (0x01000050, 0xF06FFF0F), (0x01000080, 0xF06FFF6F),
+        (0x000000D0, 0xF1EFFF2F), (0x0C400000, 0xF01FFFFF), (0x07A00050, 0xF05FFFAF), (0x07C00010, 0xF01FFF8F), (0x06FF0F30, 0xF000F00F), (0x00600090, 0xF00FFF0F),
+        (0x03000000, 0xF04FFFFF), (0x00000090, 0xF1FFFF6F), (0x01000090, 0xF0FFFF0F), (0x0EB20A40, 0xF04DF1BF), (0x0EBA0A40, 0xF045F1BF),
+        (0x0EE10A10, 0xF010F000), (0x0EF10A10, 0xF000F000), (0x0EF1FA10, 0xF0000000), (0x0EF00A10, 0xF000F000), (0x0E0D0F50, 0xF010F020), (0x0E070F9A, 0xF000F020),
+        (0x0E070F95, 0xF000F000), (0xF3B00000, 0x004FF7EF), (0xF3B20000, 0x004DF0EF), (0xF3B30400, 0x004CF3EF)]
+RARE_WIDE = [(0xF3AF8000, 0xFF), (0xF3BF8F00, 0x7F), (0xF3EF8000, 0xF0F), (0xF3808000, 0x1F0FFF), (0xF7F0A000, 0xF0FFF), (0xFA00F000, 0x1FF0FFF), (0xFB000000, 0x1FFFFFF),
+             (0xE8000000, 0x1FFFFFF), (0xEA000000, 0x1FFFFFF), (0xF0000000, 0x7FFFFFF), (0xF0008000, 0x7FFFFFF), (0xF8000000, 0x1FFFFFF), (0xF8000800, 0x1FFFFFF),
+             (0xEE000A00, 0xFFF1FF), (0xEC000A00, 0x1FFF1FF), (0xEF000000, 0x10FFFFFF), (0xEF800010, 0x107FFFEF), (0xFFB00000, 0x4FFFFF), (0xF9000000, 0xEFFFFF),
+             (0xEE100F10, 0xFFFFF), (0xE8D0F000, 0xF0FFF), (0xFA90F080, 0x6FFF3F), (0xEAC00000, 0xF7FFF), (0xF3000000, 0x4FF7FFF), (0xF8100000, 0x18FFFFF), (0xE8500F00, 0xFF0FF),
+             (0xEEE10A10, 0x10F000), (0xEEF10A10, 0xF000), (0xEEF1FA10, 0), (0xEEF00A10, 0xF000), (0xEE0D0F50, 0x10F020), (0xEE070F9A, 0xF020), (0xFFB00000, 0x4FF7EF), (0xE8D0F000, 0xF001F)]
+
+
+def some_words(rng, n, rare):
+    """Random words, words of the rare kinds, and words with 15 and 13 in many of their register fields"""
+    out = []
+    for _ in range(n):
+        k = rng.random()
+        w = rng.getrandbits(32)
+        if k > .3:
+            value, free = rng.choice(rare)
+            w = value | w & free
+        if rng.random() < .4:
+            w = w & ~(15 << 28) | (14 if rng.random() < .7 else 15) << 28 if rare is RARE else w
+        for low in (0, 4, 8, 12, 16):
+            if rng.random() < .12:
+                w = w & ~(15 << low) | rng.choice((15, 13, 14, 0, 1)) << low
+        out.append(w)
+    return out
+
+
+def every_kind(rng, arch, size, thumb):
+    """Code of one path through instructions of every kind, only a few of them jumps that are always taken"""
+    out = bytearray()
+    while len(out) < size:
+        if not thumb:
+            w, = some_words(rng, 1, RARE)
+            if rng.random() < .5:
+                w |= 0xE0000000
+            insn, piece = isa.decode(w, False, arch), struct.pack('<I', w)
+        else:
+            w = rng.getrandbits(16)
+            if 'THUMB2' in arch and rng.random() < .7:
+                w, = some_words(rng, 1, RARE_WIDE)
+                if w >> 27 == 31 or w >> 28 >= 14:
+                    insn, piece = isa.decode_at(lambda a: w >> 16 if a == 0 else w & 0xFFFF, None, 0, True, arch), struct.pack('<2H', w >> 16, w & 0xFFFF)
+                else:
+                    continue
+            else:
+                insn, piece = isa.decode_at(lambda a: w if a == 0 else 0, None, 0, True, arch), struct.pack('<H', w)
+                if w >= 0xE800:
+                    continue
+        if insn is None or not flow._is_ordinary(insn):
+            continue
+        if (insn.flow or insn.op == 'IT') and (not isa.conditional(insn) or insn.op == 'IT') and rng.random() < .8:
+            continue
+        out += piece
+    out += struct.pack('<H', 0x4770) * 2 if thumb else struct.pack('<I', 0xE12FFF1E if 'THUMB' in arch else 0xE1A0F00E)
+    return bytes(out)
+
+
 class Arm:
     """Words of ARM code"""
     step = 4
@@ -525,6 +590,14 @@ def program(rng, compiled):
         segments = [(a, spoil(rng, d, rng.choice((0, 1, 5, 20))) if c else d, c, k) for a, d, c, k in segments]
         entries = [(entry & ~1, bool(entry & 1))]
         places = [a + (rng.randrange(len(d)) & ~1) for a, d, c, _ in segments if c for _ in range(20)]
+    elif rng.random() < .3:                                 # instructions of every kind
+        arch = rng.choice(('v4t', 'v5te', 'v6k', 'v7a', 'v7a', 'v7a+div'))
+        features = isa.V7A | {'DIV'} if arch == 'v7a+div' else isa.ARCHES[arch]
+        base, thumb = rng.choice((0x100000, 0x100002, 0xFFFF0000)), rng.random() < .6
+        base &= ~1 if thumb else ~3
+        segments = [(base, every_kind(rng, features, rng.choice((40, 400, 1500)), thumb), True, True)]
+        entries = [(base, thumb)]
+        places = [base + (rng.randrange(len(segments[0][1])) & ~3) for _ in range(20)]
     else:
         arch = rng.choice(('v4', 'v4t', 'v4t', 'v5te', 'v6k', 'v6k', 'v7a', 'v7a'))
         both, size, base = 'THUMB' in isa.ARCHES[arch], rng.choice((64, 256, 1024, 1024, 3000, 6000)) & ~3, rng.choice((0x100000, 0x8000000, 0, 0xFFF00000))

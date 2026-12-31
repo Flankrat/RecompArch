@@ -6,5 +6,6 @@ namespace arm
 pub fn run(what: str, job: [u8]) -> std.bytes.Bytes needs { std.tasks.Tasks } fails { lift.BadJob, Refuse } {
     if what == "arm-decode" { return probe(job)? }
     if what == "arm-find" { return find_job(job)? }
+    if what == "arm-write" { return write_job(job)? }
     fail lift.BadJob { at: 0 }
 }

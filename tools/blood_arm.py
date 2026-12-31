@@ -3,6 +3,7 @@
 
   discover(...)   what tools/arm/flow.py discover() finds: the same Program. It asks here first, and does the work itself when
                   the answer is None: no program, something it leaves to Python, a damaged result.
+  write(...)      the files of tools/arm/emit_functions.py write(), for a Program that discover() here has found.
 
 An instruction is worked out from its word by tools/arm/isa.py, as always, and only when somebody asks for a function's
 `code`: the writer in Blood needs none of them.
@@ -12,6 +13,7 @@ An instruction is worked out from its word by tools/arm/isa.py, as always, and o
 import array
 import bisect
 import os
+import struct
 import sys
 import time
 
@@ -64,17 +66,24 @@ def python_order(numbers):
 
 class LazyCode:
     """A function's instructions, not worked out yet: where each is, its size, and an IT's condition + 1 above that"""
-    __slots__ = ('addresses', 'tags', 'thumb', 'made')
+    __slots__ = ('addresses', 'tags', 'thumb', 'made', 'given')
 
     def __init__(self, addresses, tags, thumb, made):
-        self.addresses, self.tags, self.thumb, self.made = addresses, tags, thumb, made
+        self.addresses, self.tags, self.thumb, self.made, self.given = addresses, tags, thumb, made, None
 
     def spans(self):
         return zip(self.addresses, (t & 255 for t in self.tags))
 
     def insns(self):
         """{address: Insn}, as flow.py's walk() makes it"""
-        return self.made.insns(self)
+        out = self.made.insns(self)
+        self.given = list(out.values())
+        return out
+
+    def stands(self, function):
+        """Whether the function's instructions are still these"""
+        code = function.__dict__.get('code')
+        return code is None or self.given is not None and list(code) == self.addresses and list(code.values()) == self.given
 
 
 class _Decoded:
@@ -250,6 +259,100 @@ def discover(image, entries, arch, pointers, gaps, hints, progress, python):
             progress(f'pointers: {count} functions')
     print(f'blood ARM finder: {len(program.functions)} functions, {time.perf_counter() - started:.2f} s{note}', file=sys.stderr)
     return program
+
+
+def _write_job(program, options):
+    """The job's bytes, or None when it is Python's"""
+    features, image, o = _features(program.arch), program.image, options
+    if features is None or o.comments or not isinstance(o.name, str) or not isinstance(o.header, str) or not all(
+            type(v) is int for v in (o.number, o.start, o.per_file)) or not (-TOP // 2 <= o.number < TOP // 2 and 0 <= o.start < TOP and 0 <= o.per_file < TOP):
+        return None
+    job = blood_run.Job()
+    end = max((s.end for s in image.segments), default=0)
+    job.u32(0x31575241, features, bool(o.movable) | bool(o.fold_constants) << 1 | bool(o.exact_flags) << 2 | bool(o.leaves) << 3,
+            o.number & 0xFFFFFFFF, o.start, o.per_file, end & 0xFFFFFFFF, end >> 32)
+    job.text(o.header)
+    job.text(o.name)
+    if not _put_image(job, image):
+        return None
+    job.list(sorted(a for a in image.patched if 0 <= a < TOP))
+    job.list(sorted(a for a in image.written if 0 <= a < TOP))
+    job.u32(len(program.functions))
+    bit = lambda k: k[0] | k[1]
+    for key in sorted(program.functions):
+        f = program.functions[key]
+        code = f.__dict__.get('lazy_code')
+        if code is None or f.key != key or not code.stands(f):
+            return None                                 # (found or changed by Python)
+        job.u32(f.entry, int(f.thumb))
+        job.list(code.addresses)
+        job.list(code.tags)
+        for some in (f.labels, f.links, f.lost, f.doors, f.far, f.backs, f.fixed):
+            job.list(some)
+        for some in (f.calls, f.tails, f.falls):
+            job.list(some)
+            job.u32(*map(bit, some.values()))
+        job.list(f.tables)
+        for to in f.tables.values():
+            job.list(to)
+        job.list(0xFFFFFFFF if a is None else a for a in f.cuts)
+        for to in f.cuts.values():
+            job.list(map(bit, to))
+    return job.data()
+
+
+def _files(data):
+    """arm-write's answer: [(name, text)]"""
+    if data[:4] != b'ARO1':
+        raise ValueError
+    out, at = [], 8
+    for _ in range(int.from_bytes(data[4:8], 'little')):
+        pair = []
+        for _ in range(2):
+            n = int.from_bytes(data[at:at + 4], 'little')
+            if at + 4 + n > len(data):
+                raise ValueError
+            pair.append(data[at + 4:at + 4 + n].decode('utf-8'))
+            at += 4 + n + 3 & ~3
+        out.append(tuple(pair))
+    if at != len(data):
+        raise ValueError
+    return out
+
+
+def write(program, options, python, folder):
+    """The files of emit_functions.write(): [(name, text)], or None: then Python writes them. python() does it in any case, into
+    the folder (RECOMP_BLOOD=check)"""
+    if blood_run.program() is None or not any('lazy_code' in f.__dict__ for f in program.functions.values()):
+        return None
+    started = time.perf_counter()
+    try:
+        job = _write_job(program, options)
+    except (struct.error, TypeError):                   # (a number that is none, or out of bounds)
+        job = None
+    data = None if job is None else blood_run.start('arm-write', job)
+    if data is None:
+        return None
+    try:
+        texts = _files(data)
+    except (ValueError, IndexError):
+        print('blood ARM writer not used (a damaged result); the Python one does the work', file=sys.stderr)
+        return None
+    note = ''
+    if blood_run.checking():
+        files = python()
+        if ['code.h', *files] != [name for name, _ in texts]:
+            sys.exit(f'ARM writers differ: files {files}')
+        for name, text in texts:
+            with open(os.path.join(folder, name), encoding='utf-8') as fp:
+                other = fp.read()
+            if other != text:
+                a, b = other.split('\n'), text.split('\n')
+                k = next((k for k, (x, y) in enumerate(zip(a, b)) if x != y), min(len(a), len(b)))
+                sys.exit(f'ARM writers differ: {name}, line {k + 1}\n--- python\n' + '\n'.join(a[max(0, k - 3):k + 2]) + '\n--- blood\n' + '\n'.join(b[max(0, k - 3):k + 2]))
+        note = ', all the same'
+    print(f'blood ARM writer: {len(texts)} files, {time.perf_counter() - started:.2f} s{note}', file=sys.stderr)
+    return texts
 
 
 def difference(python, blood):

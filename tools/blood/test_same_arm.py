@@ -7,7 +7,8 @@
 
 decode: every Thumb halfword, and random words aimed at every instruction, for every version of the processor and
 some odd mixes of features: all fields of the decoded instruction, the registers it reads and writes, NEON's C++.
-find: --rounds times 100 random programs (arm_programs.py), and every --object (a linked ELF file): all of Program.
+find: --rounds times 100 random programs (arm_programs.py), and every --object (a linked ELF file): all of Program,
+and then every file emit_functions.write() makes of it, with random options.
 Stops at the first difference and prints it.
 """
 import argparse
@@ -32,7 +33,7 @@ os.environ['RECOMP_BLOOD'] = '0'
 import arm_programs  # noqa: E402
 import blood_arm    # noqa: E402
 import blood_run    # noqa: E402
-from arm import flow, isa, neon, thumb2, v5te, v6k   # noqa: E402
+from arm import emit_functions, flow, isa, neon, thumb2, v5te, v6k   # noqa: E402
 
 FEATURES = {'THUMB': 1, 'V5': 2, 'BLX': 4, 'V6': 8, 'HINTS': 16, 'UNALIGNED': 32, 'V7': 64, 'THUMB2': 128, 'DIV': 256}
 ARCHES = {**isa.ARCHES, 'v7a+div': isa.V7A | {'DIV'}}
@@ -120,38 +121,6 @@ def decode_all(words, thumb, arch, label):
             sys.exit(f'{label} {w:08x}: Python {python}\n{want}\n{python.code if text else ""}\nBlood {NAMES[op]}\n{(small, big, imm)}\n{text}')
 
 
-# words (value, the bits left to chance) around the instructions with few encodings
-RARE = [(0xF57FF000, 0xFF), (0xF1000000, 0xF1FFFF), (0x0320F000, 0xF04000FF), (0x012FFF10, 0xF000002F), (0x010F0000, 0xF040FFFF), (0x0120F000, 0xF04F00FF),
-        (0x01800F90, 0xF07FF00F), (0x00400090, 0xF00FFF0F), (0x06B00070, 0xF0FFFFFF), (0x06800010, 0xF0FFFFEF), (0x06000F10, 0xF07FF0EF), (0x07000010, 0xF0FFFFEF),
-        (0x0E000A00, 0xF0FFF1FF), (0x0EB00A40, 0xF04FF1BF), (0x0C000A00, 0xF1FFF1FF), (0x0E000A10, 0xF0FFFFFF), (0x0E100F10, 0xF00FFFFF), (0xEE100F10, 0x000FFFFF),
-        (0x0E000B10, 0xF0FFF0EF), (0xF2000000, 0x01FFFFFF), (0xF2800010, 0x017FFFEF), (0xF3B00000, 0x004FFFFF), (0xF2800040, 0x017FFFBF), (0xF4000000, 0x00EFFFFF),
-        (0xF5500000, 0x0AAFFFFF), (0xF4500000, 0x03BFFFFF), (0x016F0F10, 0xF000F00F), (0x01200030, 0xF00FFFCF), (0x01000050, 0xF06FFF0F), (0x01000080, 0xF06FFF6F),
-        (0x000000D0, 0xF1EFFF2F), (0x0C400000, 0xF01FFFFF), (0x07A00050, 0xF05FFFAF), (0x07C00010, 0xF01FFF8F), (0x06FF0F30, 0xF000F00F), (0x00600090, 0xF00FFF0F),
-        (0x03000000, 0xF04FFFFF), (0x00000090, 0xF1FFFF6F), (0x01000090, 0xF0FFFF0F), (0x0EB20A40, 0xF04DF1BF), (0x0EBA0A40, 0xF045F1BF)]
-RARE_WIDE = [(0xF3AF8000, 0xFF), (0xF3BF8F00, 0x7F), (0xF3EF8000, 0xF0F), (0xF3808000, 0x1F0FFF), (0xF7F0A000, 0xF0FFF), (0xFA00F000, 0x1FF0FFF), (0xFB000000, 0x1FFFFFF),
-             (0xE8000000, 0x1FFFFFF), (0xEA000000, 0x1FFFFFF), (0xF0000000, 0x7FFFFFF), (0xF0008000, 0x7FFFFFF), (0xF8000000, 0x1FFFFFF), (0xF8000800, 0x1FFFFFF),
-             (0xEE000A00, 0xFFF1FF), (0xEC000A00, 0x1FFF1FF), (0xEF000000, 0x10FFFFFF), (0xEF800010, 0x107FFFEF), (0xFFB00000, 0x4FFFFF), (0xF9000000, 0xEFFFFF),
-             (0xEE100F10, 0xFFFFF), (0xE8D0F000, 0xF0FFF), (0xFA90F080, 0x6FFF3F), (0xEAC00000, 0xF7FFF), (0xF3000000, 0x4FF7FFF), (0xF8100000, 0x18FFFFF), (0xE8500F00, 0xFF0FF)]
-
-
-def some_words(rng, n, rare):
-    """Random words, words of the rare kinds, and words with 15 and 13 in many of their register fields"""
-    out = []
-    for _ in range(n):
-        k = rng.random()
-        w = rng.getrandbits(32)
-        if k > .3:
-            value, free = rng.choice(rare)
-            w = value | w & free
-        if rng.random() < .4:
-            w = w & ~(15 << 28) | (14 if rng.random() < .7 else 15) << 28 if rare is RARE else w
-        for low in (0, 4, 8, 12, 16):
-            if rng.random() < .12:
-                w = w & ~(15 << low) | rng.choice((15, 13, 14, 0, 1)) << low
-        out.append(w)
-    return out
-
-
 def test_decode(rng):
     for name, arch in ARCHES.items():
         if 'THUMB' in arch:
@@ -161,8 +130,8 @@ def test_decode(rng):
     for r in range(o.rounds):
         arches = {**ARCHES, 'odd': rng.choice(odd)}
         for name, arch in arches.items():
-            decode_all(some_words(rng, 4000, RARE), False, arch, f'{name} ARM')
-            decode_all([w if w >> 27 == 31 or w >> 28 >= 14 else w | 0xE0000000 for w in some_words(rng, 4000, RARE_WIDE)], True, arch, f'{name} Thumb')
+            decode_all(arm_programs.some_words(rng, 4000, arm_programs.RARE), False, arch, f'{name} ARM')
+            decode_all([w if w >> 27 == 31 or w >> 28 >= 14 else w | 0xE0000000 for w in arm_programs.some_words(rng, 4000, arm_programs.RARE_WIDE)], True, arch, f'{name} Thumb')
             count += 8000
     print(f'decode: all Thumb halfwords and {count} words the same')
 
@@ -184,12 +153,12 @@ def find_both(arch, made, entries, options, label):
     """Python's Program and Blood's, the same or the test ends -> Blood's, or None where Python stops with an error, too"""
     image, other = arm_programs.image_of(made), arm_programs.image_of(made)
     try:
-        python = flow.python_discover(image, entries, isa.ARCHES[arch], **options)
+        python = flow.python_discover(image, entries, ARCHES[arch], **options)
     except (AttributeError, TypeError, KeyError, IndexError) as e:
         python = e
     os.environ['RECOMP_BLOOD'] = '1'
     options = {'pointers': True, 'gaps': True, 'hints': (), **options}
-    done = blood_arm.discover(other, entries, isa.ARCHES[arch], progress=None, python=None, **options)
+    done = blood_arm.discover(other, entries, ARCHES[arch], progress=None, python=None, **options)
     os.environ['RECOMP_BLOOD'] = '0'
     if done is None or isinstance(python, Exception):
         if done is None and isinstance(python, Exception):
@@ -199,6 +168,39 @@ def find_both(arch, made, entries, options, label):
     if why:
         sys.exit(f'{label}: {why:.3000}')
     return done
+
+
+def some_options(rng, image):
+    """Options for emit_functions.write()"""
+    start = rng.choice((0, 0, min((s.address for s in image.segments), default=0) & ~0xFFF))
+    return emit_functions.Options(header=rng.choice(('n3ds/cpu/n3ds_code.h', 'vita/ü.h')), name=rng.choice(('game', 'n3ds_module_3')), movable=rng.random() < .3,
+                                  number=rng.randrange(20), start=start, fold_constants=rng.random() < .7, exact_flags=rng.random() < .2,
+                                  leaves=rng.random() < .6, per_file=rng.choice((1, 50, 300, 6000)))
+
+
+def write_both(program, options, label):
+    """The files of both writers, the same or the test ends"""
+    python = {}
+    put, emit_functions._put = emit_functions._put, lambda path, text: python.__setitem__(path, text)
+    try:
+        emit_functions.python_write(program, '', options)
+    finally:
+        emit_functions._put = put
+    os.environ['RECOMP_BLOOD'] = '1'
+    texts = blood_arm.write(program, options, None, '')
+    os.environ['RECOMP_BLOOD'] = '0'
+    if texts is None:
+        if not program.functions:
+            return
+        sys.exit(f'{label}: not written, {options}')
+    if [n for n, _ in texts] != list(python):
+        sys.exit(f'{label}: files {[n for n, _ in texts]} and {list(python)}, {options}')
+    for name, text in texts:
+        if text != python[name]:
+            a, b = python[name].split('\n'), text.split('\n')
+            k = next((k for k, (x, y) in enumerate(zip(a, b)) if x != y), min(len(a), len(b)))
+            sys.exit(f'{label}: {name}, line {k + 1}, {options}\nPython {a[max(0, k - 2):k + 2]}\nBlood  {b[max(0, k - 2):k + 2]}')
+    SEEN['instructions written'] = SEEN.get('instructions written', 0) + sum(f.size() for f in program.functions.values())
 
 
 SEEN = {}
@@ -228,9 +230,13 @@ def test_find(rng):
             refused += 1
         else:
             count(done)
+            write_both(done, some_options(rng, done.image), f'program {seed}')
     for path in o.object:
         arch, made, entries = read_elf(path)
-        count(find_both(arch, made, entries, {}, path))
+        done = find_both(arch, made, entries, {}, path)
+        count(done)
+        for _ in range(3):
+            write_both(done, some_options(rng, done.image), path)
     sys.stderr = sys.__stderr__
     print(f'find: {o.rounds * 100} random programs and {len(o.object)} compiled ones the same, {refused} an error on both sides')
     print('  ' + ', '.join(f'{k}: {v}' for k, v in sorted(SEEN.items())))
