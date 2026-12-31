@@ -34,7 +34,11 @@ pub fn tail_call(d: [u8], units: Vec<Unit>, f: Fn, target: u32, mut t: Text) fai
 
 /// Control goes on at target: its label, else a tail call; an interrupt check first when it goes backwards.
 pub fn jump(d: [u8], units: Vec<Unit>, f: Fn, from: u32, target: u32, mut t: Text) fails { Unsure } {
-    if target <= from { t.l("PPC_CHECK_IRQ();") }
+    if units[f.unit].espresso {
+        if target <= from { spend(d, units[f.unit], f, from, target, mut t)? }
+    } else if target <= from {
+        t.l("PPC_CHECK_IRQ();")
+    }
     if f.inside(target) { t.l("goto ${f.label(target)};") } else { tail_call(d, units, f, target, mut t)? }
 }
 
@@ -99,7 +103,7 @@ fn call(d: [u8], units: Vec<Unit>, f: Fn, s: Site, target: u32, rules: bool, mut
 }
 
 pub fn branch(d: [u8], units: Vec<Unit>, f: Fn, s: Site, mut t: Text) -> bool fails { Unsure } {
-    let target = branch_target(s.a, s.w)
+    let target = units[f.unit].target(s.a, s.w)
     if !lk(s.w) {
         jump(d, units, f, s.a, target, mut t)?
         return false
@@ -109,7 +113,7 @@ pub fn branch(d: [u8], units: Vec<Unit>, f: Fn, s: Site, mut t: Text) -> bool fa
 }
 
 pub fn branch_conditional(d: [u8], units: Vec<Unit>, f: Fn, s: Site, mut t: Text) -> bool fails { Unsure } {
-    let target = branch_target(s.a, s.w)
+    let target = units[f.unit].target(s.a, s.w)
     let opened = open_condition(s.w, true, mut t)
     if !lk(s.w) {
         jump(d, units, f, s.a, target, mut t)?

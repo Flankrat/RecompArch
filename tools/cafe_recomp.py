@@ -44,6 +44,7 @@ from recipes import all_games                           # noqa: E402
 # used of it here, the translator, never looks at it. Splitting it now would change the stamp of every
 # GameCube/Wii game; that waits until it changes for a reason of theirs.)
 os.environ.setdefault('RECOMP_GAME', all_games()[0])
+import blood_lift                                       # noqa: E402
 import recomp                                           # noqa: E402
 from analyze import find_functions                      # noqa: E402
 from dol import Section                                 # noqa: E402
@@ -273,6 +274,7 @@ class CafeProgram:
             with readable(placed.name):
                 self.images.append(ModuleImage(placed))
                 self.functions.append(self._analyse(placed, self.images[-1]))
+        self.sections = [section for image in self.images for section in image.text]   # (tools/blood_lift.py: the code)
         self.names = {f['start']: f'fn_{f["start"]:08X}' for functions in self.functions for f in functions}
         # a system function is called by name, through the table the runtime fills in
         for imported in linked.imported_functions.values():
@@ -398,6 +400,10 @@ const CafeGameTables* CafeGame_Tables()
 def generate(program):
     """The C++ files: {name: text}."""
     declarations, files, lines, chunk = [], {}, 0, []
+    def translate(f):
+        with readable(f'the function at {f["start"]:08X}'):
+            return EspressoGen(program, f).gen()
+
     head = '// SPDX-License-Identifier: GPL-3.0-or-later\n// Made by tools/cafe_recomp.py from the player\'s game; not to be shared\n'
 
     def close_file():
@@ -407,10 +413,10 @@ def generate(program):
         chunk, lines = [], 0
 
     everything = [f for functions in program.functions for f in functions]
-    for f in everything:
+    settings = (False, False, False, False, False, False, recomp.STACK_FORWARD)   # (FuncGen's; a CafeProgram sets none)
+    bodies = blood_lift.espresso_bodies(program, everything, translate, recomp.Body, recomp.display_name, settings)
+    for f, body in zip(everything, bodies):
         name = program.fname(f['start'])
-        with readable(f'the function at {f["start"]:08X}'):
-            body = EspressoGen(program, f).gen()
         text = jumps_without_stack(calls_that_look(recomp.Generator.func_text(name, body.name, body.labels, body.entries)))
         declarations.append(f'PPC_GEN_FUNC({name});\n')
         chunk.append(text)

@@ -89,8 +89,9 @@ def _write_unit(job, unit, parent, funcs, main_funcs, names, settings):
     """One Release or module: what FuncGen reads of it, for the functions given."""
     fprf, div_zero, accurate_nans, mmu, low_dcbz, mmio_lower, stack_forward = settings
     reloc = getattr(unit, 'reloc_k', None)
+    far_jumps = getattr(unit, 'far_jumps', None)   # (only a Wii U program has them: cafe_recomp.CafeProgram)
     flags = (fprf | div_zero << 1 | accurate_nans << 2 | mmu << 3 | low_dcbz << 4 | mmio_lower << 5
-             | stack_forward << 6 | (reloc is not None) << 7)
+             | stack_forward << 6 | (reloc is not None) << 7 | (far_jumps is not None) << 8)
     job.u32(flags, reloc or 0, getattr(unit, 'canon_lo', 0), getattr(unit, 'canon_hi', 0), parent, main_funcs)
     job.u32(len(unit.dol.sections))
     for s in unit.dol.sections:
@@ -113,6 +114,8 @@ def _write_unit(job, unit, parent, funcs, main_funcs, names, settings):
     dyn = getattr(unit, 'dyn', None) or {}
     job.list(sorted(dyn))
     job.list(int(dyn[a] == 'rel24') for a in sorted(dyn))
+    job.list(sorted(far_jumps or ()))
+    job.list(far_jumps[a] for a in sorted(far_jumps or ()))
     for name in ('patch_sites', 'stack_jumps', 'hot_entries'):
         job.list(sorted(getattr(unit, name, None) or ()))
 
@@ -205,6 +208,19 @@ def bodies(release, make, body_type, display_name, settings_of):
     print(f'blood lifter: {len(out) - by_python} functions, {by_python} by the Python one, '
           f'{time.perf_counter() - started:.2f} s{", all the same" if check else ""}', file=sys.stderr)
     return out
+
+
+def espresso_bodies(program, funcs, make, body_type, display_name, settings):
+    """tools/cafe_recomp.py generate(): make(function) for each function, in order; the program does those it can."""
+    done = lift([(program, 0, funcs, 0, program.names)], body_type, display_name, lambda unit: settings) or {}
+    for f in funcs:
+        body = done.get((0, f['start']))
+        if body is None:
+            yield make(f)
+        else:
+            if blood_run.checking():
+                same(make(f), body, f)
+            yield body
 
 
 def same(python, blood, f):

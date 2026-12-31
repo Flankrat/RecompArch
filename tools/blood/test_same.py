@@ -30,6 +30,7 @@ os.environ.setdefault('RECOMP_GAME', all_games()[0])
 os.environ['RECOMP_BLOOD_EXE'] = os.path.abspath(o.exe)
 os.environ['RECOMP_BLOOD'] = '1'
 import blood_lift   # noqa: E402
+import cafe_recomp  # noqa: E402
 import native_layers   # noqa: E402
 import ppc          # noqa: E402
 import recomp       # noqa: E402
@@ -224,6 +225,93 @@ def random_unit(rng, base, count, rel=None):
     return u
 
 
+def espresso_unit(rng, base, count):
+    """A Wii U program: random functions full of what EspressoGen changes, waiting loops and far jumps."""
+    u = random_unit(rng, base, count)
+    data = bytearray(u.dol.sections[0].data)
+    far = [0x01E00000 + 0x10 * k for k in range(20)]
+    u.far_jumps = {a: rng.choice(sorted(u.starts)) if rng.random() < .7 else base + 4 * rng.randrange(len(data) // 4) for a in far}
+    for f in u.funcs:
+        n, at = (f['end'] - f['start']) // 4, 0
+        while at < n:
+            if rng.random() < .75:
+                at += rng.randrange(1, 9)
+                continue
+            words = special_words(rng, far) if rng.random() < .4 else waiting_loop(rng)
+            whole = f['start'] - base + 4 * (at + len(words)) <= len(data)
+            if at + len(words) <= n or whole and rng.random() < .3:   # (a loop over two functions, too)
+                struct.pack_into(f'>{len(words)}I', data, f['start'] - base + 4 * at, *words)
+            at += len(words)
+    u.dol = Image([Section('text', 0, 0, base, bytes(data))])
+    for name in FLAGS:
+        setattr(u, name, False)
+    u.overrides, u.probes, u.patches, u.patch_sites, u.stack_jumps, u.hot_entries = {}, {}, {}, set(), set(), set()
+    u.main_funcs, u.unwinders, u.unwinders_ft = [], set(), set()
+    every = range(base, base + len(data), 4)
+    u.dyn = {a: 'imm' for a in every if rng.random() < .05
+             and ppc.decode(struct.unpack_from('>I', data, a - base)[0]).op in recomp.LINKER_FILLED_IMMEDIATE_FORMS}
+    return u
+
+
+def special_words(rng, far):
+    r = lambda: rng.choice((0, 1, 3, 4, 5, 31))
+    x = lambda xo, d, rc=0: [31 << 26 | d << 21 | r() << 16 | r() << 11 | xo << 1 | rc]
+    spr = lambda n, xo: [31 << 26 | r() << 21 | (n & 31) << 16 | n >> 5 << 11 | xo << 1]
+    k = rng.randrange(8)
+    if k == 0:
+        return x(20, r()) if rng.random() < .5 else x(150, r(), 1)
+    if k == 1:
+        return [rng.choice((0x7C0004AC, 0x7C2004AC, 0x7C4004AC, 0x4C00012C, 0x7C0006AC))]
+    if k == 2:
+        return x(rng.choice((1014, 86, 470, 54, 278)), 0)
+    if k in (3, 4):
+        return spr(rng.choice((895, 896, 899, 903, 904, 1006, 1007, 1008, 912, 8, 9, 1, 268)), rng.choice((339, 467)))
+    if k == 5:    # floats through memory
+        return [rng.choice((48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 60, 61)) << 26 | r() << 21 | r() << 16 | rng.randrange(65536)]
+    return [18 << 26 | rng.choice(far) | 2 | (rng.random() < .5)]   # (an absolute branch to a short jump)
+
+
+def waiting_loop(rng):
+    """A loop that only waits, or nearly: one word may be wrong for it."""
+    r = lambda: rng.choice((0, 3, 4, 5, 6))
+    d = lambda op, t, a, i: op << 26 | t << 21 | a << 16 | i & 0xFFFF
+    x = lambda xo, t, rc=0: 31 << 26 | t << 21 | r() << 16 | r() << 11 | xo << 1 | rc
+    n = rng.choice((1, 2, 3, 4, 9, 10, 11, 12))
+    def one(at):
+        k = rng.randrange(12)
+        if k < 3:
+            return d(rng.choice((32, 34, 40, 42)), r(), rng.choice((0, 7, 8, r())), 8)
+        if k == 3:
+            return x(rng.choice((23, 87, 279, 343, 20)), r())
+        if k == 4:
+            return rng.choice((0x7C0004AC, 0x4C00012C, 0x7C0006AC, x(54, 0), x(86, 0), x(278, 0), 0x60000000))
+        if k == 5:
+            return d(rng.choice((14, 15, 24, 25, 26, 27, 28, 29)), r(), rng.choice((0, 7, r())), rng.choice((0, 1)))
+        if k == 6:
+            return x(rng.choice((266, 40, 266 + 512, 954, 922, 26, 28, 444, 316, 124, 60, 412, 476, 284)), r(), rng.random() < .3)
+        if k == 7:
+            return 21 << 26 | r() << 21 | r() << 16 | rng.randrange(1 << 15) << 1 | (rng.random() < .3)
+        if k in (8, 9):
+            return rng.choice((d(11, 0, r(), 1), d(10, 4, r(), 1), x(0, 0), x(32, rng.choice((0, 4, 8)))))
+        if k == 10:   # a way out, or not quite
+            return 16 << 26 | rng.choice((12, 4, 20, 16)) << 21 | rng.choice((2, 6, 1)) << 16 | 4 * rng.choice((n - at, n - at + 1, n - at - 1, 1)) & 0xFFFC
+        return rng.choice((d(36, r(), 7, 0), 0x4E800021, d(48, 1, 7, 0), 0x60000000))
+    if rng.random() < .4:   # a clean loop where only the condition fields decide, or whether the jump back links
+        field = lambda: rng.choice((0, 0, 1, 6))
+        put = lambda: rng.choice((d(11, field() << 2, 5, 0), 31 << 26 | 5 << 21 | 6 << 16 | 5 << 11 | 28 << 1 | 1, 31 << 26 | 5 << 21 | 6 << 16 | 5 << 11 | 28 << 1))
+        words = [d(32, 5, 7, 0), put(), 16 << 26 | 12 << 21 | (4 * field() + 2) << 16 | 12 | (rng.random() < .05), put()]
+        words = words[:2] + words[3:] if rng.random() < .3 else words
+        back, link = -4 * len(words), rng.random() < .15
+        return words + [16 << 26 | rng.choice((12, 4, 20)) << 21 | (4 * field() + 2) << 16 | back & 0xFFFC | link if rng.random() < .6
+                        else 18 << 26 | back & 0x03FFFFFC | link]
+    words = [one(at) for at in range(n)]
+    words[0] = d(rng.choice((32, 32, 34, 14)), 5, 7, 0) if rng.random() < .8 else words[0]
+    back = -4 * (n - rng.choice((0, 0, 0, 0, 1)))
+    if rng.random() < .3:
+        return words + [18 << 26 | back & 0x03FFFFFC | (rng.random() < .1)]
+    return words + [d(11, 0, 5, 0)] * (rng.random() < .3) + [16 << 26 | rng.choice((12, 4, 4, 20, 16, 0)) << 21 | rng.choice((2, 0, 6)) << 16 | back & 0xFFFC | (rng.random() < .05)]
+
+
 def object_unit(rng, path):
     """The code of a PowerPC object file, a function at a time by its symbols."""
     d = open(path, 'rb').read()
@@ -297,7 +385,7 @@ def compare(units, what):
             count += 1
             words += (f['end'] - f['start']) // 4
             try:
-                want = recomp.FuncGen(u, f).gen()
+                want = (recomp.FuncGen if getattr(u, 'far_jumps', None) is None else cafe_recomp.EspressoGen)(u, f).gen()
             except (ValueError, struct.error) as e:
                 want = e
             body = got.get((number, f['start']))
@@ -321,6 +409,8 @@ for k in range(o.rounds):
     main = random_unit(rng, 0x80003100, 60)
     units = [main] + [random_unit(rng, 0x80500000 + 0x100000 * m, 25, main) for m in range(rng.randrange(3))]
     for i, v in enumerate(compare(units, f'seed {o.seed + k}')[:3]):
+        total[i] += v
+    for i, v in enumerate(compare([espresso_unit(rng, 0x02000000, 60)], f'seed {o.seed + k}, Wii U')[:3]):
         total[i] += v
     scanned += compare_scan(rng, main, f'seed {o.seed + k}')
 if o.rounds:

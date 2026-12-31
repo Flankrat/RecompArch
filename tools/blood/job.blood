@@ -22,6 +22,8 @@ pub struct Named { addrs: Vec<u32>, texts: Vec<Span> }
 pub struct Unit {
     fprf: bool, div_zero: bool, accurate_nans: bool, mmu: bool, low_dcbz: bool,
     mmio_lower: bool, stack_forward: bool,
+    /// the Wii U: three cores and an operating system change what some instructions become (espresso.blood)
+    espresso: bool,
     /// a module for any load address: its g_ppcModDelta entry, and its stand-in addresses
     relocated: bool, reloc_index: u32, canon_lo: u32, canon_hi: u32,
     /// the unit whose functions are looked up after this one's own (itself when there is none)
@@ -36,6 +38,8 @@ pub struct Unit {
     overrides: Vec<u32>, override_kinds: Vec<u32>,
     dyn_addrs: Vec<u32>, dyn_kinds: Vec<u32>,
     patch_sites: Vec<u32>, stack_jumps: Vec<u32>, hot_entries: Vec<u32>,
+    /// Wii U: a branch to one of these short jumps goes where that leads
+    far_from: Vec<u32>, far_to: Vec<u32>,
     /// worked out here (unwind.blood)
     unwinders: Vec<u32>, unwinders_ft: Vec<u32>,
 }
@@ -119,15 +123,19 @@ pub fn Reader.unit(mut r: Reader, d: [u8], blobs: Vec<Span>) -> Unit fails { Bad
     let override_kinds = r.list(d)?
     let dyn_addrs = r.list(d)?
     let dyn_kinds = r.list(d)?
+    let far_from = r.list(d)?
+    let far_to = r.list(d)?
+    if far_to.len() != far_from.len() { fail BadJob { at: r.at } }
     if override_kinds.len() != overrides.len() || dyn_kinds.len() != dyn_addrs.len() || main_funcs > starts.len() {
         fail BadJob { at: r.at }
     }
     Unit {
         fprf: flags & 1 != 0, div_zero: flags & 2 != 0, accurate_nans: flags & 4 != 0, mmu: flags & 8 != 0,
         low_dcbz: flags & 16 != 0, mmio_lower: flags & 32 != 0, stack_forward: flags & 64 != 0,
-        relocated: flags & 128 != 0, reloc_index, canon_lo, canon_hi, parent, main_funcs, sects, starts, ends,
+        relocated: flags & 128 != 0, espresso: flags & 256 != 0, reloc_index, canon_lo, canon_hi, parent, main_funcs, sects, starts, ends,
         jt_first, jt_addr, jt_from, jt_targets, names, patches, probe_slots, probe_regs, overrides, override_kinds,
         dyn_addrs, dyn_kinds, patch_sites: r.list(d)?, stack_jumps: r.list(d)?, hot_entries: r.list(d)?,
+        far_from, far_to,
         unwinders: [], unwinders_ft: [],
     }
 }
@@ -173,7 +181,10 @@ pub fn Unit.read32(u: Unit, d: [u8], addr: u32) -> Option<u32> fails { Unsure } 
     for s in u.sects {
         if addr >= s.addr && addr - s.addr < s.size {
             let off = (addr - s.addr).to_u64()
-            if off + 4 > s.size.to_u64() { fail Unsure { at: addr } }
+            if off + 4 > s.size.to_u64() {
+                if u.espresso { return .None }
+                fail Unsure { at: addr }
+            }
             return .Some(std.bytes.load_u32_be(d, s.at + off))
         }
     }
@@ -195,3 +206,11 @@ pub const OVR_LOAD_CONTEXT: u32 = 2
 pub const OVR_SETJMP: u32 = 3
 pub const OVR_SETJMP2: u32 = 4
 pub const DYN_BRANCH: u32 = 1
+
+/// Where a b or bc goes in this program (a Wii U file's far calls lead through short jumps).
+pub fn Unit.target(u: Unit, addr: u32, w: u32) -> u32 {
+    let t = branch_target(addr, w)
+    if u.far_from.is_empty() { return t }
+    let i = lower_bound(u.far_from, t)
+    if i < u.far_from.len() && u.far_from[i] == t { u.far_to[i] } else { t }
+}

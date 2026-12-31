@@ -120,9 +120,9 @@ pub fn load(d: [u8], units: Vec<Unit>, unit: u64, index: u64) -> Fn fails { Unsu
     f.find_return_points(units)
     f.find_labels(units)
     if !u.relocated { f.find_switches(d, u)? }
-    f.find_lr_jumps(d, u)?
+    if !u.espresso { f.find_lr_jumps(d, u)? }
     if u.stack_forward && !f.has_switches { f.find_forwards() }
-    if u.mmio_lower && !f.has_switches { f.find_constants(u) }
+    if u.mmio_lower && !u.espresso && !f.has_switches { f.find_constants(u) }
     f
 }
 
@@ -140,7 +140,7 @@ fn Fn.find_return_points(mut f: Fn, units: Vec<Unit>) {
         let a = f.addr(i)
         let op = f.ops[i]
         if (op == OP_B || op == OP_BC) && lk(w) {
-            let t = branch_target(a, w)
+            let t = u.target(a, w)
             if f.inside(t) && t != a + 4 && !u.is_func(units, t) {
                 f.flags[i] |= F_LOCAL_CALL
                 returns.push(a + 4)
@@ -181,7 +181,7 @@ fn Fn.find_labels(mut f: Fn, units: Vec<Unit>) {
         let a = f.addr(i)
         let op = f.ops[i]
         if op == OP_B || op == OP_BC {
-            if !lk(f.words[i]) || f.at(i, F_LOCAL_CALL) { f.mark(branch_target(a, f.words[i]), F_LABEL) }
+            if !lk(f.words[i]) || f.at(i, F_LOCAL_CALL) { f.mark(u.target(a, f.words[i]), F_LABEL) }
         }
         if f.at(i, F_PATCH_SITE) { f.mark(a + 4, F_LABEL) }
     }

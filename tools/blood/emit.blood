@@ -42,6 +42,7 @@ pub fn entry(d: [u8], units: Vec<Unit>, f: Fn, i: u64, mut t: Text) -> bool fail
         t.l(text_of(d, patch)?)
         return true
     }
+    if u.espresso && own_instruction(u, s, mut t) { return true }
     if f.at(i, F_DYN) {
         if f.at(i, F_DYN_BRANCH) { return linked_branch(u, s, mut t)? }
         if OP_BITS[s.op.to_u64()] & 8 == 0 { fail Unsure { at: a } }
@@ -355,19 +356,21 @@ fn offset_address(u: Unit, f: Fn, s: Site, updates: bool, mut t: Text) {
 /// How memory is reached: straight (the stack and small-data registers), through the game's page table, or
 /// with the cond for hardware registers.
 @derive(Copy, Eq)
-enum Path { Fast, Paged, Generic }
+enum Path { Fast, Paged, Generic, Espresso }
 
 fn path_of(u: Unit, integer: bool, base: u32) -> Path {
-    if integer && (base == 1 || base == 2 || base == 13) { .Fast } else if u.mmu { .Paged } else { .Generic }
+    if u.espresso { .Espresso } else if integer && (base == 1 || base == 2 || base == 13) { .Fast } else if u.mmu { .Paged } else { .Generic }
 }
 
 fn bits_of(kind: u8) -> u32 { match kind { K_U8 => 8, K_U16 | K_S16 | K_U16R => 16, _ => 32 } }
 
 fn load_text(kind: u8, path: Path, address: str) -> str {
     let bits = bits_of(kind)
-    if path == .Fast { return "ld${bits}n(base, $address)" }
-    if kind == K_F32 || kind == K_F64 {
+    let float = kind == K_F32 || kind == K_F64
+    if path == .Fast || (path == .Espresso && !float) { return "ld${bits}n(base, $address)" }
+    if float {
         let name = if kind == K_F32 { "f32" } else { "64" }
+        if path == .Espresso { return "espresso_ld$name(base, $address)" }
         return if path == .Paged { "ppc_mmu_ld$name(ctx, base, $address)" } else { "ld$name(base, $address)" }
     }
     if path == .Paged {
@@ -378,9 +381,11 @@ fn load_text(kind: u8, path: Path, address: str) -> str {
 
 fn store_line(kind: u8, path: Path, value: str, address: str) -> str {
     let bits = bits_of(kind)
-    if path == .Fast { return "st${bits}n(base, $address, $value);" }
-    if kind == K_F32 || kind == K_F64 {
+    let float = kind == K_F32 || kind == K_F64
+    if path == .Fast || (path == .Espresso && !float) { return "st${bits}n(base, $address, $value);" }
+    if float {
         let name = if kind == K_F32 { "f32" } else { "64" }
+        if path == .Espresso { return "espresso_st$name(base, $address, $value);" }
         return if path == .Paged { "ppc_mmu_st$name(ctx, base, $address, $value);" } else { "st$name(base, $address, $value);" }
     }
     if path == .Paged {
