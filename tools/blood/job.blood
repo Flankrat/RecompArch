@@ -1,0 +1,197 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// The job file tools/blood_lift.py writes: the program image, its functions and every setting the
+// translator needs. All numbers are 32-bit little-endian; texts are (length, bytes) padded to 4.
+namespace lift
+
+/// The job file is cut off or damaged. The caller falls back to the Python lifter.
+@derive(Show)
+pub struct BadJob { at: u64 }
+
+/// A text inside the job file.
+@derive(Copy)
+pub struct Span { at: u64, len: u64 }
+
+/// A loaded piece of the program; `at` is where its bytes sit in the job file.
+@derive(Copy)
+pub struct Sect { addr: u32, size: u32, at: u64 }
+
+/// Texts by address, addresses ascending.
+pub struct Named { addrs: Vec<u32>, texts: Vec<Span> }
+
+/// A program or module as the translator sees it (tools/recomp.py Release, ModuleUnit, RelModuleUnit).
+pub struct Unit {
+    fprf: bool, div_zero: bool, accurate_nans: bool, mmu: bool, low_dcbz: bool,
+    mmio_lower: bool, stack_forward: bool,
+    /// a module for any load address: its g_ppcModDelta entry, and its stand-in addresses
+    relocated: bool, reloc_index: u32, canon_lo: u32, canon_hi: u32,
+    /// the unit whose functions are looked up after this one's own (itself when there is none)
+    parent: u64,
+    /// how many of the first functions belong to main.dol: the unwinder scan looks at those
+    main_funcs: u64,
+    sects: Vec<Sect>,
+    starts: Vec<u32>, ends: Vec<u32>,
+    /// jump tables of function i: jt_first[i]..jt_first[i + 1]
+    jt_first: Vec<u64>, jt_addr: Vec<u32>, jt_from: Vec<u64>, jt_targets: Vec<u32>,
+    names: Named, patches: Named, probe_slots: Named, probe_regs: Named,
+    overrides: Vec<u32>, override_kinds: Vec<u32>,
+    dyn_addrs: Vec<u32>, dyn_kinds: Vec<u32>,
+    patch_sites: Vec<u32>, stack_jumps: Vec<u32>, hot_entries: Vec<u32>,
+    /// worked out here (unwind.blood)
+    unwinders: Vec<u32>, unwinders_ft: Vec<u32>,
+}
+
+/// A reading position in the job file.
+struct Reader { at: u64 }
+
+fn Reader.u32(mut r: Reader, d: [u8]) -> u32 fails { BadJob } {
+    if r.at + 4 > d.len() { fail BadJob { at: r.at } }
+    let v = std.bytes.load_u32_le(d, r.at)
+    r.at += 4
+    v
+}
+
+/// A count of things of at least 4 bytes each, so a damaged one can't ask for endless memory.
+fn Reader.count(mut r: Reader, d: [u8]) -> u64 fails { BadJob } {
+    let n = r.u32(d)?.to_u64()
+    if n * 4 > d.len() - r.at { fail BadJob { at: r.at } }
+    n
+}
+
+fn Reader.list(mut r: Reader, d: [u8]) -> Vec<u32> fails { BadJob } {
+    let n = r.count(d)?
+    let out = Vec.with_capacity<u32>(n)
+    for _ in 0..n { out.push(r.u32(d)?) }
+    out
+}
+
+fn Reader.blob(mut r: Reader, d: [u8]) -> Span fails { BadJob } {
+    let len = r.u32(d)?.to_u64()
+    if len > d.len() - r.at { fail BadJob { at: r.at } }
+    let s = Span { at: r.at, len }
+    r.at += (len + 3) / 4 * 4
+    s
+}
+
+fn Reader.named(mut r: Reader, d: [u8]) -> Named fails { BadJob } {
+    let n = r.count(d)?
+    let out = Named { addrs: Vec.with_capacity(n), texts: Vec.with_capacity(n) }
+    for _ in 0..n {
+        out.addrs.push(r.u32(d)?)
+        out.texts.push(r.blob(d)?)
+    }
+    out
+}
+
+fn Reader.unit(mut r: Reader, d: [u8], blobs: Vec<Span>) -> Unit fails { BadJob } {
+    let flags = r.u32(d)?
+    let reloc_index = r.u32(d)?
+    let canon_lo = r.u32(d)?
+    let canon_hi = r.u32(d)?
+    let parent = r.u32(d)?.to_u64()
+    let main_funcs = r.u32(d)?.to_u64()
+    let sects: Vec<Sect> = []
+    for _ in 0..r.count(d)? {
+        let addr = r.u32(d)?
+        let blob = r.u32(d)?.to_u64()
+        if blob >= blobs.len() { fail BadJob { at: r.at } }
+        sects.push(Sect { addr, size: blobs[blob].len.to_u32(), at: blobs[blob].at })
+    }
+    let starts = r.list(d)?
+    let ends = r.list(d)?
+    if ends.len() != starts.len() { fail BadJob { at: r.at } }
+    let jt_first: Vec<u64> = [0]
+    let jt_addr: Vec<u32> = []
+    let jt_from: Vec<u64> = [0]
+    let jt_targets: Vec<u32> = []
+    for _ in 0..starts.len() {
+        for _ in 0..r.count(d)? {
+            jt_addr.push(r.u32(d)?)
+            for _ in 0..r.count(d)? { jt_targets.push(r.u32(d)?) }
+            jt_from.push(jt_targets.len())
+        }
+        jt_first.push(jt_addr.len())
+    }
+    let names = r.named(d)?
+    let patches = r.named(d)?
+    let probe_slots = r.named(d)?
+    let probe_regs = r.named(d)?
+    let overrides = r.list(d)?
+    let override_kinds = r.list(d)?
+    let dyn_addrs = r.list(d)?
+    let dyn_kinds = r.list(d)?
+    if override_kinds.len() != overrides.len() || dyn_kinds.len() != dyn_addrs.len() || main_funcs > starts.len() {
+        fail BadJob { at: r.at }
+    }
+    Unit {
+        fprf: flags & 1 != 0, div_zero: flags & 2 != 0, accurate_nans: flags & 4 != 0, mmu: flags & 8 != 0,
+        low_dcbz: flags & 16 != 0, mmio_lower: flags & 32 != 0, stack_forward: flags & 64 != 0,
+        relocated: flags & 128 != 0, reloc_index, canon_lo, canon_hi, parent, main_funcs, sects, starts, ends,
+        jt_first, jt_addr, jt_from, jt_targets, names, patches, probe_slots, probe_regs, overrides, override_kinds,
+        dyn_addrs, dyn_kinds, patch_sites: r.list(d)?, stack_jumps: r.list(d)?, hot_entries: r.list(d)?,
+        unwinders: [], unwinders_ft: [],
+    }
+}
+
+/// Every unit of a job file.
+pub fn read_job(d: [u8]) -> Vec<Unit> fails { BadJob } {
+    let r = Reader { at: 0 }
+    if r.u32(d)? != 0x314A4C52 { fail BadJob { at: 0 } } // "RLJ1"
+    let blobs: Vec<Span> = []
+    for _ in 0..r.count(d)? { blobs.push(r.blob(d)?) }
+    let units: Vec<Unit> = []
+    for _ in 0..r.count(d)? { units.push(r.unit(d, blobs)?) }
+    for u in units {
+        if u.parent >= units.len() { fail BadJob { at: r.at } }
+    }
+    units
+}
+
+/// Where the first of the ascending `xs` that is not below `x` stands.
+pub fn lower_bound(xs: [u32], x: u32) -> u64 {
+    let lo: u64 = 0
+    let hi = xs.len()
+    while lo < hi {
+        let mid = (lo + hi) / 2
+        if xs[mid] < x { lo = mid + 1 } else { hi = mid }
+    }
+    lo
+}
+
+pub fn has(xs: [u32], x: u32) -> bool {
+    let i = lower_bound(xs, x)
+    i < xs.len() && xs[i] == x
+}
+
+pub fn Named.find(n: Named, addr: u32) -> Option<Span> {
+    let i = lower_bound(n.addrs, addr)
+    if i < n.addrs.len() && n.addrs[i] == addr { .Some(n.texts[i]) } else { .None }
+}
+
+/// The big-endian word at addr, or none when no section holds addr. A word that a section holds only a
+/// part of is an error in the Python lifter too: it is left to that one.
+pub fn Unit.read32(u: Unit, d: [u8], addr: u32) -> Option<u32> fails { Unsure } {
+    for s in u.sects {
+        if addr >= s.addr && addr - s.addr < s.size {
+            let off = (addr - s.addr).to_u64()
+            if off + 4 > s.size.to_u64() { fail Unsure { at: addr } }
+            return .Some(std.bytes.load_u32_be(d, s.at + off))
+        }
+    }
+    .None
+}
+
+pub fn Unit.is_func(u: Unit, units: Vec<Unit>, addr: u32) -> bool {
+    u.names.find(addr).is_some() || units[u.parent].names.find(addr).is_some()
+}
+
+/// What the runtime's override of a function is, as far as the translator cares (OVR_...), 0 for any other.
+pub fn Unit.override_of(u: Unit, addr: u32) -> u32 {
+    let i = lower_bound(u.overrides, addr)
+    if i < u.overrides.len() && u.overrides[i] == addr { u.override_kinds[i] } else { 0 }
+}
+
+pub const OVR_SAVE_CONTEXT: u32 = 1
+pub const OVR_LOAD_CONTEXT: u32 = 2
+pub const OVR_SETJMP: u32 = 3
+pub const OVR_SETJMP2: u32 = 4
+pub const DYN_BRANCH: u32 = 1

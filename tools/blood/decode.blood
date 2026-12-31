@@ -1,0 +1,158 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// PowerPC 750CL words: which instruction, and its fields (tools/ppc.py).
+namespace lift
+
+/// This function needs something the Blood lifter leaves to the Python one, which then translates it (or
+/// reports what is wrong with it) as always.
+@derive(Show)
+pub struct Unsure { at: u32 }
+
+pub fn op_of(w: u32) -> u8 {
+    let x = ((w >> 1) & 0x3FF).to_u64()
+    match w >> 26 {
+        4 => EXTENDED_4[x],
+        19 => EXTENDED_19[x],
+        31 => EXTENDED_31[x],
+        59 => EXTENDED_59[x],
+        63 => EXTENDED_63[x],
+        p => PRIMARY[p.to_u64()],
+    }
+}
+
+/// The record bit, as the decoder reports it for this op.
+@inline
+pub fn rc_of(w: u32, op: u8) -> bool {
+    match RC_MODE[op.to_u64()] { 0 => false, 1 => w & 1 != 0, _ => true }
+}
+
+@inline
+pub fn oe_of(w: u32, op: u8) -> bool { w & 0x400 != 0 && HAS_OE[op.to_u64()] != 0 }
+
+// Fields by where they are. rD, rS, crbD, BO, TO: rd. rA, crbA, BI: ra. rB, crbB, SH, NB: rb. frC, MB: rc. ME: me.
+@inline
+pub fn rd(w: u32) -> u32 { (w >> 21) & 31 }
+@inline
+pub fn ra(w: u32) -> u32 { (w >> 16) & 31 }
+@inline
+pub fn rb(w: u32) -> u32 { (w >> 11) & 31 }
+@inline
+pub fn frc(w: u32) -> u32 { (w >> 6) & 31 }
+@inline
+pub fn me(w: u32) -> u32 { (w >> 1) & 31 }
+@inline
+pub fn lk(w: u32) -> bool { w & 1 != 0 }
+@inline
+pub fn aa(w: u32) -> bool { w & 2 != 0 }
+@inline
+pub fn uimm(w: u32) -> u32 { w & 0xFFFF }
+/// The signed immediate, as its 32-bit pattern.
+@inline
+pub fn simm(w: u32) -> u32 { sext(w & 0xFFFF, 0x8000) }
+@inline
+pub fn crfd(w: u32) -> u32 { (w >> 23) & 7 }
+@inline
+pub fn crfs(w: u32) -> u32 { (w >> 18) & 7 }
+/// spr and tbr: the two halves are swapped in the word.
+@inline
+pub fn spr(w: u32) -> u32 { ((w >> 11) & 31) << 5 | ((w >> 16) & 31) }
+
+@inline
+pub fn sext(v: u32, sign: u32) -> u32 { (v ^ sign).wrapping_sub(sign) }
+
+/// A 32-bit pattern as a signed number.
+@inline
+pub fn signed(v: u32) -> i64 { if v >> 31 != 0 { v.to_i64() - 0x1_0000_0000 } else { v.to_i64() } }
+
+/// Where a b or bc at addr goes.
+pub fn branch_target(addr: u32, w: u32) -> u32 {
+    let d = if w >> 26 == 18 { sext(w & 0x03FF_FFFC, 0x0200_0000) } else { sext(w & 0xFFFC, 0x8000) }
+    if aa(w) { d } else { addr.wrapping_add(d) }
+}
+
+/// MASK(MB, ME): ones from bit mb through bit me, bit 0 the most significant, wrapping around.
+pub fn rotate_mask(mb: u32, me: u32) -> u32 {
+    let from: u32 = 0xFFFF_FFFF >> mb
+    let to: u32 = 0xFFFF_FFFF << (31 - me)
+    if mb <= me { from & to } else { from | to }
+}
+
+/// An unconditional branch by its BO field.
+@inline
+pub fn always(w: u32) -> bool { rd(w) & 0x14 == 0x14 }
+
+/// bl, bcl, bclrl or bcctrl.
+pub fn is_call(w: u32) -> bool {
+    let p = w >> 26
+    let xo = (w >> 1) & 0x3FF
+    w & 1 != 0 && (p == 16 || p == 18 || (p == 19 && (xo == 16 || xo == 528)))
+}
+
+/// The general registers a word can write as a bit mask, or none when it can't be followed (recomp.gpr_writes).
+pub fn gpr_writes(w: u32) -> Option<u32> {
+    let d: u32 = 1 << rd(w)
+    let a: u32 = 1 << ra(w)
+    let xo = (w >> 1) & 0x3FF
+    match w >> 26 {
+        7 | 8 | 12 | 13 | 14 | 15 | 32 | 34 | 40 | 42 => .Some(d),
+        20 | 21 | 22 | 23 | 24 | 25 | 26 | 27 | 28 | 29 => .Some(a),
+        33 | 35 | 41 | 43 => .Some(d | a),
+        10 | 11 | 36 | 38 | 44 | 47 | 48 | 50 | 52 | 54 | 56 | 59 | 60 | 63 => .Some(0),
+        37 | 39 | 45 | 49 | 51 | 53 | 55 | 57 | 61 | 4 => .Some(a),
+        16 | 18 => if w & 1 != 0 { .None } else { .Some(0) },
+        19 => if (w & 1 != 0 && (xo == 16 || xo == 528)) || xo == 50 { .None } else { .Some(0) },
+        31 => if xo == 4 || xo == 533 || xo == 597 { .None } else { .Some(d | a) },
+        _ => .None,
+    }
+}
+
+/// Whether the word can change register n (FuncGen.gpr_written; a cautious yes is allowed).
+pub fn gpr_written(w: u32, n: u32) -> bool {
+    let d = rd(w)
+    let a = ra(w)
+    match w >> 26 {
+        16 | 17 | 18 | 19 | 10 | 11 | 3 | 2 | 47 | 48 | 50 | 52 | 54 | 36 | 38 | 44 | 59 | 63 | 56 | 60 => false,
+        37 | 39 | 45 | 49 | 51 | 53 | 55 | 57 | 61 | 20 | 21 | 23 | 24 | 25 | 26 | 27 | 28 | 29 => n == a,
+        4 => ((w >> 1) & 0x3F == 38 || (w >> 1) & 0x3F == 39) && n == a,
+        46 => n >= d,
+        7 | 8 | 12 | 13 | 14 | 15 | 32 | 34 | 40 | 42 => n == d,
+        31 => gpr_written_31((w >> 1) & 0x3FF, d, a, n),
+        _ => n == d || n == a,
+    }
+}
+
+fn gpr_written_31(xo: u32, d: u32, a: u32, n: u32) -> bool {
+    match xo {
+        695 | 759 => n == a,
+        0 | 32 | 4 | 86 | 54 | 278 | 470 | 1014 | 982 | 246 | 598 | 854 | 150 | 151 | 215 | 407 | 662 | 918 | 663
+            | 727 | 983 | 467 | 144 | 146 | 210 | 242 | 306 | 566 | 370 => false,
+        183 | 247 | 439 => n == a,
+        597 | 533 => true,
+        28 | 60 | 444 | 412 | 124 | 316 | 284 | 476 | 24 | 536 | 792 | 824 | 26 | 922 | 954 => n == a,
+        _ => match xo & 0x1FF {
+            266 | 10 | 138 | 202 | 234 | 40 | 8 | 136 | 200 | 232 | 104 | 235 | 75 | 11 | 491 | 459 => n == d,
+            _ => match xo {
+                23 | 87 | 279 | 343 | 534 | 790 | 20 | 339 | 83 | 19 | 371 | 595 | 659 => n == d,
+                _ => n == d || n == a,
+            },
+        },
+    }
+}
+
+/// An unconditional blr or bctr, or a b without link.
+pub fn ends_flow(w: u32) -> bool {
+    let p = w >> 26
+    let xo = (w >> 1) & 0x3FF
+    if p == 18 { w & 1 == 0 } else { p == 19 && (xo == 16 || xo == 528) && w & 1 == 0 && always(w) }
+}
+
+/// bl/bcl, blrl, bctrl, or an unconditional blr/bctr.
+pub fn calls_or_returns(w: u32) -> bool {
+    let p = w >> 26
+    let xo = (w >> 1) & 0x3FF
+    if p == 16 || p == 18 { w & 1 != 0 } else { p == 19 && (xo == 16 || xo == 528) && (w & 1 != 0 || always(w)) }
+}
+
+pub const BLR: u32 = 0x4E80_0020
+pub const BCTR: u32 = 0x4E80_0420
+pub const SPR_LR: u32 = 8
+pub const SPR_CTR: u32 = 9

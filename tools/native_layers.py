@@ -41,6 +41,7 @@ if __name__ == '__main__' and ('-h' in sys.argv or '--help' in sys.argv):
     print(__doc__)
     sys.exit(0)
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import blood_lift   # noqa: E402  (EXPERIMENTAL)
 from dol import Dol   # noqa: E402
 
 # The layers: the SDK libraries (name prefixes in sdk_libs.txt) and the hardware blocks
@@ -162,12 +163,34 @@ def _walk(words, f, ptrs, on_access, on_store_hw):
 SHARED_REGS = (0xCC003000, 0xCC003004, 0xCC00500A)
 
 
+_last_accesses = [None, None, None]
+
+
+def _accesses(dol, funcs):
+    """EXPERIMENTAL: the accesses of a program found by the Blood program (tools/blood_lift.py), the last
+    program's kept: scan() is asked several times about the same one. None: use the Python walk."""
+    if _last_accesses[0] != dol.raw or _last_accesses[1] != funcs:
+        found = blood_lift.hardware_accesses(dol, funcs)
+        if found is None:
+            return None
+        _last_accesses[:] = dol.raw, funcs, found
+    return _last_accesses[2]
+
+
 def scan(dol, funcs, stores_only=False, skip_shared=False):
     """{block: set of function starts} of the functions that access each hardware block (with
     stores_only, that write to it; with skip_shared, not counting SHARED_REGS). Two passes: the
     globals the SDK keeps hardware addresses in (GX's __cpReg / __peReg, set once in GXInit,
     then loaded wherever a register is read), then every access through a lis-made address or
     one loaded from such a global."""
+    accesses = _accesses(dol, funcs)
+    if accesses is not None:
+        out = {}
+        for start, address, store in accesses:
+            block = block_of(address)
+            if block and (store or not stores_only) and not (skip_shared and (address & ~1) in SHARED_REGS):
+                out.setdefault(block, set()).add(start)
+        return out
     words = _words(dol)
     ptrs = {}
     for f in funcs:

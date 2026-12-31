@@ -1,0 +1,75 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Functions that can return past their caller (tools/recomp.py find_unwinders).
+namespace lift
+
+/// What one function does with the stack frame, and which other functions it branches on to.
+struct Frame { push: bool, pop: bool, tails: Vec<u64> }
+
+fn frame_of(d: [u8], u: Unit, i: u64, fall_through: bool) -> Frame fails { Unsure } {
+    let start = u.starts[i]
+    let end = u.ends[i]
+    let out = Frame { push: false, pop: false, tails: [] }
+    let addr = start
+    while addr < end {
+        let .Some(w) = u.read32(d, addr)? else { break }
+        let op = w >> 26
+        let own_stack = rd(w) == 1 && ra(w) == 1
+        if op == 37 && own_stack { // stwu r1,-N(r1)
+            out.push = true
+        } else if op == 31 && own_stack && (w >> 1) & 0x3FF == 183 { // stwux r1,r1,rB
+            out.push = true
+        } else if op == 14 && own_stack && w & 0x8000 != 0 { // addi r1,r1,-N: a frame made by hand
+            out.push = true
+        } else if op == 14 && own_stack && w & 0xFFFF != 0 { // addi r1,r1,+N
+            out.pop = true
+        } else if (op == 16 || op == 18) && w & 1 == 0 { // b / bc (no link)
+            let t = branch_target(addr, w)
+            if !(start <= t && t < end) { add_start(mut out.tails, u, t) }
+        }
+        addr += 4
+    }
+    if fall_through {
+        // runs off its end into the next function unless its last word ends the flow
+        if u.read32(d, end.wrapping_sub(4))? is .Some(w) {
+            let xo = (w >> 1) & 0x3FF
+            let p = w >> 26
+            let ends = (p == 18 && w & 1 == 0) || (p == 19 && xo == 50)
+                || (p == 19 && (xo == 16 || xo == 528) && w & 1 == 0 && always(w))
+            if !ends { add_start(mut out.tails, u, end) }
+        }
+    }
+    out
+}
+
+/// Adds the main.dol function that starts at t, if one does.
+fn add_start(mut v: Vec<u64>, u: Unit, t: u32) {
+    let i = lower_bound(u.starts[..u.main_funcs], t)
+    if i < u.main_funcs && u.starts[i] == t { v.push(i) }
+}
+
+/// The starts of the main.dol functions that can return past their caller, without the runtime's overrides.
+pub fn find_unwinders(d: [u8], u: Unit, fall_through: bool) -> Vec<u32> fails { Unsure } {
+    let frames = Vec.with_capacity<Frame>(u.main_funcs)
+    for i in 0..u.main_funcs { frames.push(frame_of(d, u, i, fall_through)?) }
+    let is = Vec.filled(u.main_funcs, false)
+    for i in 0..u.main_funcs { is[i] = frames[i].pop && !frames[i].push }
+    let grew = true
+    while grew {
+        grew = false
+        for i in 0..u.main_funcs {
+            if is[i] || frames[i].push { continue }
+            for t in frames[i].tails {
+                if is[t] {
+                    is[i] = true
+                    grew = true
+                    break
+                }
+            }
+        }
+    }
+    let out: Vec<u32> = []
+    for i in 0..u.main_funcs {
+        if is[i] && !has(u.overrides, u.starts[i]) { out.push(u.starts[i]) }
+    }
+    out
+}

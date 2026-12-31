@@ -1,0 +1,212 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Jumps, calls, returns and task switches (FuncGen's sections "jumps, calls and returns").
+namespace lift
+
+/// What the translators read: the job, its units and the function.
+pub struct Site { a: u32, w: u32, op: u8, i: u64 }
+
+fn name_of(d: [u8], units: Vec<Unit>, f: Fn, a: u32) -> Option<str> fails { Unsure } {
+    let u: view Unit = units[f.unit]
+    if u.names.find(a) is .Some(s) { return .Some(text_of(d, s)?) }
+    if units[u.parent].names.find(a) is .Some(s) { return .Some(text_of(d, s)?) }
+    .None
+}
+
+/// Goes back to the local return point LR names, when it names one.
+fn return_points(u: Unit, f: Fn, mut t: Text) {
+    if f.returns.is_empty() { return }
+    t.open("{")
+    t.l("const uint32_t back = ctx.lr & ~3u;")
+    for p in f.returns { t.l("if (back == ${u.game_address(p)}) goto ${f.label(p)};") }
+    t.close()
+}
+
+/// Leaves the function for target.
+pub fn tail_call(d: [u8], units: Vec<Unit>, f: Fn, target: u32, mut t: Text) fails { Unsure } {
+    let u: view Unit = units[f.unit]
+    match name_of(d, units, f, target)? {
+        .Some(name) => t.l("$name(ctx, base);"),
+        .None => t.l("PPC_CALL_INDIRECT(${u.game_address(target)});"),
+    }
+    return_points(u, f, mut t)
+    t.l("return;")
+}
+
+/// Control goes on at target: its label, else a tail call; an interrupt check first when it goes backwards.
+pub fn jump(d: [u8], units: Vec<Unit>, f: Fn, from: u32, target: u32, mut t: Text) fails { Unsure } {
+    if target <= from { t.l("PPC_CHECK_IRQ();") }
+    if f.inside(target) { t.l("goto ${f.label(target)};") } else { tail_call(d, units, f, target, mut t)? }
+}
+
+/// Counts CTR down when the branch says so, and opens the "if" of its condition; false: unconditional.
+fn open_condition(w: u32, counts_ctr: bool, mut t: Text) -> bool {
+    let bo = rd(w)
+    let cond = ""
+    if counts_ctr && bo & 4 == 0 {
+        t.l("ctx.ctr -= 1u;")
+        cond.push(if bo & 2 != 0 { "ctx.ctr == 0u" } else { "ctx.ctr != 0u" })
+    }
+    if bo & 16 == 0 {
+        if !cond.is_empty() { cond.push(" && ") }
+        cond.push(if bo & 8 != 0 { "ctx.cr[${ra(w)}]" } else { "!ctx.cr[${ra(w)}]" })
+    }
+    if cond.is_empty() { return false }
+    t.open("if ($cond) {")
+    true
+}
+
+/// A call with LR = the next word; `rules`: a bl, which gets the rules for calls by name.
+fn call(d: [u8], units: Vec<Unit>, f: Fn, s: Site, target: u32, rules: bool, mut t: Text) fails { Unsure } {
+    let u: view Unit = units[f.unit]
+    let next = u.game_address(s.a + 4)
+    if f.at(s.i, F_LOCAL_CALL) {
+        t.l("ctx.lr = $next;")
+        t.l("goto ${f.label(target)};")
+        return
+    }
+    let .Some(name) = name_of(d, units, f, target)? else {
+        t.l("ctx.lr = $next;")
+        t.l("PPC_CALL_INDIRECT(${u.game_address(target)});")
+        return
+    }
+    let override = if rules { u.override_of(target) } else { 0 }
+    if override == OVR_SETJMP || override == OVR_SETJMP2 {
+        // the game's own setjmp through a host setjmp in this frame
+        let buffer = "host_jump_buffer_${digits(s.a + 4)}"
+        t.l("PPCHostJmpBuf $buffer;")
+        t.l("ctx.lr = $next;")
+        t.open("if (ppc_host_setjmp(&$buffer) == 0) {")
+        t.l("const uint32_t saved_r0 = ctx.r[0];")
+        t.l("const uint64_t saved_f0 = ctx.f[0].u64;")
+        t.l("ctx.r[0] = 0x534A4D50u;")
+        t.l("ctx.f[0].u64 = (uint64_t)(uintptr_t)&$buffer;")
+        t.l(if override == OVR_SETJMP { "ovr_GameSetjmp(ctx, base);" } else { "ovr_GameSetjmp2(ctx, base);" })
+        t.l("ctx.r[0] = saved_r0;")
+        t.l("ctx.f[0].u64 = saved_f0;")
+        t.close()
+    } else {
+        t.l("ctx.lr = $next;")
+        t.l("$name(ctx, base);")
+    }
+    if !rules { return }
+    if has(u.unwinders, target) { t.l("if (ctx.lr != $next) return;") }
+    // OSLoadContext comes back when this thread is resumed: on to its OSSaveContext's return point
+    if override == OVR_LOAD_CONTEXT && !f.saved.is_empty() {
+        let resume = f.saved[0]
+        for p in f.saved { if p <= s.a + 4 { resume = p } }
+        t.l("if (ctx.resumed) { ctx.resumed = 0; ctx.r[3] = 1; goto ${f.label(resume)}; }")
+    }
+}
+
+pub fn branch(d: [u8], units: Vec<Unit>, f: Fn, s: Site, mut t: Text) -> bool fails { Unsure } {
+    let target = branch_target(s.a, s.w)
+    if !lk(s.w) {
+        jump(d, units, f, s.a, target, mut t)?
+        return false
+    }
+    if target == s.a + 4 { t.l("ctx.lr = ${units[f.unit].game_address(target)};") } else { call(d, units, f, s, target, true, mut t)? }
+    true
+}
+
+pub fn branch_conditional(d: [u8], units: Vec<Unit>, f: Fn, s: Site, mut t: Text) -> bool fails { Unsure } {
+    let target = branch_target(s.a, s.w)
+    let opened = open_condition(s.w, true, mut t)
+    if !lk(s.w) {
+        jump(d, units, f, s.a, target, mut t)?
+    } else if target == s.a + 4 {
+        t.l("ctx.lr = ${units[f.unit].game_address(target)};")
+    } else {
+        call(d, units, f, s, target, false, mut t)?
+    }
+    if opened { t.close() }
+    opened || lk(s.w)
+}
+
+/// A switch to another task's stack through the runtime; `to_lr`: by blr, else by bctr.
+fn task_switch(d: [u8], units: Vec<Unit>, f: Fn, s: Site, to_lr: bool, mut t: Text) -> bool fails { Unsure } {
+    let record = "task_switch_${digits(s.a)}"
+    let target = if to_lr { "ctx.lr & ~3u" } else { "ctx.ctr & ~3u" }
+    let resume = if to_lr { "0u" } else { units[f.unit].game_address(s.a + 4) }
+    t.open("{")
+    t.l("PPCStackSwitch $record = { $target, r1_before_switch, $resume, incoming_r1, incoming_lr, 1u, 0u, 0u };")
+    t.l("PPC_STACK_SWITCH($record);")
+    t.l(if to_lr { "return;" } else { "if ($record.how != 0u) return;" })
+    t.close()
+    if to_lr { return false }
+    if f.inside(s.a + 4) { return true }
+    tail_call(d, units, f, s.a + 4, mut t)?
+    false
+}
+
+pub fn branch_to_lr(d: [u8], units: Vec<Unit>, f: Fn, s: Site, mut t: Text) -> bool fails { Unsure } {
+    let u: view Unit = units[f.unit]
+    let opened = open_condition(s.w, true, mut t)
+    if lk(s.w) {
+        let next = u.game_address(s.a + 4)
+        t.open("{")
+        t.l("const uint32_t target = ctx.lr & ~3u;")
+        t.l("ctx.lr = $next;")
+        t.l("PPC_CALL_INDIRECT(target);")
+        if f.at(s.i, F_TABLE_CALL) { t.l("if (ctx.lr != $next) return;") }
+        t.close()
+        if opened { t.close() }
+        return true
+    }
+    if f.at(s.i, F_STACK_JUMP) || f.code_jump(d, u, s.a, false)? {
+        t.l("ovr_GameStackJump(ctx, base);")
+        t.l("return;")
+    } else if f.at(s.i, F_SWITCH) {
+        let _ = task_switch(d, units, f, s, true, mut t)?
+    } else if f.at(s.i, F_LR_JUMP) {
+        t.l("ppc_lr_jump(ctx, base, incoming_lr);")
+        t.l("return;")
+    } else {
+        return_points(u, f, mut t)
+        t.l("return;")
+    }
+    if opened { t.close() }
+    opened
+}
+
+pub fn branch_to_ctr(d: [u8], units: Vec<Unit>, f: Fn, s: Site, mut t: Text) -> bool fails { Unsure } {
+    let u: view Unit = units[f.unit]
+    if lk(s.w) {
+        let next = u.game_address(s.a + 4)
+        let opened = open_condition(s.w, false, mut t)
+        t.open("{")
+        t.l("const uint32_t target = ctx.ctr & ~3u;")
+        t.l("ctx.lr = $next;")
+        t.l("PPC_CALL_INDIRECT(target);")
+        t.l("if (ctx.lr != $next) return;")
+        t.close()
+        if opened { t.close() }
+        return true
+    }
+    if f.at(s.i, F_SWITCH) { return task_switch(d, units, f, s, false, mut t)? }
+    let opened = open_condition(s.w, false, mut t)
+    if f.table_at(u, s.a) is .Some(range) {
+        t.l("switch ((ctx.ctr & ~3u) - ${u.game_address(f.start)}) {")
+        let seen: Set<u32> = Set.new()
+        for k in range.0..range.1 {
+            let target = u.jt_targets[k]
+            let offset = target.wrapping_sub(f.start)
+            if !seen.insert(offset) { continue }
+            t.l("case ${hx(offset)}: ")
+            // (the jump on the same line, its own lines joined by spaces)
+            let level = t.level
+            t.level = 0
+            t.flat = true
+            t.started = false
+            jump(d, units, f, s.a, target, mut t)?
+            t.level = level
+            t.flat = false
+        }
+        t.l("default: PPC_CALL_INDIRECT(ctx.ctr & ~3u); return;")
+        t.l("}")
+    } else {
+        t.l("PPC_CALL_INDIRECT(ctx.ctr & ~3u);")
+        t.l("return;")
+    }
+    if opened { t.close() }
+    opened
+}

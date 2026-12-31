@@ -1,0 +1,663 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// What each instruction does, as C++ (tools/recomp.py FuncGen's translators). The Python side is the
+// reference: both must write the same text, byte for byte.
+namespace lift
+
+/// The 16-bit immediate as text; one the module's linker fills in is read from memory at run time.
+struct Imm { signed: str, unsigned: str, shifted: str, number: str }
+
+fn immediate(u: Unit, f: Fn, s: Site) -> Imm {
+    if f.at(s.i, F_DYN) {
+        let half = "ld16n(base, ${u.game_address(s.a)} + 2u)"
+        return Imm { signed: "(uint32_t)(int32_t)(int16_t)$half", unsigned: half.clone(), shifted: "($half << 16)",
+                     number: "(int32_t)(int16_t)$half" }
+    }
+    Imm { signed: hx(simm(s.w)), unsigned: hx(uimm(s.w)), shifted: hx(uimm(s.w) << 16), number: "${signed(simm(s.w))}" }
+}
+
+/// Only the signed one, which most instructions want.
+fn signed_immediate(u: Unit, f: Fn, s: Site) -> str {
+    if f.at(s.i, F_DYN) { immediate(u, f, s).signed } else { hx(simm(s.w)) }
+}
+
+/// The CR0 update of a record form.
+fn record(s: Site, reg: u32, mut t: Text) { if rc_of(s.w, s.op) { t.l("PPC_CR0(ctx.r[$reg]);") } }
+
+/// Everything one word of the function does; false when control can't go on to the next.
+pub fn entry(d: [u8], units: Vec<Unit>, f: Fn, i: u64, mut t: Text) -> bool fails { Unsure } {
+    let u: view Unit = units[f.unit]
+    let a = f.addr(i)
+    let s = Site { a, w: f.words[i], op: f.ops[i], i }
+    if f.at(i, F_PATCH_SITE) {
+        let here = u.game_address(a)
+        t.open("if (ld32n(base, $here) != ${s.w}u) {")
+        t.l("if (ppc_patch_site(ctx, base, $here, incoming_lr)) return;")
+        jump(d, units, f, a, a + 4, mut t)?
+        t.close()
+    }
+    if f.at(i, F_PROBED) && u.probe_slots.find(a) is .Some(slot) && u.probe_regs.find(a) is .Some(reg) {
+        t.l("g_tasProbe[${text_of(d, slot)?}] = ctx.r[${text_of(d, reg)?}];")
+    }
+    if f.at(i, F_PATCHED) && u.patches.find(a) is .Some(patch) {
+        t.l(text_of(d, patch)?)
+        return true
+    }
+    if f.at(i, F_DYN) {
+        if f.at(i, F_DYN_BRANCH) { return linked_branch(u, s, mut t)? }
+        if OP_BITS[s.op.to_u64()] & 8 == 0 { fail Unsure { at: a } }
+    }
+    if f.has_switches {
+        // r1 is about to come from elsewhere: lwz r1,d(rA) or mr r1,rS
+        let w = s.w
+        if (s.op == OP_LWZ && rd(w) == 1 && ra(w) != 1) || (s.op == OP_OR && ra(w) == 1 && rd(w) == rb(w) && rd(w) != 1) {
+            t.l("r1_before_switch = ctx.r[1];")
+        }
+    }
+    match CLASS[s.op.to_u64()] {
+        C_B => return branch(d, units, f, s, mut t)?,
+        C_BC => return branch_conditional(d, units, f, s, mut t)?,
+        C_BCLR => return branch_to_lr(d, units, f, s, mut t)?,
+        C_BCCTR => return branch_to_ctr(d, units, f, s, mut t)?,
+        C_RFI => { t.l("ppc_rfi(ctx, base);"); t.l("return;"); return false }
+        C_SC => t.l("ppc_sc(ctx, base, ${u.game_address(a)});"),
+        C_TRAP => {
+            let second = if s.op == OP_TW { r(rb(s.w)) } else { signed_immediate(u, f, s) }
+            t.l("ppc_trap(ctx, base, ${u.game_address(a)}, ${rd(s.w)}, ctx.r[${ra(s.w)}], $second);")
+        }
+        C_IMM => immediate_arithmetic(u, f, s, mut t),
+        C_CARRY => carrying(s, mut t),
+        C_MULDIV => multiply_divide(s, mut t),
+        C_LOGIMM => logical_immediate(u, f, s, mut t),
+        C_LOGREG => logical_register(s, mut t),
+        C_SHIFT => shift(s, mut t),
+        C_ROT => rotate(s, mut t),
+        C_CMP => compare(u, f, s, mut t),
+        C_CR => condition_register(s, mut t),
+        C_SPR => special_register(s, mut t),
+        C_SEG => segment_register(u, s, mut t),
+        C_MEM => memory(u, f, s, mut t),
+        C_MULTI => multiple(u, f, s, mut t),
+        C_STRING => string_move(u, s, mut t),
+        C_RESERVE => reservation(u, s, mut t),
+        C_PSQ => paired_access(u, s, mut t),
+        C_CACHE => cache(u, s, mut t),
+        C_FP => floating(u, s, mut t),
+        C_FMOVE => floating_move(s, mut t),
+        C_FCONV => {
+            t.l("ctx.f[${rd(s.w)}].u64 = ${if s.op == OP_FCTIW { "ppc_fctiw(ctx, " } else { "ppc_fctiwz(" }}ctx.f[${rb(s.w)}].f64);")
+            if rc_of(s.w, s.op) { t.l("PPC_CR1();") }
+        }
+        C_FCMP => {
+            let slot = if s.op == OP_PS_CMPU1 || s.op == OP_PS_CMPO1 { "ps1" } else { "f64" }
+            t.l("PPC_FCMP(${crfd(s.w)}, ctx.f[${ra(s.w)}].$slot, ctx.f[${rb(s.w)}].$slot);")
+        }
+        C_FPSCR => fpscr(s, mut t),
+        C_PS => paired_single(u, s, mut t),
+        _ => t.l("if (ppc_illegal(ctx, base, ${u.game_address(a)}, ${s.w}u, incoming_lr)) return;"),
+    }
+    true
+}
+
+/// A b/bl whose target the module's linker fills in.
+fn linked_branch(u: Unit, s: Site, mut t: Text) -> bool fails { Unsure } {
+    if s.op != OP_B || aa(s.w) { fail Unsure { at: s.a } }
+    t.open("{")
+    t.l("const uint32_t here = ${u.game_address(s.a)};")
+    t.l("const uint32_t word = ld32n(base, here);")
+    t.l("const uint32_t target = here + (uint32_t)((int32_t)((word & 0x03FFFFFCu) << 6) >> 6);")
+    if lk(s.w) { t.l("ctx.lr = here + 4u;") }
+    t.l("PPC_CALL_INDIRECT(target);")
+    if !lk(s.w) { t.l("return;") }
+    t.close()
+    lk(s.w)
+}
+
+// ---------------------------------------------------------------- integer
+
+fn immediate_arithmetic(u: Unit, f: Fn, s: Site, mut t: Text) {
+    let to = rd(s.w)
+    let from = ra(s.w)
+    match s.op {
+        OP_ADDI | OP_ADDIS => {
+            let value = if s.op == OP_ADDI { signed_immediate(u, f, s) } else { immediate(u, f, s).shifted }
+            t.l(if from != 0 { "ctx.r[$to] = ctx.r[$from] + $value;" } else { "ctx.r[$to] = $value;" })
+        }
+        OP_MULLI => t.l("ctx.r[$to] = (uint32_t)((int64_t)(int32_t)ctx.r[$from] * ${immediate(u, f, s).number});"),
+        _ => {
+            let left = if s.op == OP_SUBFIC { "(uint64_t)(uint32_t)~ctx.r[$from] + 1u" } else { "(uint64_t)ctx.r[$from]" }
+            t.open("{")
+            t.l("const uint64_t total = $left + ${signed_immediate(u, f, s)};")
+            t.l("ctx.xer_ca = (uint8_t)(total >> 32);")
+            t.l("ctx.r[$to] = (uint32_t)total;")
+            if s.op == OP_ADDIC_DOT { t.l("PPC_CR0(ctx.r[$to]);") }
+            t.close()
+        }
+    }
+}
+
+fn overflow(exact: str, result: str, mut t: Text) {
+    t.l("ctx.xer_ov = (uint8_t)($exact != $result);")
+    t.l("ctx.xer_so |= ctx.xer_ov;")
+}
+
+fn carrying(s: Site, mut t: Text) {
+    let form = CARRY_FORM[s.op.to_u64()]
+    let to = rd(s.w)
+    let a = ra(s.w)
+    let sets_carry = form & 32 != 0
+    let oe = oe_of(s.w, s.op)
+    if !sets_carry && !oe {
+        t.l(match s.op {
+            OP_ADD => "ctx.r[$to] = ctx.r[$a] + ctx.r[${rb(s.w)}];",
+            OP_SUBF => "ctx.r[$to] = ctx.r[${rb(s.w)}] - ctx.r[$a];",
+            _ => "ctx.r[$to] = 0u - ctx.r[$a];",
+        })
+        record(s, to, mut t)
+        return
+    }
+    let left = if form & 1 != 0 { "~ctx.r[$a]" } else { "ctx.r[$a]" }
+    let right = match (form >> 1) & 3 { 0 => r(rb(s.w)), 1 => "0xFFFFFFFFu", _ => "0u" }
+    let carry = match (form >> 3) & 3 { 0 => "0u", 1 => "1u", _ => "(uint32_t)ctx.xer_ca" }
+    t.open("{")
+    t.l("const uint32_t left = $left, right = $right, carry_in = $carry;")
+    t.l("const uint64_t total = (uint64_t)left + right + carry_in;")
+    if sets_carry { t.l("ctx.xer_ca = (uint8_t)(total >> 32);") }
+    if oe {
+        t.l("const int64_t exact = (int64_t)(int32_t)left + (int32_t)right + (int64_t)carry_in;")
+        overflow("exact", "(int64_t)(int32_t)(uint32_t)total", mut t)
+    }
+    t.l("ctx.r[$to] = (uint32_t)total;")
+    record(s, to, mut t)
+    t.close()
+}
+
+fn multiply_divide(s: Site, mut t: Text) {
+    let to = rd(s.w)
+    let a = r(ra(s.w))
+    let b = r(rb(s.w))
+    match s.op {
+        OP_MULHW => {
+            t.l("ctx.r[$to] = (uint32_t)((uint64_t)((int64_t)(int32_t)$a * (int32_t)$b) >> 32);")
+            record(s, to, mut t)
+            return
+        }
+        OP_MULHWU => {
+            t.l("ctx.r[$to] = (uint32_t)(((uint64_t)$a * $b) >> 32);")
+            record(s, to, mut t)
+            return
+        }
+        OP_MULLW => {
+            t.open("{")
+            t.l("const int64_t product = (int64_t)(int32_t)$a * (int32_t)$b;")
+            if oe_of(s.w, s.op) { overflow("product", "(int64_t)(int32_t)product", mut t) }
+            t.l("ctx.r[$to] = (uint32_t)product;")
+        }
+        _ => {
+            t.open("{")
+            t.l("const uint32_t dividend = $a, divisor = $b;")
+            if oe_of(s.w, s.op) {
+                let failing = if s.op == OP_DIVW { "divisor == 0u || (dividend == 0x80000000u && divisor == 0xFFFFFFFFu)" } else { "divisor == 0u" }
+                t.l("ctx.xer_ov = (uint8_t)($failing);")
+                t.l("ctx.xer_so |= ctx.xer_ov;")
+            }
+            t.l("ctx.r[$to] = ppc_${OP_NAME[s.op.to_u64()]}(dividend, divisor);")
+        }
+    }
+    record(s, to, mut t)
+    t.close()
+}
+
+fn logical_immediate(u: Unit, f: Fn, s: Site, mut t: Text) {
+    let to = ra(s.w)
+    let from = rd(s.w)
+    if s.op == OP_ORI && to == 0 && from == 0 && uimm(s.w) == 0 && !f.at(s.i, F_DYN) { return }
+    let shifted = s.op == OP_ORIS || s.op == OP_XORIS || s.op == OP_ANDIS_DOT
+    let imm = immediate(u, f, s)
+    let sign = match s.op { OP_ORI | OP_ORIS => "|", OP_XORI | OP_XORIS => "^", _ => "&" }
+    t.l("ctx.r[$to] = ctx.r[$from] $sign ${if shifted { imm.shifted } else { imm.unsigned }};")
+    if s.op == OP_ANDI_DOT || s.op == OP_ANDIS_DOT { record(s, to, mut t) }
+}
+
+fn logical_register(s: Site, mut t: Text) {
+    let to = ra(s.w)
+    let from = rd(s.w)
+    let k = s.op.to_u64()
+    if s.op == OP_OR && from == rb(s.w) {
+        t.l("ctx.r[$to] = ctx.r[$from];")
+    } else if TEXT_TWO[k] != 0 {
+        t.l("ctx.r[$to] = ${TEXT_A[k]}ctx.r[$from]${TEXT_B[k]}ctx.r[${rb(s.w)}]${TEXT_C[k]};")
+    } else {
+        t.l("ctx.r[$to] = ${TEXT_A[k]}ctx.r[$from]${TEXT_B[k]};")
+    }
+    record(s, to, mut t)
+}
+
+fn shift(s: Site, mut t: Text) {
+    let to = ra(s.w)
+    let from = rd(s.w)
+    let by = rb(s.w)
+    if s.op == OP_SRAW {
+        t.l("ctx.r[$to] = ppc_sraw(ctx, ctx.r[$from], ctx.r[$by]);")
+    } else if s.op == OP_SRAWI && by == 0 {
+        t.l("ctx.xer_ca = 0;")
+        t.l("ctx.r[$to] = ctx.r[$from];")
+    } else if s.op == OP_SRAWI {
+        t.open("{")
+        t.l("const uint32_t value = ctx.r[$from];")
+        t.l("ctx.xer_ca = (uint8_t)((value >> 31) & (uint32_t)((value & ${hx((1 << by) - 1)}) != 0u));")
+        t.l("ctx.r[$to] = (uint32_t)((int32_t)value >> $by);")
+        t.close()
+    } else {
+        let sign = if s.op == OP_SLW { "<<" } else { ">>" }
+        t.open("{")
+        t.l("const uint32_t amount = ctx.r[$by] & 63u;")
+        t.l("ctx.r[$to] = amount < 32u ? ctx.r[$from] $sign amount : 0u;")
+        t.close()
+    }
+    record(s, to, mut t)
+}
+
+fn rotate(s: Site, mut t: Text) {
+    let mask = rotate_mask(frc(s.w), me(s.w))
+    let to = ra(s.w)
+    let from = rd(s.w)
+    let sh = rb(s.w)
+    let rotated = if s.op == OP_RLWNM { "ppc_rotl32(ctx.r[$from], ctx.r[$sh] & 31u)" } else if sh != 0 { "ppc_rotl32(ctx.r[$from], $sh)" } else { r(from) }
+    if s.op == OP_RLWIMI {
+        t.l("ctx.r[$to] = ($rotated & ${hx(mask)}) | (ctx.r[$to] & ${hx(~mask)});")
+    } else if mask == std.u32.MAX {
+        t.l("ctx.r[$to] = $rotated;")
+    } else {
+        t.l("ctx.r[$to] = $rotated & ${hx(mask)};")
+    }
+    record(s, to, mut t)
+}
+
+fn compare(u: Unit, f: Fn, s: Site, mut t: Text) {
+    let is_signed = s.op == OP_CMP || s.op == OP_CMPI
+    let other = if s.op == OP_CMP || s.op == OP_CMPL { r(rb(s.w)) } else {
+        let imm = immediate(u, f, s)
+        if is_signed { imm.number } else { imm.unsigned }
+    }
+    t.l("${if is_signed { "PPC_CMPS" } else { "PPC_CMPU" }}(${crfd(s.w)}, ctx.r[${ra(s.w)}], $other);")
+}
+
+fn condition_register(s: Site, mut t: Text) {
+    let k = s.op.to_u64()
+    if TEXT_TWO[k] != 0 {
+        t.l("ctx.cr[${rd(s.w)}] = (uint8_t)(${TEXT_A[k]}ctx.cr[${ra(s.w)}]${TEXT_B[k]}ctx.cr[${rb(s.w)}]${TEXT_C[k]});")
+        return
+    }
+    let field = 4 * crfd(s.w)
+    match s.op {
+        OP_MCRF => if crfd(s.w) != crfs(s.w) { t.l("memcpy(&ctx.cr[$field], &ctx.cr[${4 * crfs(s.w)}], 4);") },
+        OP_MCRXR => {
+            t.l("ctx.cr[$field] = ctx.xer_so; ctx.cr[${field + 1}] = ctx.xer_ov; ctx.cr[${field + 2}] = ctx.xer_ca; ctx.cr[${field + 3}] = 0;")
+            t.l("ctx.xer_so = 0; ctx.xer_ov = 0; ctx.xer_ca = 0;")
+        }
+        OP_MFCR => t.l("ctx.r[${rd(s.w)}] = ppc_get_cr(ctx);"),
+        _ => {
+            let crm = (s.w >> 12) & 0xFF
+            t.l(if crm == 0xFF { "ppc_set_cr(ctx, ctx.r[${rd(s.w)}]);" } else { "ppc_mtcrf(ctx, ctx.r[${rd(s.w)}], ${hx(crm)});" })
+        }
+    }
+}
+
+fn special_register(s: Site, mut t: Text) {
+    let reg = rd(s.w)
+    let number = spr(s.w)
+    // the registers the context itself holds
+    let held = match number {
+        8 => "ctx.lr",
+        9 => "ctx.ctr",
+        n => if n >= 912 && n < 920 { "ctx.gqr[${n - 912}]" } else { "" },
+    }
+    match s.op {
+        OP_MFMSR => t.l("ctx.r[$reg] = ctx.msr;"),
+        OP_MTMSR => t.l("ppc_mtmsr(ctx, base, ctx.r[$reg]);"),
+        OP_MFTB => t.l("ctx.r[$reg] = ppc_mftb(ctx, $number);"),
+        OP_MFSPR => {
+            if !held.is_empty() { t.l("ctx.r[$reg] = $held;") }
+            else if number == 1 { t.l("ctx.r[$reg] = ppc_get_xer(ctx);") }
+            else { t.l("ctx.r[$reg] = ppc_mfspr(ctx, $number);") }
+        }
+        _ => {
+            if !held.is_empty() { t.l("$held = ctx.r[$reg];") }
+            else if number == 1 { t.l("ppc_set_xer(ctx, ctx.r[$reg]);") }
+            else { t.l("ppc_mtspr(ctx, base, $number, ctx.r[$reg]);") }
+        }
+    }
+}
+
+fn segment_register(u: Unit, s: Site, mut t: Text) {
+    let reg = rd(s.w)
+    let number = if s.op == OP_MFSR || s.op == OP_MTSR { "${(s.w >> 16) & 15}" } else { "(ctx.r[${rb(s.w)}] >> 28)" }
+    if s.op == OP_MFSR || s.op == OP_MFSRIN {
+        t.l(if u.mmu { "ctx.r[$reg] = ppc_mfspr(ctx, 0x10000u + $number);" } else { "ctx.r[$reg] = ctx.sr[$number];" })
+    } else {
+        t.l(if u.mmu { "ppc_mtspr(ctx, base, 0x10000u + $number, ctx.r[$reg]);" } else { "ctx.sr[$number] = ctx.r[$reg];" })
+    }
+}
+
+// ---------------------------------------------------------------- memory
+
+fn indexed_address(s: Site, updates: bool, mut t: Text) {
+    let a = ra(s.w)
+    t.l(if a != 0 || updates { "ea = ctx.r[$a] + ctx.r[${rb(s.w)}];" } else { "ea = ctx.r[${rb(s.w)}];" })
+}
+
+fn offset_address(u: Unit, f: Fn, s: Site, updates: bool, mut t: Text) {
+    let a = ra(s.w)
+    let imm = signed_immediate(u, f, s)
+    t.l(if a != 0 || updates { "ea = ctx.r[$a] + $imm;" } else { "ea = $imm;" })
+}
+
+/// How memory is reached: straight (the stack and small-data registers), through the game's page table, or
+/// with the cond for hardware registers.
+@derive(Copy, Eq)
+enum Path { Fast, Paged, Generic }
+
+fn path_of(u: Unit, integer: bool, base: u32) -> Path {
+    if integer && (base == 1 || base == 2 || base == 13) { .Fast } else if u.mmu { .Paged } else { .Generic }
+}
+
+fn bits_of(kind: u8) -> u32 { match kind { K_U8 => 8, K_U16 | K_S16 | K_U16R => 16, _ => 32 } }
+
+fn load_text(kind: u8, path: Path, address: str) -> str {
+    let bits = bits_of(kind)
+    if path == .Fast { return "ld${bits}n(base, $address)" }
+    if kind == K_F32 || kind == K_F64 {
+        let name = if kind == K_F32 { "f32" } else { "64" }
+        return if path == .Paged { "ppc_mmu_ld$name(ctx, base, $address)" } else { "ld$name(base, $address)" }
+    }
+    if path == .Paged {
+        return if bits == 8 { "ld8(base, ppc_mmu_ea(ctx, base, $address, 0))" } else { "ppc_mmu_ld$bits(ctx, base, $address)" }
+    }
+    "ld$bits(base, $address)"
+}
+
+fn store_line(kind: u8, path: Path, value: str, address: str) -> str {
+    let bits = bits_of(kind)
+    if path == .Fast { return "st${bits}n(base, $address, $value);" }
+    if kind == K_F32 || kind == K_F64 {
+        let name = if kind == K_F32 { "f32" } else { "64" }
+        return if path == .Paged { "ppc_mmu_st$name(ctx, base, $address, $value);" } else { "st$name(base, $address, $value);" }
+    }
+    if path == .Paged {
+        return if bits == 8 { "st8(base, ppc_mmu_ea(ctx, base, $address, 1), $value);" } else { "ppc_mmu_st$bits(ctx, base, $address, $value);" }
+    }
+    "st$bits(base, $address, $value);"
+}
+
+fn load_line(kind: u8, reg: u32, value: str) -> str {
+    match kind {
+        K_S16 => "ctx.r[$reg] = (uint32_t)(int32_t)(int16_t)$value;",
+        K_U16R => "ctx.r[$reg] = ppc_bswap16((uint16_t)$value);",
+        K_U32R => "ctx.r[$reg] = ppc_bswap32($value);",
+        K_F32 => "{ const double single_value = (double)$value; ctx.f[$reg].f64 = single_value; ctx.f[$reg].ps1 = single_value; }",
+        K_F64 => "ctx.f[$reg].u64 = $value;",
+        _ => "ctx.r[$reg] = $value;",
+    }
+}
+
+fn stored_text(kind: u8, reg: u32) -> str {
+    match kind {
+        K_U16R => "ppc_bswap16((uint16_t)ctx.r[$reg])",
+        K_U32R => "ppc_bswap32(ctx.r[$reg])",
+        K_F32 => "(float)ctx.f[$reg].f64",
+        K_F64 => "ctx.f[$reg].u64",
+        K_FINT => "(uint32_t)ctx.f[$reg].u64",
+        _ => "ctx.r[$reg]",
+    }
+}
+
+fn memory(u: Unit, f: Fn, s: Site, mut t: Text) {
+    let k = s.op.to_u64()
+    let kind = MEM_KIND[k]
+    let flags = MEM_FLAGS[k]
+    let indexed = flags & 1 != 0
+    let updates = flags & 2 != 0
+    let reg = rd(s.w)
+    // the register that decides the path: rA, or rB of an indexed form without one
+    let base = if ra(s.w) != 0 || updates { ra(s.w) } else if indexed { rb(s.w) } else { 0 }
+    let integer = kind != K_F32 && kind != K_F64 && kind != K_FINT && flags & 16 == 0
+    let path = path_of(u, integer, base)
+    if indexed { indexed_address(s, updates, mut t) } else { offset_address(u, f, s, updates, mut t) }
+    let lowered = if flags & 8 != 0 { f.hw_target(s.i) } else { Option<(str, u32)>.None }
+    let role = if f.roles.is_empty() || !f.own(s.i) { Role.None } else { f.roles[s.i] }
+    if flags & 4 != 0 {
+        let generic = load_line(kind, reg, load_text(kind, path, "ea"))
+        if lowered is .Some(hw) {
+            t.l("if (ea == ${hx(hw.1)}) ${load_line(kind, reg, "PPC_HW->read${bits_of(kind)}[PPC_HW_${hw.0}](ea)")}")
+            t.l("else $generic")
+        } else {
+            match role {
+                .Pair { high, low } => {
+                    let ready = "slot_ready_$high && slot_ready_$low${paged_stack(u)}"
+                    t.l("if ($ready) ${load_line(kind, reg, "(slot_value_$high << 32) | (uint32_t)slot_value_$low")}")
+                    t.l("else $generic")
+                }
+                .Word { slot, high_part } => {
+                    let value = if high_part { "(uint32_t)(slot_value_$slot >> 32)" } else { "(uint32_t)slot_value_$slot" }
+                    t.l("if (slot_ready_$slot${paged_stack(u)}) ${load_line(kind, reg, value)}")
+                    t.l("else $generic")
+                }
+                _ => t.l(generic),
+            }
+        }
+    } else {
+        let value = stored_text(kind, reg)
+        let generic = store_line(kind, path, value, "ea")
+        if lowered is .Some(hw) {
+            let bits = bits_of(kind)
+            let passed = if bits == 16 { "$value & 0xFFFFu" } else { value }
+            t.l("if (ea == ${hx(hw.1)}) PPC_HW->write$bits[PPC_HW_${hw.0}](ea, $passed);")
+            t.l("else $generic")
+        } else {
+            t.l(generic)
+            if role is .Store(slot) { t.l("slot_value_$slot = $value; slot_ready_$slot = true;") }
+        }
+    }
+    if updates { t.l("ctx.r[${ra(s.w)}] = ea;") }
+}
+
+/// A paging game's kept values count only where the stack isn't translated.
+fn paged_stack(u: Unit) -> str { if u.mmu { " && (ea >> 28 == 8u || ea >> 28 == 9u)" } else { "" } }
+
+fn multiple(u: Unit, f: Fn, s: Site, mut t: Text) {
+    let path = path_of(u, true, ra(s.w))
+    offset_address(u, f, s, false, mut t)
+    let first = rd(s.w)
+    for reg in first..32u32 {
+        let address = if reg == first { "ea" } else { "ea + ${4 * (reg - first)}u" }
+        t.l(if s.op == OP_LMW { "ctx.r[$reg] = ${load_text(K_U32, path, address)};" } else { store_line(K_U32, path, r(reg), address) })
+    }
+}
+
+fn string_move(u: Unit, s: Site, mut t: Text) {
+    let from = if ra(s.w) != 0 { r(ra(s.w)) } else { "0u" }
+    let by_register = s.op == OP_LSWX || s.op == OP_STSWX
+    let stores = s.op == OP_STSWI || s.op == OP_STSWX
+    t.l(if by_register { "ea = $from + ctx.r[${rb(s.w)}];" } else { "ea = $from;" })
+    if u.mmu { t.l("ea = ppc_mmu_ea(ctx, base, ea, ${if stores { "1" } else { "0" }});") }
+    let count = if by_register { "" } else { ", ${rb(s.w)}" }
+    t.l("ppc_${OP_NAME[s.op.to_u64()]}(ctx, base, ea, ${rd(s.w)}$count);")
+}
+
+fn reservation(u: Unit, s: Site, mut t: Text) {
+    let path = if u.mmu { Path.Paged } else { Path.Generic }
+    indexed_address(s, false, mut t)
+    if s.op == OP_LWARX {
+        t.l("ctx.reserve = 1; ctx.reserve_addr = ea;")
+        t.l("ctx.r[${rd(s.w)}] = ${load_text(K_U32, path, "ea")};")
+        return
+    }
+    t.l("if (ctx.reserve && ctx.reserve_addr == ea) { ${store_line(K_U32, path, r(rd(s.w)), "ea")} ctx.reserve = 0; ctx.cr[2] = 1; }")
+    t.l("else ctx.cr[2] = 0;")
+    t.l("ctx.cr[0] = 0; ctx.cr[1] = 0; ctx.cr[3] = ctx.xer_so;")
+}
+
+fn paired_access(u: Unit, s: Site, mut t: Text) {
+    let w = s.w
+    let indexed = match s.op { OP_PSQ_LX | OP_PSQ_LUX | OP_PSQ_STX | OP_PSQ_STUX => true, _ => false }
+    let updates = match s.op { OP_PSQ_LU | OP_PSQ_STU | OP_PSQ_LUX | OP_PSQ_STUX => true, _ => false }
+    let loads = match s.op { OP_PSQ_L | OP_PSQ_LU | OP_PSQ_LX | OP_PSQ_LUX => true, _ => false }
+    let width = if indexed { (w >> 10) & 1 } else { (w >> 15) & 1 }
+    let quantizer = if indexed { (w >> 7) & 7 } else { (w >> 12) & 7 }
+    if indexed {
+        indexed_address(s, updates, mut t)
+    } else {
+        let offset = hx(sext(w & 0xFFF, 0x800))
+        t.l(if ra(w) != 0 || updates { "ea = ctx.r[${ra(w)}] + $offset;" } else { "ea = $offset;" })
+    }
+    let helper = if u.mmu { "ppc_mmu_psq_" } else { "ppc_psq_" }
+    t.l("$helper${if loads { "load" } else { "store" }}(ctx, base, ea, $width, $quantizer, ${rd(w)});")
+    if updates { t.l("ctx.r[${ra(w)}] = ea;") }
+}
+
+fn cache(u: Unit, s: Site, mut t: Text) {
+    if OP_BITS[s.op.to_u64()] & 16 != 0 { return }
+    if s.op == OP_TLBIE || s.op == OP_TLBIA {
+        if u.mmu { t.l("ppc_tlbie(ctx);") }
+        return
+    }
+    if s.op == OP_DCBF && u.mmu { return }
+    indexed_address(s, false, mut t)
+    if s.op == OP_DCBZ || s.op == OP_DCBZ_L {
+        let clear = if u.mmu { "ppc_dcbz(base, ppc_mmu_ea(ctx, base, ea, 1));" } else { "ppc_dcbz(base, ea);" }
+        t.l(if u.low_dcbz { "if (ea - 0x80000000u >= 0x8000u) $clear" } else { clear })
+    } else {
+        t.l("ppc_${OP_NAME[s.op.to_u64()]}(base, ea);")
+    }
+}
+
+// ---------------------------------------------------------------- floating point
+
+fn floating(u: Unit, s: Site, mut t: Text) {
+    let k = s.op.to_u64()
+    let operands = FP_OPERANDS[k]
+    let flags = FP_FLAGS[k]
+    let to = rd(s.w)
+    t.open("{")
+    if operands & 1 != 0 { t.l("const double first = ctx.f[${ra(s.w)}].f64;") }
+    if operands & 2 != 0 { t.l("const double second = ctx.f[${rb(s.w)}].f64;") }
+    if operands & 4 != 0 { t.l("const double third = ctx.f[${frc(s.w)}].f64;") }
+    let cond = if !u.div_zero { "" } else {
+        match s.op {
+            OP_FDIV | OP_FDIVS => "second == 0.0 && first == first && first != 0.0",
+            OP_FRES | OP_FRSQRTE => "second == 0.0",
+            _ => "",
+        }
+    }
+    if !cond.is_empty() { t.open("if (!($cond) || ppc_zero_divide(ctx, base, ${u.game_address(s.a)})) {") }
+    t.l("double value = ${FP_0[k]};")
+    let nan: view str = if u.accurate_nans { NAN_ACCURATE_0[k] } else { NAN_USUAL_0[k] }
+    if !nan.is_empty() { t.l(nan) }
+    if flags & 2 != 0 { t.l("if (value == value) value = -value;") }
+    if flags & 1 != 0 { t.l("value = (double)(float)value;") }
+    t.l("ctx.f[$to].f64 = value;")
+    if flags & 4 != 0 { t.l("ctx.f[$to].ps1 = value;") }
+    if u.fprf { t.l(if flags & 8 != 0 { "PPC_FPRF_D(value);" } else { "PPC_FPRF_S(value);" }) }
+    if !cond.is_empty() { t.close() }
+    if rc_of(s.w, s.op) { t.l("PPC_CR1();") }
+    t.close()
+}
+
+fn floating_move(s: Site, mut t: Text) {
+    let to = rd(s.w)
+    let b = rb(s.w)
+    if s.op == OP_FSEL {
+        t.l("ctx.f[$to].f64 = ctx.f[${ra(s.w)}].f64 >= 0.0 ? ctx.f[${frc(s.w)}].f64 : ctx.f[$b].f64;")
+    } else {
+        let change = match s.op {
+            OP_FNEG => " ^ 0x8000000000000000ull",
+            OP_FABS => " & 0x7FFFFFFFFFFFFFFFull",
+            OP_FNABS => " | 0x8000000000000000ull",
+            _ => "",
+        }
+        t.l("ctx.f[$to].u64 = ctx.f[$b].u64$change;")
+    }
+    if rc_of(s.w, s.op) { t.l("PPC_CR1();") }
+}
+
+/// The FPSCR exception bits mcrfs clears.
+const EXCEPTION_BITS: u32 = 0x9FF8_0700
+
+fn fpscr(s: Site, mut t: Text) {
+    let w = s.w
+    match s.op {
+        OP_MCRFS => {
+            let shift = 28 - 4 * crfs(w)
+            let field = 4 * crfd(w)
+            t.open("{")
+            t.l("const uint32_t copied = (ctx.fpscr >> $shift) & 15u;")
+            for bit in 0..4u32 { t.l("ctx.cr[${field + bit}] = (uint8_t)((copied >> ${3 - bit}) & 1u);") }
+            t.l("ctx.fpscr = FloatRules::ExceptionSummary(ctx.fpscr & ~((15u << $shift) & ${hx(EXCEPTION_BITS)}));")
+            t.close()
+            return
+        }
+        OP_MFFS => t.l("ctx.f[${rd(w)}].u64 = 0xFFF8000000000000ull | ctx.fpscr;"),
+        OP_MTFSF => {
+            t.l("ppc_mtfsf(ctx, ${hx((w >> 17) & 0xFF)}, (uint32_t)ctx.f[${rb(w)}].u64);")
+            t.l("ctx.fpscr = FloatRules::ExceptionSummary(ctx.fpscr & ~0x800u);")
+        }
+        OP_MTFSFI => {
+            let shift = 28 - 4 * crfd(w)
+            t.l("ctx.fpscr = FloatRules::ExceptionSummary(((ctx.fpscr & ~(15u << $shift)) | (${(w >> 12) & 15}u << $shift)) & ~0x800u);")
+        }
+        _ => {
+            let bit = "(0x80000000u >> ${rd(w)})"
+            if s.op == OP_MTFSB0 {
+                t.l("ctx.fpscr = FloatRules::ExceptionSummary(ctx.fpscr & ~($bit | 0x800u));")
+            } else if (0x8000_0000u32 >> rd(w)) & EXCEPTION_BITS != 0 {
+                t.l("ctx.fpscr = FloatRules::SetException(ctx.fpscr, $bit) & ~0x800u;")
+            } else {
+                t.l("ctx.fpscr = FloatRules::ExceptionSummary((ctx.fpscr | $bit) & ~0x800u);")
+            }
+        }
+    }
+    if rc_of(w, s.op) { t.l("PPC_CR1();") }
+}
+
+fn paired_slot(u: Unit, k: u64, second: bool, mut t: Text) {
+    let name = if second { "slot1" } else { "slot0" }
+    let nan: view str = match (u.accurate_nans, second) {
+        (true, false) => NAN_ACCURATE_0[k],
+        (true, true) => NAN_ACCURATE_1[k],
+        (false, false) => NAN_USUAL_0[k],
+        (false, true) => NAN_USUAL_1[k],
+    }
+    if !nan.is_empty() { t.l(nan) }
+    if FP_FLAGS[k] & 2 != 0 { t.l("if ($name == $name) $name = -$name;") }
+    if FP_FLAGS[k] & 1 != 0 { t.l("$name = (double)(float)$name;") }
+}
+
+fn paired_single(u: Unit, s: Site, mut t: Text) {
+    let k = s.op.to_u64()
+    let operands = FP_OPERANDS[k]
+    let to = rd(s.w)
+    t.open("{")
+    let regs: [u32; 3] = [ra(s.w), rb(s.w), frc(s.w)]
+    let names: [str; 3] = ["first", "second", "third"]
+    for n in 0..3u64 {
+        if operands & (1u8 << (2 * n).to_u8()) != 0 { t.l("const double ${names[n]}0 = ctx.f[${regs[n]}].f64;") }
+        if operands & (2u8 << (2 * n).to_u8()) != 0 { t.l("const double ${names[n]}1 = ctx.f[${regs[n]}].ps1;") }
+    }
+    t.l("double slot0 = ${FP_0[k]};")
+    t.l("double slot1 = ${FP_1[k]};")
+    paired_slot(u, k, false, mut t)
+    paired_slot(u, k, true, mut t)
+    if u.div_zero {
+        let cond = match s.op {
+            OP_PS_DIV => "(second0 == 0.0 && first0 == first0 && first0 != 0.0) || (second1 == 0.0 && first1 == first1 && first1 != 0.0)",
+            OP_PS_RES | OP_PS_RSQRTE => "second0 == 0.0 || second1 == 0.0",
+            _ => "",
+        }
+        if !cond.is_empty() { t.l("if ($cond) ppc_zero_divide(ctx, base, ${u.game_address(s.a)});") }
+    }
+    t.l("ctx.f[$to].f64 = slot0;")
+    t.l("ctx.f[$to].ps1 = slot1;")
+    if u.fprf && FP_FLAGS[k] & 4 != 0 { t.l("PPC_FPRF_S(slot0);") }
+    if rc_of(s.w, s.op) { t.l("PPC_CR1();") }
+    t.close()
+}

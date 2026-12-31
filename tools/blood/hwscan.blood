@@ -1,0 +1,127 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Which functions reach hardware registers (tools/native_layers.py _walk and scan): accesses through an
+// address made with lis, or loaded from a global that the program keeps such an address in.
+namespace lift
+
+pub struct Program { sects: Vec<Sect>, starts: Vec<u32>, ends: Vec<u32> }
+
+/// An access: the function's number, the hardware address, whether it writes. A stored pointer: the global, the address.
+@derive(Copy)
+struct Access { func: u32, addr: u32, store: bool }
+@derive(Copy)
+struct Pointer { global: u64, addr: u32 }
+struct Found { accesses: Vec<Access>, pointers: Vec<Pointer> }
+
+fn read_program(d: [u8]) -> Program fails { BadJob } {
+    let r = Reader { at: 0 }
+    if r.u32(d)? != 0x31534C52 { fail BadJob { at: 0 } } // "RLS1"
+    let sects: Vec<Sect> = []
+    for _ in 0..r.count(d)? {
+        let addr = r.u32(d)?
+        let s = r.blob(d)?
+        sects.push(Sect { addr, size: s.len.to_u32(), at: s.at })
+    }
+    let p = Program { sects, starts: r.list(d)?, ends: r.list(d)? }
+    if p.starts.len() != p.ends.len() { fail BadJob { at: r.at } }
+    p
+}
+
+/// A whole word of a code section, or none.
+fn Program.word(p: Program, d: [u8], a: u32) -> Option<u32> {
+    for s in p.sects {
+        if a >= s.addr && a - s.addr < s.size {
+            let off = a - s.addr
+            if off % 4 != 0 || off + 4 > s.size { return .None }
+            return .Some(std.bytes.load_u32_be(d, s.at + off.to_u64()))
+        }
+    }
+    .None
+}
+
+fn writes_memory(op: u32) -> bool { match op { 36 | 37 | 38 | 39 | 44 | 45 | 47 | 52 | 53 | 54 | 55 => true, _ => false } }
+
+/// The registers known to hold a hardware address (hard) or another constant's upper half (soft).
+struct Held { hard: u32, soft: u32, value: [u32; 32] }
+
+fn walk(d: [u8], p: Program, i: u64, globals: Map<u64, u32>) -> Found {
+    let out = Found { accesses: [], pointers: [] }
+    let h = Held { hard: 0, soft: 0, value: [0; 32] }
+    let a = p.starts[i]
+    while a < p.ends[i] {
+        let word = p.word(d, a)
+        a += 4
+        let .Some(w) = word else { continue }
+        let op = w >> 26
+        let to: u32 = 1 << rd(w)
+        let base = ra(w)
+        let from: u32 = 1 << base
+        if (op == 18 && w & 1 != 0) || w == 0x4E80_0421 || w == 0x4E80_0021 {
+            // a call: the volatile registers hold something else after it
+            h.hard &= ~0x1FF9u32
+            h.soft &= ~0x1FF9u32
+            continue
+        }
+        if op == 15 && base == 0 {
+            let v = uimm(w) << 16
+            h.hard &= ~to
+            h.soft &= ~to
+            if v >= 0xC800_0000 && v < 0xCE00_0000 { h.hard |= to } else { h.soft |= to }
+            h.value[rd(w).to_u64()] = v
+            continue
+        }
+        if op == 14 && h.hard & from != 0 {
+            h.value[rd(w).to_u64()] = h.value[base.to_u64()].wrapping_add(simm(w))
+            h.soft &= ~to
+            h.hard |= to
+            continue
+        }
+        if op >= 32 && op <= 55 {
+            let known = h.value[base.to_u64()].wrapping_add(simm(w))
+            let global: Option<u64> = if base == 13 { .Some(0x1_0000_0000u64 | simm(w).to_u64()) }
+                else if base == 2 { .Some(0x2_0000_0000u64 | simm(w).to_u64()) }
+                else if h.soft & from != 0 { .Some(known.to_u64()) } else { .None }
+            if h.hard & from != 0 {
+                out.accesses.push(Access { func: i.to_u32(), addr: known, store: writes_memory(op) })
+            } else if global is .Some(g) {
+                if (op == 36 || op == 37) && h.hard & to != 0 {
+                    out.pointers.push(Pointer { global: g, addr: h.value[rd(w).to_u64()] })
+                } else if op == 32 && globals.get_cloned(g) is .Some(v) {
+                    h.soft &= ~to
+                    h.hard |= to
+                    h.value[rd(w).to_u64()] = v
+                    continue
+                }
+            }
+        }
+        if !writes_memory(op) && !(op == 16 || op == 18 || op == 19 || op == 10 || op == 11) {
+            h.hard &= ~to
+            h.soft &= ~to
+        }
+    }
+    out
+}
+
+/// Every access of a program: (function number, address, 1 for a write), in the functions' order.
+pub fn scan_program(d: [u8]) -> std.bytes.Bytes needs { std.tasks.Tasks } fails { BadJob } {
+    let p = read_program(d)?
+    let order: Vec<u64> = []
+    for i in 0..p.starts.len() { order.push(i) }
+    // first the globals such addresses are kept in (the last store of one counts), then the accesses
+    let none: Map<u64, u32> = Map.new()
+    let globals: Map<u64, u32> = Map.new()
+    let stored = std.tasks.par_map_dynamic(order, 64) { i => walk(d, p, i, none) }
+    for found in stored {
+        for x in found.pointers { globals.insert(x.global, x.addr) }
+    }
+    let out = std.bytes.Bytes.new()
+    out.push_u32_le(0x31484C52) // "RLH1"
+    let reached = std.tasks.par_map_dynamic(order, 64) { i => walk(d, p, i, globals) }
+    for found in reached {
+        for x in found.accesses {
+            out.push_u32_le(x.func)
+            out.push_u32_le(x.addr)
+            out.push_u32_le(if x.store { 1 } else { 0 })
+        }
+    }
+    out
+}

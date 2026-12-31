@@ -12,6 +12,7 @@ feature off): RECOMP_NO_MMIO_LOWER, RECOMP_NO_STACK_FORWARD; RECOMP_GEN_IGNORE_D
 generates as if Dolphin's settings did not set those flags.
 """
 import copy
+import functools
 import hashlib
 import json
 import os
@@ -20,6 +21,7 @@ import struct
 import sys
 from collections import namedtuple
 
+import blood_lift   # EXPERIMENTAL: the translator's hot part in Blood (falls back to FuncGen)
 import region_map
 from dol import Dol, Section
 from game_addrs import release_addrs
@@ -2592,11 +2594,10 @@ class Release:
         self.inserts = self.load_inserts()
         # functions that can return past their caller (find_unwinders), but not the ones the
         # runtime overrides (their LR afterwards is the runtime's business: OSLoadContext)
-        self.unwinders = find_unwinders(self.dol, self.funcs) - set(self.overrides)
+        # (worked out when FuncGen first asks, below: the Blood lifter finds its own)
         # the same, counting a function that runs into the next one: a bclrl through a handler
         # table in one of these returns too when its callee comes back with another LR
-        # (FuncGen.find_table_calls)
-        self.unwinders_ft = find_unwinders(self.dol, self.funcs, fall_through=True) - set(self.overrides)
+        # (FuncGen.find_table_calls): unwinders_ft
         # the HOME menu module linked at a fixed address: one more text section of the image,
         # its functions after main.dol's
         self.rso_funcs = []
@@ -2648,6 +2649,14 @@ class Release:
         self.dol_patch, self.dol_size = self.make_dol_patch()
         self.code_mods = '\\n'.join(f'{m["name"]}={m["fingerprint"]}'.replace('\\', '\\\\').replace('"', '\\"')
                                     for m in staged.get('mods', []) if m.get('for_release'))
+
+    @functools.cached_property
+    def unwinders(self):
+        return find_unwinders(self.dol, self.funcs[:len(self.main_funcs)]) - set(self.overrides)
+
+    @functools.cached_property
+    def unwinders_ft(self):
+        return find_unwinders(self.dol, self.funcs[:len(self.main_funcs)], fall_through=True) - set(self.overrides)
 
     def staged_info(self):
         path = self.region.out('staging', 'staged.json')
@@ -2785,6 +2794,10 @@ class Release:
         return self.names[a]
 
     def bodies(self):
+        settings = (self.fprf, self.div_zero, self.accurate_nans, self.mmu, self.low_dcbz, MMIO_LOWER, STACK_FORWARD)
+        made = blood_lift.bodies(self, lambda unit, f: FuncGen(unit, f).gen(), Body, display_name, lambda unit: settings)
+        if made is not None:
+            return made
         out = {f['start']: FuncGen(self, f).gen() for f in self.funcs}
         for m in self.mods:
             out.update({(m.idx, f['start']): FuncGen(m, f).gen() for f in m.funcs})
@@ -3170,6 +3183,8 @@ class Generator:
 
     def merge(self, members, bodies):
         """(labels, entries) of one body valid in every member release, or None (R8.3)."""
+        if len(bodies) == 1:
+            return bodies[0].labels, bodies[0].entries   # (nothing to merge)
         if len({len(body.entries) for body in bodies}) != 1:
             return None
         labels = frozenset().union(*(body.labels for body in bodies))
@@ -3215,10 +3230,14 @@ class Generator:
             # comment. Names come from the disc's own symbol maps too)
             text.append('// ' + ' '.join(comment.split()).rstrip('\\ ') + '\n')
         text.append(f'PPC_GEN_FUNC({name}) {{\n\tPPC_FUNC_PROLOGUE();\n')
+        ready = entries.ready_text(labels) if isinstance(entries, blood_lift.LazyEntries) else None
         label_indices = frozenset(labels)
         # per entry one piece: its label line when it has one, then its text when not empty
-        text.extend((f'loc_{4 * (index - 1):X}:\n' if index in label_indices else '') + (f'{entry}\n' if entry else '')
-                    for index, entry in enumerate(entries))
+        if ready is not None:
+            text.append(ready)
+        else:
+            text.extend((f'loc_{4 * (index - 1):X}:\n' if index in label_indices else '') + (f'{entry}\n' if entry else '')
+                        for index, entry in enumerate(entries))
         text.append('}\n')
         if len(entries) > Generator.HUGE_FUNCTION:
             # (the optimiser's time grows much faster than the function: compile this one plain)
@@ -3716,9 +3735,12 @@ def main():
     generator = Generator([Release(region) for region in REGIONS if region.game_id in requested_ids])
     generator.pair()   # (the workers need each release's names)
     release_count = len(generator.rels)
-    with process_pool(release_count) as workers:
-        bodies = workers.map(per_release_worker,
-                             [(release.region.game_id, release.names) for release in generator.rels])
+    if release_count == 1:
+        bodies = [generator.rels[0].bodies()]   # (one release: no second process to hand its text back)
+    else:
+        with process_pool(release_count) as workers:
+            bodies = workers.map(per_release_worker,
+                                 [(release.region.game_id, release.names) for release in generator.rels])
     shared_copies = generator.share_modules(bodies) if release_count > 1 else 0
     files = generator.write(bodies, os.path.join(WORK, 'generated', GAME))   # one folder per game (recipes.WORK)
     print(_run_summary_line(generator, len(files), shared_copies), file=sys.stderr)

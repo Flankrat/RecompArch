@@ -520,6 +520,12 @@ def stage_project_files(dest):
     with open(names, 'w', encoding='utf-8', newline='\n') as f:
         f.write('\n'.join(code_stamp.scan_overrides(REPO)) + '\n')
     files.append(code_stamp.KIT_OVERRIDES)
+    # EXPERIMENTAL: the Blood lifter (tools/blood_lift.py), when it was built, and its licences
+    for name in ('recomparch-lift.exe', 'recomparch-lift', 'blood-LICENSE.txt', 'blood-THIRD-PARTY-NOTICES.md'):
+        if os.path.isfile(os.path.join(TOOLS, 'blood', name)):
+            rel = ('licenses/' if name.startswith('blood-') else 'tools/blood/') + name
+            copy_file(os.path.join(TOOLS, 'blood', name), os.path.join(dest, *rel.split('/')))
+            files.append(rel)
     # the kit's own list: staged over an older kit (an update), files it no longer has may
     # stay behind; tools/code_stamp.py and the override scan only count the listed ones
     with open(os.path.join(dest, code_stamp.KIT_LIST), 'w', encoding='utf-8', newline='\n') as f:

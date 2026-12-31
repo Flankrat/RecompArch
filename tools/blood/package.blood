@@ -1,0 +1,6 @@
+Package {
+    name: "lift"
+    version: "0.1.0"
+    entry: "lift.main"
+    caps: [.Fs, .Env, .Stdio, .Scheduler]
+}

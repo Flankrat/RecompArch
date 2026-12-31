@@ -1,0 +1,122 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Constants in registers, for loads and stores that reach a hardware register (FuncGen._constants_before,
+// hw_target).
+namespace lift
+
+/// Registers known to hold a constant: a bit each in `have`, their values.
+@derive(Copy)
+pub struct Known { seen: bool, have: u32, value: [u32; 32] }
+
+const NOTHING: Known = Known { seen: false, have: 0, value: [0; 32] }
+
+fn Known.get(k: Known, r: u32) -> Option<u32> {
+    if k.have & (1 << r) != 0 { .Some(k.value[r.to_u64()]) } else { .None }
+}
+
+/// The known values after one word of the function.
+fn Fn.step(f: Fn, i: u64, mut k: Known) {
+    let w = f.words[i]
+    let op = f.ops[i]
+    if !f.own(i) { k.have = 0; return }
+    if is_call(w) { k.have &= ~0x1FF9u32; return } // r0, r3-r12
+    let .Some(written) = gpr_writes(w) else { k.have = 0; return }
+    if written == 0 { return }
+    let to: u32 = 32
+    let v: u32 = 0
+    if op == OP_ADDI || op == OP_ADDIS {
+        let from = if ra(w) == 0 { Option<u32>.Some(0) } else { k.get(ra(w)) }
+        if from is .Some(x) {
+            to = rd(w)
+            v = x.wrapping_add(if op == OP_ADDI { simm(w) } else { uimm(w) << 16 })
+        }
+    } else if op == OP_ORI || op == OP_ORIS {
+        if k.get(rd(w)) is .Some(x) {
+            to = ra(w)
+            v = x | (if op == OP_ORI { uimm(w) } else { uimm(w) << 16 })
+        }
+    } else if op == OP_OR && rd(w) == rb(w) {
+        if k.get(rd(w)) is .Some(x) { to = ra(w); v = x }
+    } else if op == OP_LWZU || op == OP_LBZU || op == OP_STWU || op == OP_STBU || op == OP_LHZU || op == OP_LHAU || op == OP_STHU {
+        if k.get(ra(w)) is .Some(x) { to = ra(w); v = x.wrapping_add(simm(w)) }
+    }
+    k.have &= ~written
+    if to < 32 {
+        k.have |= 1 << to
+        k.value[to.to_u64()] = v
+    }
+}
+
+/// Joins what is known on one more way into a word; true when that left less than before.
+fn Known.join(mut k: Known, other: Known) -> bool {
+    if !k.seen {
+        k = other
+        k.seen = true
+        return true
+    }
+    let keep = k.have & other.have
+    for r in 0..32u32 {
+        if keep & (1 << r) != 0 && k.value[r.to_u64()] != other.value[r.to_u64()] { keep &= ~(1 << r) }
+    }
+    if keep == k.have { return false }
+    k.have = keep
+    true
+}
+
+/// Only a function that makes the hardware's base address (lis rX,0xCC00) is looked at.
+fn Fn.find_constants(mut f: Fn, u: Unit) {
+    let makes_base = false
+    for i in 0..f.n {
+        if f.words[i] & 0xFC1F_FFFF == 0x3C00_CC00 && !f.at(i, F_MISSING) { makes_base = true; break }
+    }
+    if !makes_base { return }
+    let states = Vec.filled(f.n, NOTHING)
+    let pending: Vec<u64> = []
+    let fixed = Vec.filled(f.n, false)
+    // where nothing may be assumed: the start, and every place something else comes back to
+    for i in 0..f.n {
+        if i == 0 || f.at(i, F_RETURN | F_SAVED) || (i > 0 && f.at(i - 1, F_PATCH_SITE)) { fixed[i] = true }
+    }
+    for r in f.returns { if f.inside(r) { fixed[f.pos(r)] = true } }
+    for i in 0..f.n {
+        if fixed[i] { states[i].seen = true; pending.push(i) }
+    }
+    while !pending.is_empty() {
+        let i = pending[pending.len() - 1]
+        pending.truncate(pending.len() - 1)
+        let after = states[i]
+        f.step(i, mut after)
+        let w = f.words[i]
+        let op = f.ops[i]
+        let link = lk(w)
+        let leaves = (op == OP_B && !link) || op == OP_RFI || ((op == OP_BCLR || op == OP_BCCTR) && !link && always(w))
+        if !leaves && i + 1 < f.n && !fixed[i + 1] && states[i + 1].join(after) { pending.push(i + 1) }
+        if op == OP_B || op == OP_BC {
+            let t = branch_target(f.addr(i), w)
+            if f.inside(t) && !fixed[f.pos(t)] && states[f.pos(t)].join(after) { pending.push(f.pos(t)) }
+        }
+        if op == OP_BCCTR && !link && f.table_at(u, f.addr(i)) is .Some(range) {
+            for k in range.0..range.1 {
+                let t = u.jt_targets[k]
+                if f.inside(t) && !fixed[f.pos(t)] && states[f.pos(t)].join(after) { pending.push(f.pos(t)) }
+            }
+        }
+    }
+    f.known = move states
+}
+
+/// The hardware block an access at word i goes to and its address, when that is known (FuncGen.hw_target).
+pub fn Fn.hw_target(f: Fn, i: u64) -> Option<(str, u32)> {
+    if f.known.is_empty() { return .None }
+    let w = f.words[i]
+    let base = ra(w)
+    if base <= 2 || base == 13 || !f.own(i) { return .None }
+    let .Some(v) = f.known[i].get(base) else { return .None }
+    let t = v.wrapping_add(simm(w))
+    if t >> 16 != 0xCC00 || t % MEM_HW_SIZE[f.ops[i].to_u64()].to_u32() != 0 { return .None }
+    let name = match (t >> 12) & 15 {
+        0 => "CP", 1 => "PE", 2 => "VI", 3 => "PI", 4 => "MI", 5 => "DSP",
+        6 => match (t >> 10) & 3 { 0 => "DI", 1 => "SI", 2 => "EXI", _ => "AI" },
+        _ => return .None,
+    }
+    .Some((name, t))
+}
