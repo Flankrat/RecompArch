@@ -83,6 +83,7 @@ import sys
 TOOLS = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(TOOLS)
 sys.path.insert(0, TOOLS)
+import build_lifter  # noqa: E402
 import build_rom_code  # noqa: E402
 import code_stamp  # noqa: E402  (the kit's file list, KIT_LIST)
 import fetch_toolchain  # noqa: E402
@@ -528,6 +529,22 @@ def stage_project_files(dest):
     return files
 
 
+def stage_lifter(dest, platform, cache):
+    """tools/blood/recomparch-lift, which does the slow part of the lifters (tools/build_lifter.py), and its licences.
+    (Not in the kit's list of files: it writes what the scripts write, so it changes no stamp.) Android: the
+    program itself goes into the app's native library folder (tools/package_android.sh)."""
+    if os.environ.get('RECOMP_WITHOUT_BLOOD') == '1':
+        for name in ('recomparch-lift', 'recomparch-lift.exe'):     # (left from an earlier run)
+            if os.path.isfile(os.path.join(dest, 'tools', 'blood', name)):
+                os.remove(os.path.join(dest, 'tools', 'blood', name))
+        print('Warning: without the fast lifter (RECOMP_WITHOUT_BLOOD): the Python ones do all the work', file=sys.stderr)
+        return
+    if platform != 'android':
+        name = os.path.basename(build_lifter.default_out(platform))
+        copy_file(build_lifter.build(platform, build_lifter.default_out(platform), cache), os.path.join(dest, 'tools', 'blood', name))
+    build_lifter.copy_licences(os.path.join(dest, 'licenses'), cache)
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('--dest', required=True, help='the program folder (next to the exe)')
@@ -543,6 +560,7 @@ def main():
                                                 '(cmake-root/, licenses/)')
     a = ap.parse_args()
     stage_project_files(a.dest)
+    stage_lifter(a.dest, a.platform, a.cache)
     if a.platform == 'android':
         # (the Xbox 360 kit only with -x: tools/package_android.sh)
         if a.cores_build:

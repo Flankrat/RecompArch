@@ -44,8 +44,9 @@ from recipes import all_games                           # noqa: E402
 # used of it here, the translator, never looks at it. Splitting it now would change the stamp of every
 # GameCube/Wii game; that waits until it changes for a reason of theirs.)
 os.environ.setdefault('RECOMP_GAME', all_games()[0])
+import blood_lift                                       # noqa: E402
 import recomp                                           # noqa: E402
-from analyze import find_functions                      # noqa: E402
+from analyze import functions_of                        # noqa: E402
 from dol import Section                                 # noqa: E402
 from ppc import decode                                  # noqa: E402
 from rso import Image                                   # noqa: E402
@@ -59,6 +60,7 @@ LAST_INDIRECT_CALL = re.compile(r'\bPPC_CALL_INDIRECT\(([^;\n]*)\);\s*return;')
 CALL = re.compile(r'(ctx\.lr = ([^;\n]+);\n(\s*)(?:(?:fn|imp)_\w+\(ctx, base\)|PPC_CALL_INDIRECT\([^;\n]*\));)'
                   r'(?:\n\s*if \(ctx\.lr != \2\) return;)?')
 ENTRY = re.compile(r'^(\s*)\[\[maybe_unused\]\] const uint32_t incoming_lr = ctx\.lr;$', re.M)
+BCTR = 0x4C000420                            # bcctr's opcode bits, not linked
 LIGHTWEIGHT_SYNC = 1                         # sync's L field: lwsync
 
 
@@ -273,6 +275,7 @@ class CafeProgram:
             with readable(placed.name):
                 self.images.append(ModuleImage(placed))
                 self.functions.append(self._analyse(placed, self.images[-1]))
+        self.sections = [section for image in self.images for section in image.text]   # (tools/blood_lift.py: the code)
         self.names = {f['start']: f'fn_{f["start"]:08X}' for functions in self.functions for f in functions}
         # a system function is called by name, through the table the runtime fills in
         for imported in linked.imported_functions.values():
@@ -310,12 +313,12 @@ class CafeProgram:
                         names[address] = symbol.name
         for name, address in placed.functions.items():
             names.setdefault(address, name)
-        functions = find_functions(image, sorted(seeds))[1]
+        functions = functions_of(image, sorted(seeds))
         cases = {case for f in functions for table in f.switch_tables.values() for case in table}
         starts = {f.start for f in functions}
         pointed = inside(self.linked.code_pointers) - cases - starts
         if pointed:
-            functions = find_functions(image, sorted(seeds | pointed))[1]
+            functions = functions_of(image, sorted(seeds | pointed))
         found = []
         for f in functions:
             f.symbol_name = names.get(f.start)
@@ -330,6 +333,10 @@ class CafeProgram:
         its switch, before a loop. Taking one too many changes nothing: the switch is made over the
         addresses themselves, and one that isn't among them goes through the runtime."""
         start, end = function['start'], function['end']
+        section = image.section_at(start)
+        words = struct.unpack_from(f'>{(end - start) // 4}I', section.data, start - section.addr)
+        if not any(w & 0xFC0007FF == BCTR for w in words):
+            return   # (no jump through CTR: nothing to look for, and decoding every word takes long)
         code = {address: decode(image.read32(address)) for address in range(start, end, 4)}
         for site, last in code.items():
             if last.op != 'bcctr' or last.lk or str(site) in function.get('jt', {}):
@@ -360,17 +367,18 @@ class CafeProgram:
         """How much is settled: the share of the code words inside functions, words that are no
         instruction, and jumps through a register whose table was not recognised."""
         words = covered = strange = 0
-        open_jumps = []
+        open_jumps, illegal = [], {}     # (illegal: a word seen before isn't decoded again)
         for image, functions in zip(self.images, self.functions):
             words += sum(1 for section in image.text for word in image.words(section) if word)
             for f in functions:
-                for address in range(f['start'], f['end'], 4):
-                    word = image.read32(address)
-                    covered += bool(word)
-                    op = decode(word).op
-                    strange += op == 'illegal'
-                    if (op == 'bcctr' and not word & 1 and str(address) not in f.get('jt', {})):
-                        open_jumps.append(address)
+                section = image.section_at(f['start'])
+                for number, word in enumerate(struct.unpack_from(f">{(f['end'] - f['start']) // 4}I", section.data, f['start'] - section.addr)):
+                    covered += word != 0
+                    if word not in illegal:
+                        illegal[word] = decode(word).op == 'illegal'
+                    strange += illegal[word]
+                    if word & 0xFC0007FF == BCTR and str(f['start'] + 4 * number) not in f.get('jt', {}):
+                        open_jumps.append(f['start'] + 4 * number)
         return {'functions': sum(map(len, self.functions)), 'code_words': words, 'in_functions': covered,
                 'not_instructions': strange, 'jumps_through_a_register': open_jumps}
 
@@ -398,6 +406,10 @@ const CafeGameTables* CafeGame_Tables()
 def generate(program):
     """The C++ files: {name: text}."""
     declarations, files, lines, chunk = [], {}, 0, []
+    def translate(f):
+        with readable(f'the function at {f["start"]:08X}'):
+            return EspressoGen(program, f).gen()
+
     head = '// SPDX-License-Identifier: GPL-3.0-or-later\n// Made by tools/cafe_recomp.py from the player\'s game; not to be shared\n'
 
     def close_file():
@@ -407,10 +419,10 @@ def generate(program):
         chunk, lines = [], 0
 
     everything = [f for functions in program.functions for f in functions]
-    for f in everything:
+    settings = (False, False, False, False, False, False, recomp.STACK_FORWARD)   # (FuncGen's; a CafeProgram sets none)
+    bodies = blood_lift.espresso_bodies(program, everything, translate, recomp.Body, recomp.display_name, settings)
+    for f, body in zip(everything, bodies):
         name = program.fname(f['start'])
-        with readable(f'the function at {f["start"]:08X}'):
-            body = EspressoGen(program, f).gen()
         text = jumps_without_stack(calls_that_look(recomp.Generator.func_text(name, body.name, body.labels, body.entries)))
         declarations.append(f'PPC_GEN_FUNC({name});\n')
         chunk.append(text)

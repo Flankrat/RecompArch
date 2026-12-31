@@ -1,0 +1,210 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// All of a program's functions as C++ files (tools/arm/emit_functions.py write).
+namespace arm
+
+const HEAD: str = "// Written by RecompArch from a game's own code. Not to be passed on.\n"
+
+fn read_dict(d: [u8], mut r: lift.Reader) -> Dict fails { lift.BadJob } {
+    let out = Dict.new()
+    let keys = r.list(d)?
+    for k in keys { out.set(k.to_i64(), key_of(r.u32(d)?)) }
+    out
+}
+
+/// An address with its state in bit 0.
+fn key_of(v: u32) -> i64 { key((v & ~1u32).to_i64(), v & 1 != 0) }
+
+fn read_ints(d: [u8], mut r: lift.Reader) -> Ints fails { lift.BadJob } {
+    let out = Ints.new()
+    for v in r.list(d)? { out.add(v.to_i64()) }
+    out
+}
+
+/// A function of the job file, its instructions sorted by address and worked out from the image.
+fn read_function(d: [u8], mut r: lift.Reader, m: Image, arch: u32) -> Func fails { lift.BadJob } {
+    let entry = r.u32(d)?.to_i64()
+    let f = Func.new(entry, r.u32(d)? != 0)
+    let addresses = r.list(d)?
+    let tags = r.list(d)?
+    if tags.len() != addresses.len() { fail lift.BadJob { at: r.at } }
+    let both: Vec<(u32, u32)> = []
+    for i in 0..tags.len() { both.push((addresses[i], tags[i])) }
+    both.sort_by { a, b => a.0.cmp(b.0) }
+    for p in both {
+        let i = m.decode(p.0.to_i64(), f.thumb, arch)
+        if p.1 >> 8 != 0 { i = within(i, ((p.1 >> 8) - 1).to_u8()) }
+        if i.none() || i.size.to_u32() != p.1 & 255 || i.cond > ALWAYS || f.at.add(p.0.to_i64()) != f.code.len() { fail lift.BadJob { at: r.at } }
+        f.code.push(i)
+    }
+    f.labels = read_ints(d, mut r)?
+    f.links = read_ints(d, mut r)?
+    f.lost = read_ints(d, mut r)?
+    f.doors = read_ints(d, mut r)?
+    f.far = read_ints(d, mut r)?
+    f.backs = read_ints(d, mut r)?
+    for a in read_ints(d, mut r)?.keys { f.fixed.set(a, []) }
+    f.calls = read_dict(d, mut r)?
+    f.tails = read_dict(d, mut r)?
+    f.falls = read_dict(d, mut r)?
+    for a in r.list(d)? { f.tables.set(a.to_i64(), wide_list(d, mut r)?) }
+    for a in r.list(d)? {
+        let to: Vec<i64> = []
+        for v in r.list(d)? { to.push(key_of(v)) }
+        f.cuts.set(if a == NOWHERE { UNWINDER } else { a.to_i64() }, move to)
+    }
+    // (what the writer looks up must be there)
+    if !f.at.has(entry) { fail lift.BadJob { at: r.at } }
+    for a in f.doors.keys { if !f.at.has(a) { fail lift.BadJob { at: r.at } } }
+    f
+}
+
+/// _settle: which flags cross function borders, until nothing changes.
+fn settle_flags(w: Whole, all: Vec<Written>, callers: Vec<Vec<u32>>, mut saved: Vec<u8>, guess: bool, mut out: Vec<Flags>) -> Vec<u8> {
+    let count = all.len()
+    let entries: Vec<u8> = Vec.filled(count, 0)
+    let waiting = Vec.filled(count, true)
+    let todo: Vec<u32> = []
+    for n in 0..count { todo.push(n.to_u32()) }
+    let told: Vec<(i32, u8)> = []
+    let given = saved.clone()                       // (guess: what the first round found counts from the start)
+    if !guess { given = Vec.filled(count, 0) }
+    let spread: Vec<u32> = []
+    while todo.try_pop() is .Some(n32) {
+        let n = n32.to_u64()
+        waiting[n] = false
+        told.clear()
+        let now = flags_at_entry(w.o, w.funcs[n], all[n], entries, given[n], guess, mut told, mut out[n])
+        for t in told {
+            let from: u64 = if t.0 >= 0 { t.0.to_u64() } else { 0 }
+            let to = if t.0 >= 0 { from + 1 } else { count }
+            for k in from..to {
+                spread.push(k.to_u32())
+                while spread.try_pop() is .Some(j32) {
+                    let j = j32.to_u64()
+                    if given[j] | t.1 == given[j] { continue }
+                    given[j] |= t.1
+                    if !waiting[j] { waiting[j] = true; todo.push(j32) }
+                    for s in all[j].steps { for x in s.leaves { if x >= 0 { spread.push(x.to_u32()) } } }
+                }
+            }
+        }
+        if now != entries[n] {
+            entries[n] = now
+            for c in callers[n] { if !waiting[c.to_u64()] { waiting[c.to_u64()] = true; todo.push(c) } }
+        }
+    }
+    saved = move given
+    entries
+}
+
+fn put_file(mut out: std.bytes.Bytes, name: str, text: [u8]) {
+    for part in [std.bytes.of_str(name).view_of(), text] {
+        out.push_u32_le(part.len().to_u32())
+        out.push_bytes(part)
+        while out.len() % 4 != 0 { out.push_byte(0) }
+    }
+}
+
+/// Job: "ARW1", see blood_arm.py _write_job. Result: "ARO1", the number of files, for each its name and its text.
+pub fn write_job(d: [u8]) -> std.bytes.Bytes needs { std.tasks.Tasks } fails { lift.BadJob, Refuse } {
+    let r = lift.Reader { at: 0 }
+    if r.u32(d)? != 0x3157_5241 { fail lift.BadJob { at: 0 } }
+    let arch = r.u32(d)?
+    let flags = r.u32(d)?
+    let number = r.u32(d)?.to_i32()
+    let start = r.u32(d)?.to_i64()
+    let per_file = r.u32(d)?.to_u64()
+    let end = r.u32(d)?.to_i64() | r.u32(d)?.to_i64() << 32
+    let header = job_text(d, r.blob(d)?)?
+    let name = job_text(d, r.blob(d)?)?
+    let m = read_image(d, mut r)?
+    for a in wide_list(d, mut r)? { m.patched.insert(a) }
+    for a in wide_list(d, mut r)? { m.written.insert(a) }
+    let w = Whole {
+        m, funcs: [], places: Map.new(),
+        o: Options { movable: flags & 1 != 0, fold: flags & 2 != 0, exact: flags & 4 != 0, leaves: flags & 8 != 0, number, start: if flags & 1 != 0 { start } else { 0 }, per_file, arch },
+    }
+    for _ in 0..r.count(d)? {
+        let f = read_function(d, mut r, w.m, arch)?
+        w.places.insert(f.key(), w.funcs.len().to_u32())
+        w.funcs.push(move f)
+    }
+    if r.at != d.len() { fail lift.BadJob { at: r.at } }
+    let count = w.funcs.len()
+    let numbers: Vec<u64> = []
+    for n in 0..count { numbers.push(n) }
+    let built = std.tasks.par_map_dynamic(numbers, 16) { n => try w.build(n) }
+    let all = Vec.with_capacity<Written>(count)
+    for b in move built {
+        match move b { .Ok(t) => all.push(move t), .Err(e) => fail Refuse { at: e.at } }
+    }
+    let callers: Vec<Vec<u32>> = []
+    for _ in 0..count { callers.push([]) }
+    for n in 0..count { for to in w.funcs[n].leaves_to() { let k = w.number(to); if k >= 0 { callers[k.to_u64()].push(n.to_u32()) } } }
+    let live: Vec<Flags> = []
+    for _ in 0..count { live.push(Flags { live: [], live_after: [] }) }
+    let saved: Vec<u8> = Vec.filled(count, 0)
+    let _ = settle_flags(w, all, callers, mut saved, false, mut live)
+    let entries = settle_flags(w, all, callers, mut saved, true, mut live)
+    let texts = std.tasks.par_map_dynamic(numbers, 16) { n => w.text(n, all[n], live[n], entries, saved[n]) }
+
+    let total: u64 = 4096
+    for t in texts { total += t.len() + 256 }
+    let out = std.bytes.Bytes.with_capacity(total)
+    out.push_u32_le(0x314F_5241)
+    out.push_u32_le(0)
+    let files: u32 = 0
+    let text = std.bytes.Bytes.new()
+    text.push_str("${HEAD}#pragma once\n#include \"$header\"\n")
+    for f in w.funcs { text.push_str("void ${name_of(f.key())}(ArmCtx* c, uint32_t at);\n") }
+    put_file(mut out, "code.h", text.view_of())
+    text.clear()
+    let size: u64 = 0
+    for n in 0..count {
+        text.push_str(if text.len() == 0 { "${HEAD}#include \"code.h\"\n\n" } else { "\n\n" })
+        text.push_bytes(texts[n].view_of())
+        size += w.funcs[n].code.len()
+        if size >= per_file || n + 1 == count {
+            text.push_byte('\n')
+            let name = "$files"
+            while name.len() < 3 { name = "0$name" }
+            put_file(mut out, "code_$name.cpp", text.view_of())
+            files += 1
+            text.clear()
+            size = 0
+        }
+    }
+    // table.cpp: where each function can be entered
+    let base = w.o.start
+    let places: Map<i64, str> = Map.new()
+    for f in w.funcs {
+        let a = f.entry - base
+        if a < 0 { fail Refuse { at: f.entry } }
+        let bit: i64 = if f.thumb { 1 } else { 0 }
+        places.insert(a | bit, "{0x${plain8(a | bit)}u, 0, ${name_of(f.key())}},")
+    }
+    for n in 0..count {
+        let f: view Func = w.funcs[n]
+        let bit: i64 = if f.thumb { 1 } else { 0 }
+        for r in all[n].returns {
+            let a = r - base
+            if a < 0 { fail Refuse { at: r } }
+            if !places.contains(a | bit) { places.insert(a | bit, "{0x${plain8(a | bit)}u, 0x${plain8(a)}u, ${name_of(f.key())}},") }
+        }
+    }
+    if end < base { fail Refuse { at: end } }
+    let order = places.keys()
+    order.sort()
+    text.push_str("${HEAD}#include \"code.h\"\n\nstatic const ArmEntry entries[] = {\n")
+    for a in order { if places.get_view(a) is .Some(line) { text.push_str(line); text.push_byte('\n') } }
+    text.push_str("};\nextern const ArmModule $name;\n")
+    text.push_str("const ArmModule $name = {\"$name\", entries, ${places.len()}, 0x${hex((end - base).to_u64())}u, ${if w.o.movable { number } else { -1 }}};\n")
+    put_file(mut out, "table.cpp", text.view_of())
+    out.put_u32_le(4, files + 2)
+    out
+}
+
+fn job_text(d: [u8], s: lift.Span) -> str fails { lift.BadJob } {
+    if s.at + s.len > d.len() { fail lift.BadJob { at: s.at } }
+    try { std.bytes.to_str(d[s.at..s.at + s.len])? } catch { std.Malformed { .. } => fail lift.BadJob { at: s.at } }
+}

@@ -1,0 +1,60 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Pieces of C text.
+namespace mips
+
+/// The lines of a block. Each gets its indentation and a newline; `flat` ones are joined by spaces instead
+/// (what stands inside one line's braces).
+pub struct Lines { out: std.bytes.Bytes, flat: bool, started: bool }
+
+pub fn Lines.new() -> Lines { Lines { out: std.bytes.Bytes.with_capacity(8192), flat: false, started: false } }
+pub fn Lines.inside() -> Lines { Lines { out: std.bytes.Bytes.new(), flat: true, started: false } }
+
+pub fn Lines.l(mut t: Lines, s: str) {
+    if t.flat {
+        if t.started { t.out.push_byte(' ') }
+        t.started = true
+        t.out.push_str(s)
+        return
+    }
+    t.out.push_str("        ")
+    t.out.push_str(s)
+    t.out.push_byte('\n')
+}
+
+/// The text of `flat` lines. (Only ASCII gets in.)
+pub fn Lines.text(t: Lines) -> str { t.out.to_str() ?? "" }
+
+/// 0x1Fu
+pub fn hx(v: u32) -> str { "0x${lift.digits(v)}u" }
+
+const HEX: [u8; 16] = b"0123456789ABCDEF"
+
+/// Eight hexadecimal digits.
+pub fn hex8(v: u32) -> str {
+    let s = ""
+    for k in 0..8u32 { s.push_byte(HEX[((v >> (28 - k * 4)) & 15).to_u64()]) }
+    s
+}
+
+/// 0x0000001Fu, as the vector unit's part writes numbers.
+pub fn hx8(v: u32) -> str { "0x${hex8(v)}u" }
+
+/// A text of tables.blood with its {s}, {t}, {i} or {n} filled in.
+pub fn fill(form: str, s: str, t: str, other: str) -> str {
+    let out = ""
+    let f: [u8] = form
+    let from: u64 = 0
+    let n: u64 = 0
+    while n < f.len() {
+        if f[n] == '{' {
+            out.push(form[from..n])
+            out.push(match f[n + 1] { 's' => s, 't' => t, _ => other })
+            n += 3
+            from = n
+        } else {
+            n += 1
+        }
+    }
+    out.push(form[from..])
+    out
+}

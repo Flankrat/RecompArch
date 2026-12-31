@@ -1,0 +1,38 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Numbers as the Python lifter writes them.
+namespace arm
+
+const HEX_DIGITS: [u8; 16] = b"0123456789abcdef"
+
+/// {v:x}
+pub fn push_hex(mut out: std.bytes.Bytes, v: u64) {
+    let shift: u64 = 60
+    while shift > 0 && v >> shift == 0 { shift -= 4 }
+    loop {
+        out.push_byte(HEX_DIGITS[v >> shift & 15])
+        if shift == 0 { break }
+        shift -= 4
+    }
+}
+
+/// {v:0Nx}
+pub fn push_hex_wide(mut out: std.bytes.Bytes, v: u64, digits: u64) {
+    let n = digits
+    while n < 16 && v >> (4 * n) != 0 { n += 1 }
+    while n > 0 {
+        n -= 1
+        out.push_byte(HEX_DIGITS[v >> (4 * n) & 15])
+    }
+}
+
+pub fn hex(v: u64) -> str {
+    let b = std.bytes.Bytes.new()
+    push_hex(mut b, v)
+    b.into_str_lossy()
+}
+
+pub fn hex_wide(v: u64, digits: u64) -> str {
+    let b = std.bytes.Bytes.new()
+    push_hex_wide(mut b, v, digits)
+    b.into_str_lossy()
+}

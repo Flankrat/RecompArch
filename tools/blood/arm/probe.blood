@@ -1,0 +1,69 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// For test_same_arm.py: what the decoder makes of single instructions.
+namespace arm
+
+/// isa.decode_at's answer for the pieces at one place; second: -1 where nothing can be read.
+pub fn decode_pieces(first: u32, second: i64, arch: u32) -> Insn {
+    if arch & A_THUMB == 0 { return NOTHING }
+    if arch & A_THUMB2 != 0 {
+        let i = decode_wide(first, if second < 0 { 0 } else { second.to_u32() }, arch)
+        if !i.none() || first >= 0xE800 { return finished(i) }
+    }
+    let i = decode_half(first, arch)
+    if i.op != OP_BL_PREFIX || second < 0 { return finished(i) }
+    let s = second.to_u32()
+    let whole = Insn { op: OP_BL, flow: FL_CALL, has_target: true, target: i.imm.to_i32() + ((s & 0x7FF) * 2).to_i32(), word: first << 16 | s }
+    if s >> 11 == 31 { return finished(whole) }
+    if s >> 11 == 29 && s & 1 == 0 && arch & A_BLX != 0 { return finished(Insn { op: OP_BLX, flow: FL_CALLX, ..whole }) }
+    finished(i)
+}
+
+@inline
+pub fn finished(i: Insn) -> Insn { Insn { writes: i.find_writes().to_u16(), ..i } }
+
+fn put_insn(mut out: std.bytes.Bytes, i: Insn) {
+    let flags: u32 = (if i.has_imm { 1 } else { 0 }) | (if i.has_target { 2 } else { 0 }) | (if i.sets_flags { 4 } else { 0 })
+        | (if i.regular { 8 } else { 0 }) | (if i.double { 16 } else { 0 })
+    for b in [i.size, i.cond, i.rd, i.rn, i.rm, i.rs, i.ra, i.rt2, i.flow, i.ext, i.class, i.shift, i.amount, i.carry, i.lsb, i.width,
+              i.vd, i.vn, i.vm, i.v5, i.mem_size, i.mem_count, i.it_count, 0u8] { out.push_byte(b) }
+    for v in [i.op.to_u32(), flags, i.it, i.writes.to_u32(), i.mem, i.reglist.to_u32(), i.target.to_u32(), i.word, i.last_offset, i.reads()] { out.push_u32_le(v) }
+    out.push_u64_le(i.imm.to_u64())
+}
+
+/// Job: "ARD1", the features, 1 for Thumb, a list of words (Thumb: two halfwords each, the first one above).
+/// Result: "ARE1", 72 bytes for each, then the texts of the NEON ones, each behind its length.
+pub fn probe(d: [u8]) -> std.bytes.Bytes fails { lift.BadJob } {
+    let r = lift.Reader { at: 0 }
+    if r.u32(d)? != 0x3144_5241 { fail lift.BadJob { at: 0 } }
+    let arch = r.u32(d)?
+    let thumb = r.u32(d)? != 0
+    let words = r.list(d)?
+    let out = std.bytes.Bytes.with_capacity(words.len() * 72 + 4)
+    let texts = std.bytes.Bytes.new()
+    out.push_u32_le(0x3145_5241)
+    for w in words {
+        let i = if thumb { decode_pieces(w >> 16, (w & 0xFFFF).to_i64(), arch) } else { finished(decode_word(w, arch)) }
+        put_insn(mut out, i)
+        if i.op == OP_NEON {
+            let t = neon_text(i.arm)
+            texts.push_u32_le(t.len().to_u32())
+            texts.push_str(t)
+        }
+    }
+    out.push_bytes(texts.view_of())
+    out
+}
+
+/// Job: "ARS1", numbers of 64 bits, each once. Result: the same in python_order()'s order.
+pub fn order(d: [u8]) -> std.bytes.Bytes fails { lift.BadJob } {
+    let r = lift.Reader { at: 0 }
+    if r.u32(d)? != 0x3153_5241 { fail lift.BadJob { at: 0 } }
+    let keys: Vec<i64> = []
+    while r.at < d.len() {
+        let low = r.u32(d)?.to_u64()
+        keys.push((r.u32(d)?.to_u64() << 32 | low).to_i64())
+    }
+    let out = std.bytes.Bytes.new()
+    for k in python_order(keys.view_of()) { out.push_u64_le(k.to_u64()) }
+    out
+}

@@ -1,0 +1,547 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// One function and what is known about it before it is translated: labels, return points, task switches,
+// jumps through LR, stack values passed on (the analyses of tools/recomp.py FuncGen).
+namespace lift
+
+// What is known of a word of the function, a bit each.
+pub const F_MISSING: u32 = 1        // no section holds it
+pub const F_DYN: u32 = 2            // the module's linker fills a value into it
+pub const F_DYN_BRANCH: u32 = 4     // ... a branch's target
+pub const F_PATCH_SITE: u32 = 8     // the game may change it while playing
+pub const F_STACK_JUMP: u32 = 16    // hooks.json "stack_jumps"
+pub const F_PATCHED: u32 = 32       // hooks.json replaces it with C++
+pub const F_PROBED: u32 = 64
+pub const F_LABEL: u32 = 128        // the address itself is a way in
+pub const F_LABEL_ENTRY: u32 = 256  // its entry gets the label (also for an address inside the word)
+pub const F_RETURN: u32 = 512       // a local return point
+pub const F_SAVED: u32 = 1024       // the return point of an OSSaveContext call
+pub const F_HOT: u32 = 2048
+pub const F_SWITCH: u32 = 4096      // a task switch
+pub const F_LR_JUMP: u32 = 8192
+pub const F_TABLE_CALL: u32 = 16384
+pub const F_LOCAL_CALL: u32 = 32768
+
+/// What stack slot forwarding does at a word: nothing, keep the stored value, take two or one kept.
+@derive(Copy)
+pub enum Role {
+    None
+    Store { slot: u32 }
+    Pair { high: u32, low: u32 }
+    Word { slot: u32, high_part: bool }
+}
+
+pub struct Fn {
+    unit: u64, index: u64,
+    start: u32, end: u32, n: u64,
+    words: Vec<u32>, ops: Vec<u8>, flags: Vec<u32>,
+    /// ascending, each once
+    returns: Vec<u32>, saved: Vec<u32>,
+    has_switches: bool,
+    roles: Vec<Role>, slots: u32,
+    /// the known register values before each word, when hardware accesses may be lowered
+    known: Vec<Known>,
+}
+
+@inline
+pub fn Fn.inside(f: Fn, a: u32) -> bool { a >= f.start && a < f.end }
+@inline
+pub fn Fn.pos(f: Fn, a: u32) -> u64 { ((a - f.start) / 4).to_u64() }
+@inline
+pub fn Fn.addr(f: Fn, i: u64) -> u32 { f.start + (i * 4).to_u32() }
+@inline
+pub fn Fn.at(f: Fn, i: u64, bits: u32) -> bool { f.flags[i] & bits != 0 }
+
+/// The word at any address: the function's own, or the program's.
+pub fn Fn.word_at(f: Fn, d: [u8], u: Unit, a: u32) -> Option<u32> fails { Unsure } {
+    if f.inside(a) {
+        let i = f.pos(a)
+        if f.at(i, F_MISSING) { .None } else { .Some(f.words[i]) }
+    } else {
+        u.read32(d, a)?
+    }
+}
+
+/// Sets bits on the word at an address of the function; `labels` too for the entry it falls into.
+fn Fn.mark(mut f: Fn, a: u32, bits: u32) {
+    if !f.inside(a) { return }
+    let i = f.pos(a)
+    if (a - f.start) % 4 == 0 { f.flags[i] |= bits }
+    if bits & F_LABEL != 0 { f.flags[i] |= F_LABEL_ENTRY }
+}
+
+/// Marks the function's words that one of the unit's ascending address lists names.
+fn Fn.mark_list(mut f: Fn, xs: [u32], bits: u32) {
+    let k = lower_bound(xs, f.start)
+    while k < xs.len() && xs[k] < f.end {
+        f.mark(xs[k], bits)
+        k += 1
+    }
+}
+
+/// The game's own word: nothing else writes or replaces it.
+@inline
+pub fn Fn.own(f: Fn, i: u64) -> bool { !f.at(i, F_DYN | F_PATCH_SITE) }
+
+/// Reads the function's words and works out everything the translator asks for.
+pub fn load(d: [u8], units: Vec<Unit>, unit: u64, index: u64) -> Fn fails { Unsure } {
+    let u: view Unit = units[unit]
+    let start = u.starts[index]
+    let end = u.ends[index]
+    if end < start || (end - start) % 4 != 0 { fail Unsure { at: start } }
+    let n = ((end - start) / 4).to_u64()
+    let f = Fn {
+        unit, index, start, end, n, words: Vec.with_capacity(n), ops: Vec.with_capacity(n), flags: Vec.filled(n, 0),
+        returns: [], saved: [], has_switches: false, roles: [], slots: 0, known: [],
+    }
+    for i in 0..n {
+        match u.read32(d, start + (i * 4).to_u32())? {
+            .Some(w) => { f.words.push(w); f.ops.push(op_of(w)) }
+            .None => { f.words.push(0); f.ops.push(OP_ILLEGAL); f.flags[i] = F_MISSING }
+        }
+    }
+    f.mark_list(u.dyn_addrs, F_DYN)
+    let k = lower_bound(u.dyn_addrs, start)
+    while k < u.dyn_addrs.len() && u.dyn_addrs[k] < end {
+        if u.dyn_kinds[k] == DYN_BRANCH { f.mark(u.dyn_addrs[k], F_DYN_BRANCH) }
+        k += 1
+    }
+    f.mark_list(u.patch_sites, F_PATCH_SITE)
+    for i in 0..n {
+        // (not one the linker fills in: its value in memory isn't the built one)
+        if f.at(i, F_DYN) { f.flags[i] &= ~F_PATCH_SITE }
+    }
+    f.mark_list(u.stack_jumps, F_STACK_JUMP)
+    f.mark_list(u.hot_entries, F_HOT)
+    f.mark_list(u.patches.addrs, F_PATCHED)
+    f.mark_list(u.probe_slots.addrs, F_PROBED)
+    for i in 0..n {
+        if f.at(i, F_STACK_JUMP) && (f.words[i] != BLR || f.at(i, F_MISSING)) { fail Unsure { at: f.addr(i) } }
+    }
+    f.find_return_points(units)
+    f.find_labels(units)
+    if !u.relocated { f.find_switches(d, u)? }
+    if !u.espresso { f.find_lr_jumps(d, u)? }
+    if u.stack_forward && !f.has_switches { f.find_forwards() }
+    if u.mmio_lower && !u.espresso && !f.has_switches { f.find_constants(u) }
+    f
+}
+
+// ---------------------------------------------------------------- ways in
+
+/// Local calls, constants built for mtlr, and the points after a call of OSSaveContext.
+fn Fn.find_return_points(mut f: Fn, units: Vec<Unit>) {
+    let u: view Unit = units[f.unit]
+    let returns: Vec<u32> = []
+    let saved: Vec<u32> = []
+    let have: u32 = 0
+    let value: [u32; 32] = [0; 32]
+    for i in 0..f.n {
+        let w = f.words[i]
+        let a = f.addr(i)
+        let op = f.ops[i]
+        if (op == OP_B || op == OP_BC) && lk(w) {
+            let t = u.target(a, w)
+            if f.inside(t) && t != a + 4 && !u.is_func(units, t) {
+                f.flags[i] |= F_LOCAL_CALL
+                returns.push(a + 4)
+            }
+            if op == OP_B && !aa(w) && u.override_of(t) == OVR_SAVE_CONTEXT && f.inside(a + 4) { saved.push(a + 4) }
+        }
+        // a constant that ends up in LR
+        let p = w >> 26
+        let rx = rd(w)
+        let k = rx.to_u64()
+        let known = have & (1 << rx) != 0
+        if p == 15 && ra(w) == 0 {
+            value[k] = uimm(w) << 16
+            have |= 1 << rx
+        } else if p == 14 && ra(w) == rx && known {
+            value[k] = value[k].wrapping_add(simm(w))
+        } else if p == 24 && ra(w) == rx && known {
+            value[k] |= uimm(w)
+        } else if p == 31 && (w >> 1) & 0x3FF == 467 && ra(w) == 8 && rb(w) == 0 {
+            if known && f.inside(value[k]) && value[k] != f.start { returns.push(value[k]) }
+        } else if p == 16 || p == 18 || p == 36 || p == 37 || p == 38 || p == 44 {
+        } else {
+            have &= ~(1 << rx)
+        }
+    }
+    returns.sort()
+    returns.dedup()
+    f.returns = returns.clone()
+    f.saved = saved.clone()
+    for r in returns { f.mark(r, F_RETURN) }
+    for s in saved { f.mark(s, F_SAVED) }
+}
+
+/// Every seen way into the function's code gets a label.
+fn Fn.find_labels(mut f: Fn, units: Vec<Unit>) {
+    let u: view Unit = units[f.unit]
+    for i in 0..f.n {
+        let a = f.addr(i)
+        let op = f.ops[i]
+        if op == OP_B || op == OP_BC {
+            if !lk(f.words[i]) || f.at(i, F_LOCAL_CALL) { f.mark(u.target(a, f.words[i]), F_LABEL) }
+        }
+        if f.at(i, F_PATCH_SITE) { f.mark(a + 4, F_LABEL) }
+    }
+    for j in u.jt_first[f.index]..u.jt_first[f.index + 1] {
+        for t in u.jt_from[j]..u.jt_from[j + 1] { f.mark(u.jt_targets[t], F_LABEL) }
+    }
+    for k in 0..f.returns.len() { f.mark(f.returns[k], F_LABEL) }
+    for k in 0..f.saved.len() { f.mark(f.saved[k], F_LABEL) }
+}
+
+/// The jump table of the bctr at an address: a range of Unit.jt_targets.
+pub fn Fn.table_at(f: Fn, u: Unit, a: u32) -> Option<(u64, u64)> {
+    for j in u.jt_first[f.index]..u.jt_first[f.index + 1] {
+        if u.jt_addr[j] == a { return .Some((u.jt_from[j], u.jt_from[j + 1])) }
+    }
+    .None
+}
+
+// ---------------------------------------------------------------- task switches
+
+/// The blr / bctr words that end a switch to another task's stack.
+fn Fn.find_switches(mut f: Fn, d: [u8], u: Unit) fails { Unsure } {
+    for i in 0..f.n {
+        let w = f.words[i]
+        if w != BLR && w != BCTR { continue }
+        let a = f.addr(i)
+        let before: [u32; 8] = [0; 8]
+        for back in 0..8u32 {
+            before[back.to_u64()] = u.read32(d, a.wrapping_sub(4 * (8 - back)))? ?? 0
+        }
+        let from = if i > 32 { i - 32 } else { 0 }
+        if switches_task(before, w) || (w == BLR && returns_to_context(f.words[from..i])) {
+            f.flags[i] |= F_SWITCH
+            f.has_switches = true
+        }
+    }
+}
+
+/// FuncGen.task_switch_kind: r1 loaded from elsewhere, then LR or CTR set.
+fn switches_task(before: [u32], w: u32) -> bool {
+    let kept: u64 = 0
+    for k in 0..before.len() { if ends_flow(before[k]) { kept = k + 1 } }
+    let stack = before.len()
+    for k in kept..before.len() {
+        let e = before[k]
+        if e >> 26 == 32 && rd(e) == 1 && ra(e) != 1 { stack = k }
+    }
+    if stack == before.len() { return false }
+    for k in stack + 1..before.len() {
+        let e = before[k]
+        if (e >> 26 == 14 || e >> 26 == 32) && rd(e) == 1 && ra(e) == 1 { return false }
+    }
+    let wanted = if w == BLR { SPR_LR } else { SPR_CTR }
+    for k in kept..before.len() {
+        let e = before[k]
+        if op_of(e) == OP_MTSPR && spr(e) == wanted && (wanted == SPR_CTR || rd(e) != 0) { return true }
+    }
+    false
+}
+
+/// FuncGen.context_return_kind: r1 moved from another register, then LR loaded through it.
+fn returns_to_context(before: [u32]) -> bool {
+    let kept: u64 = 0
+    for k in 0..before.len() { if ends_flow(before[k]) || before[k] >> 26 == 16 { kept = k + 1 } }
+    let moved = before.len()
+    for k in kept..before.len() {
+        let e = before[k]
+        if op_of(e) == OP_OR && ra(e) == 1 && rd(e) == rb(e) && rb(e) != 1 { moved = k }
+    }
+    if moved == before.len() { return false }
+    let loaded: u32 = 0
+    for k in moved + 1..before.len() {
+        let e = before[k]
+        let op = op_of(e)
+        if op == OP_LWZ && ra(e) == 1 {
+            if rd(e) == 1 { return false }
+            loaded |= 1 << rd(e)
+        } else if op == OP_MTSPR && spr(e) == SPR_LR && rd(e) != 0 && loaded & (1 << rd(e)) != 0 {
+            return true
+        }
+    }
+    false
+}
+
+// ---------------------------------------------------------------- jumps through LR
+
+/// A blr that jumps to code just loaded (FuncGen._code_jump); `plain`: judge it as an unconditional blr.
+pub fn Fn.code_jump(f: Fn, d: [u8], u: Unit, a: u32, plain: bool) -> bool fails { Unsure } {
+    if !plain && !(f.word_at(d, u, a)? is .Some(w) && w == BLR) { return false }
+    let .Some(m) = f.word_at(d, u, a.wrapping_sub(4))? else { return false }
+    if op_of(m) != OP_MTSPR || spr(m) != SPR_LR || rd(m) == 0 { return false }
+    let sync = f.word_at(d, u, a.wrapping_sub(12))?
+    let isync = f.word_at(d, u, a.wrapping_sub(8))?
+    if sync is .Some(s) && isync is .Some(i) && op_of(s) == OP_SYNC && op_of(i) == OP_ISYNC { return true }
+    // the same with other code between the "sync; isync" and the "mtlr rN"
+    let from = if a - f.start > 96 { a - 96 } else { f.start }
+    let lo = f.pos(from)
+    let hi = f.pos(a)
+    if lo == hi { return false }
+    for i in lo..hi {
+        if f.at(i, F_MISSING) { return false }
+    }
+    for i in lo..hi {
+        let w = f.words[i]
+        if f.ops[i] == OP_MFSPR && spr(w) == SPR_LR && rd(w) == rd(m) { return false }
+    }
+    let k = hi - lo - 1
+    while k > 1 {
+        k -= 1
+        if f.ops[lo + k] == OP_ISYNC && f.ops[lo + k - 1] == OP_SYNC { return true }
+        if calls_or_returns(f.words[lo + k]) { return false }
+    }
+    false
+}
+
+/// What LR holds when a blr runs, as far as the callers care (FuncGen.lr_jump_kind).
+@derive(Copy, Eq)
+enum LrKind { None, Const { value: u32 }, Entry, Table, Other }
+
+fn Fn.find_lr_jumps(mut f: Fn, d: [u8], u: Unit) fails { Unsure } {
+    let tables = has(u.unwinders_ft, f.start)
+    for i in 0..f.n {
+        if f.ops[i] != OP_BCLR || f.at(i, F_DYN | F_PATCH_SITE) { continue }
+        let w = f.words[i]
+        if lk(w) {
+            if tables && f.classify_return(i) == .Table { f.flags[i] |= F_TABLE_CALL }
+            continue
+        }
+        if f.at(i, F_STACK_JUMP | F_SWITCH) { continue }
+        // (a conditional one only counts when it goes through a table)
+        let kind = if w == BLR { f.classify_return(i) } else if rd(w) & 4 == 0 { LrKind.None } else {
+            let k = f.classify_return(i)
+            if k == .Table { k } else { LrKind.None }
+        }
+        let jumps = match kind { .None | .Other => false, .Const(v) => !f.inside(v), .Entry | .Table => true }
+        if jumps && !f.code_jump(d, u, f.addr(i), true)? { f.flags[i] |= F_LR_JUMP }
+    }
+}
+
+/// A straight walk backwards ends at word i: something may come in after it, or it isn't the game's own.
+@inline
+fn Fn.walk_stops(f: Fn, i: u64) -> bool {
+    f.at(i, F_DYN | F_PATCH_SITE | F_MISSING)
+        || (i + 1 < f.n && f.at(i + 1, F_LABEL | F_RETURN | F_HOT))
+}
+
+/// The walk back from the plain blr at word `at` (FuncGen._classify_plain_return).
+fn Fn.classify_return(f: Fn, at: u64) -> LrKind {
+    let followed: Option<u32> = .None
+    // the constant steps passed on the way, to be applied in reverse: (or?, value)
+    let steps: Vec<(bool, u32)> = []
+    let i = at
+    while i > 0 {
+        i -= 1
+        if f.walk_stops(i) { return .None }
+        let w = f.words[i]
+        let op = f.ops[i]
+        let link = lk(w)
+        if (op == OP_B && !link) || op == OP_RFI { return .None }
+        if (op == OP_BC || op == OP_BCLR || op == OP_BCCTR) && !link && always(w) { return .None }
+        if (op == OP_LWZ || op == OP_LWZU) && rd(w) == 1 && ra(w) != 1 { return .None }
+        if (op == OP_B || op == OP_BC || op == OP_BCLR || op == OP_BCCTR) && link { return .None }
+        let .Some(reg) = followed else {
+            if op == OP_MTSPR && spr(w) == SPR_LR { followed = .Some(rd(w)) }
+            continue
+        }
+        if op == OP_MFSPR && spr(w) == SPR_LR && rd(w) == reg { return .None }
+        if !gpr_written(w, reg) { continue }
+        let next: u32 = 0
+        if op == OP_ADDI || op == OP_ADDIS {
+            let step = if op == OP_ADDI { simm(w) } else { uimm(w) << 16 }
+            if ra(w) == 0 {
+                let v = step
+                let k = steps.len()
+                while k > 0 {
+                    k -= 1
+                    v = if steps[k].0 { v | steps[k].1 } else { v.wrapping_add(steps[k].1) }
+                }
+                return .Const(v)
+            }
+            steps.push((false, step))
+            next = ra(w)
+        } else if op == OP_ORI {
+            steps.push((true, uimm(w)))
+            next = rd(w)
+        } else if op == OP_OR && rd(w) == rb(w) {
+            next = rd(w)
+        } else if op == OP_LWZ || op == OP_LWZU || op == OP_LWZX || op == OP_LWZUX || op == OP_LMW {
+            if (op == OP_LWZX || op == OP_LWZUX) && ra(w) != 0 {
+                if f.is_table(ra(w), rb(w), i) || f.is_table(rb(w), ra(w), i) { return .Table }
+            }
+            if ra(w) == 1 || f.from_stack(ra(w), i) { return .None }
+            return .Other
+        } else if ra(w) == 1 && OP_BITS[op.to_u64()] & 4 != 0 {
+            return .None
+        } else {
+            return .Other
+        }
+        if next == 1 || next == 2 || next == 13 { return .None }
+        followed = .Some(next)
+    }
+    if followed is .Some(r) && r >= 3 && r <= 10 && steps.is_empty() { .Entry } else { .None }
+}
+
+fn Fn.is_table(f: Fn, table: u32, index: u32, at: u64) -> bool {
+    table != 0 && table != 1 && !f.from_stack(table, at) && f.small_index(index, at)
+}
+
+/// The register may be made from r1 (FuncGen._register_made_from_stack).
+fn Fn.from_stack(f: Fn, first: u32, at: u64) -> bool {
+    let reg = first
+    let i = at
+    while i > 0 {
+        i -= 1
+        if f.walk_stops(i) { return true }
+        let w = f.words[i]
+        let op = f.ops[i]
+        let link = lk(w)
+        if (op == OP_B || op == OP_RFI) && !link { return true }
+        if (op == OP_BCLR || op == OP_BCCTR) && !link && always(w) { return true }
+        if (op == OP_B || op == OP_BC || op == OP_BCLR || op == OP_BCCTR) && link { return true }
+        if !gpr_written(w, reg) { continue }
+        if (op == OP_ADDI || op == OP_ADDIS) && ra(w) == 0 { return false }
+        if (op == OP_LWZ || op == OP_LWZU) && rd(w) == reg {
+            if ra(w) == 1 { return true }
+            reg = ra(w)
+        } else if op == OP_ADDI {
+            reg = ra(w)
+        } else if (op == OP_OR && rd(w) == rb(w)) || op == OP_ORI || op == OP_ORIS {
+            reg = rd(w)
+        } else {
+            return true
+        }
+    }
+    reg == 1
+}
+
+/// The last word before `at` that may write the register (FuncGen._register_last_write).
+fn Fn.last_write(f: Fn, reg: u32, at: u64) -> Option<u64> {
+    let i = at
+    while i > 0 {
+        i -= 1
+        if f.walk_stops(i) { return .None }
+        let w = f.words[i]
+        let op = f.ops[i]
+        if op == OP_B || op == OP_RFI || (op == OP_BC && lk(w)) { return .None }
+        if (op == OP_BCLR || op == OP_BCCTR) && (lk(w) || always(w)) { return .None }
+        if gpr_written(w, reg) { return .Some(i) }
+    }
+    .None
+}
+
+/// The register holds a small table index (FuncGen._small_table_index).
+fn Fn.small_index(f: Fn, reg: u32, at: u64) -> bool {
+    let .Some(i) = f.last_write(reg, at) else { return false }
+    let w = f.words[i]
+    if f.ops[i] != OP_RLWINM || ra(w) != reg { return false }
+    if !(frc(w) <= me(w) && me(w) <= 29) { return false }
+    if frc(w) >= 16 { return true }
+    if rb(w) > 8 { return false }
+    let .Some(k) = f.last_write(rd(w), i) else { return false }
+    let op = f.ops[k]
+    (op == OP_LBZ || op == OP_LBZU || op == OP_LBZX || op == OP_LBZUX) && rd(f.words[k]) == rd(w)
+}
+
+// ---------------------------------------------------------------- stack slot forwarding
+
+const LOOKBACK: u64 = 48
+
+/// The loads that take their value from the stack stores just before them (FuncGen.find_forwards).
+fn Fn.find_forwards(mut f: Fn) {
+    let roles: Vec<Role> = Vec.filled(f.n, Role.None)
+    let slot_of: Vec<u32> = Vec.filled(f.n, std.u32.MAX)
+    let slots: u32 = 0
+    for i in 0..f.n {
+        let op = f.ops[i]
+        if (op != OP_LWZ && op != OP_LFD) || ra(f.words[i]) != 1 { continue }
+        if !f.own(i) || f.at(i, F_PATCHED) { continue }
+        match f.forwarding(i) {
+            .None => {}
+            .Pair { high, low } => {
+                for s in [high.to_u64(), low.to_u64()] {
+                    if slot_of[s] == std.u32.MAX { slot_of[s] = slots; slots += 1 }
+                    roles[s] = .Store(slot_of[s])
+                }
+                roles[i] = .Pair { high: slot_of[high.to_u64()], low: slot_of[low.to_u64()] }
+            }
+            .Word { slot, high_part } => {
+                let s = slot.to_u64()
+                if slot_of[s] == std.u32.MAX { slot_of[s] = slots; slots += 1 }
+                roles[s] = .Store(slot_of[s])
+                roles[i] = .Word { slot: slot_of[s], high_part }
+            }
+            .Store(_) => {}
+        }
+    }
+    f.roles = move roles
+    f.slots = slots
+}
+
+/// The stores the load at word i can take its value from, as positions in place of slots.
+fn Fn.forwarding(f: Fn, i: u64) -> Role {
+    let walk = F_LABEL | F_RETURN | F_SAVED | F_STACK_JUMP
+    if f.at(i, walk) { return .None }
+    let offset = signed(simm(f.words[i]))
+    let pair = f.ops[i] == OP_LFD
+    let needed: u32 = if pair { 0xFF } else { 0xF }
+    // up to two stores: position, offset, op
+    let count: u64 = 0
+    let at: [u64; 2] = [0, 0]
+    let low: [i64; 2] = [0, 0]
+    let ops: [u8; 2] = [0, 0]
+    let k = i
+    let steps: u64 = 0
+    while needed != 0 {
+        if k == 0 || steps >= LOOKBACK { return .None }
+        k -= 1
+        steps += 1
+        if f.at(k, F_MISSING | F_PATCHED) || !f.own(k) { return .None }
+        let w = f.words[k]
+        let op = f.ops[k]
+        if OP_BITS[op.to_u64()] & 2 != 0 || is_call(w) { return .None }
+        let .Some(written) = gpr_writes(w) else { return .None }
+        if written & 2 != 0 { return .None }
+        if OP_BITS[op.to_u64()] & 1 != 0 {
+            let size: i64 = match w >> 26 {
+                36 | 52 => 4,
+                38 => 1,
+                44 => 2,
+                47 => 4 * (32 - rd(w)).to_i64(),
+                54 | 60 => 8,
+                _ => 0,
+            }
+            // (a store through another register, or an indexed one, may write the stack too)
+            if ra(w) != 1 || size == 0 { return .None }
+            let lo = signed(simm(w))
+            let covered: u32 = 0
+            for b in 0..8u32 {
+                let byte = offset + b.to_i64()
+                if needed & (1 << b) != 0 && byte >= lo && byte < lo + size { covered |= 1 << b }
+            }
+            if covered != 0 {
+                if count == 2 { return .None }
+                at[count] = k
+                low[count] = lo
+                ops[count] = op
+                count += 1
+                needed &= ~covered
+            }
+        }
+        if needed != 0 && f.at(k, walk) { return .None }
+    }
+    if pair {
+        if count != 2 || ops[0] != OP_STW || ops[1] != OP_STW { return .None }
+        if low[0] == offset && low[1] == offset + 4 { return .Pair { high: at[0].to_u32(), low: at[1].to_u32() } }
+        if low[1] == offset && low[0] == offset + 4 { return .Pair { high: at[1].to_u32(), low: at[0].to_u32() } }
+        return .None
+    }
+    if count != 1 || ops[0] != OP_STFD { return .None }
+    if low[0] == offset { return .Word { slot: at[0].to_u32(), high_part: true } }
+    if low[0] == offset - 4 { return .Word { slot: at[0].to_u32(), high_part: false } }
+    .None
+}

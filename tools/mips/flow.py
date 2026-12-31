@@ -64,6 +64,15 @@ def has_stray_bits(insn):
     return insn.op == 'jalr' and (insn.rs == 0 or insn.word & 0x001F07C0 != 0)
 
 
+def _blood():
+    """The bridge to the lifter in Blood, which does the same much faster (tools/blood_mips.py), or None."""
+    try:
+        import blood_mips
+    except ImportError:     # (without it Python does the work)
+        return None
+    return blood_mips
+
+
 class Block:
     """Straight code: `insns`, then how it ends.
     kind 'branch' / 'jump' / 'call' / 'jump_reg' / 'call_reg': the last two instructions are the
@@ -155,6 +164,17 @@ class Program:
     def find(self, scan=True):
         """Functions from the entries, from calls and code pointers in what they reach, and (scan)
         from the words between them that look like the start of a function."""
+        blood = _blood()
+        made = blood and blood.find(self, scan)
+        if made is not None and not blood.blood_run.checking():
+            self.functions = made
+            return self
+        self._find(scan)
+        if made is not None:
+            blood.same_functions(self.functions, made)
+        return self
+
+    def _find(self, scan):
         starts, seen = set(self.entries), set()
         while True:
             while starts - seen:
@@ -175,7 +195,6 @@ class Program:
                 break
             starts |= more
         self._build(sorted(seen))
-        return self
 
     def _walk(self, start, limit=20000):
         """The blocks reached from start without following calls (cut at each other's starts)."""

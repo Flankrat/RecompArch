@@ -1,0 +1,164 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// The PSP's processor: what it has beyond MIPS I (tools/mips/allegrex.py).
+namespace mips
+
+fn offset_from(j: Job, i: Insn) -> str {
+    let offset = j.imm(i)
+    if offset == "0x0u" { src(i.rs()) } else { "${src(i.rs())} + $offset" }
+}
+
+/// allegrex.emit
+fn W.allegrex(mut w: W, j: Job, i: Insn, mut t: Lines) fails { Unsure } {
+    let op = i.op()
+    if i.is(R_VECTOR) {
+        let lines = Lines.new()
+        let moved = i.is(R_MEM) && j.p.rel_at.len() != 0 && j.p.reloc(i.pc) != NOWHERE
+        let offset = if moved { j.imm(i) } else { "" }
+        vector(i, mut w.prefixes, w.left, offset, mut lines)?
+        // (nothing comes after a delay slot that could still use a prefix: into memory with it)
+        if w.slot { w.prefixes.finish(mut lines) }
+        if lines.out.len() != 0 {
+            t.l("{")
+            if t.flat { fail Unsure { at: i.pc } }
+            t.out.push_bytes(lines.out.view_of())
+            t.l("}")
+        }
+        return
+    }
+    if i.is(R_FLOAT) {
+        w.float(j, i, mut t)
+        return
+    }
+    let s = src(i.rs())
+    let r = src(i.rt())
+    let left = w.left
+    let k = op.to_u64()
+    match op {
+        OP_HALT | OP_MFIC | OP_MTIC => t.l("MIPS_INTERP(s, ${hx8(i.word)});"),
+        // MIPS I instructions that mean something a little different here
+        OP_ADD => w.put(i.rd(), "$s + $r", mut t),
+        OP_SUB => w.put(i.rd(), "$s - $r", mut t),
+        OP_ADDI => w.put(i.rt(), "$s + ${j.imm(i)}", mut t),
+        OP_DIVU => t.l("{ uint32_t hi, lo; al_divu($s, $r, &hi, &lo); MIPS_HI = hi; MIPS_LO = lo; }"),
+        OP_SYNC | OP_NOP3 => {}
+        OP_LL => {
+            w.load(i, "MIPS_LD32(s, ${offset_from(j, i)}, $left)", mut t)
+            t.l("MIPS_LLBIT = 1;")
+        }
+        OP_SC => {
+            let yes = Lines.inside()
+            let no = Lines.inside()
+            w.put(i.rt(), "1u", mut yes)
+            w.put(i.rt(), "0u", mut no)
+            let other = if i.rt() != 0 { " else ${no.text()}" } else { "" }
+            t.l("if (MIPS_LLBIT) { MIPS_ST32(s, ${offset_from(j, i)}, $r, $left); ${yes.text()} }$other")
+        }
+        // 8 throws a 64-byte line out of the instruction cache; the others are about data, which has no cache here
+        OP_CACHE => {
+            if i.rt() == 8 { t.l("{ const uint32_t a = ${offset_from(j, i)}; MIPS_CODE_CHANGED(s, a & ~63u, 64u + (a & 63u)); }") }
+        }
+        OP_MADD | OP_MADDU | OP_MSUB | OP_MSUBU => {
+            let sign = if op == OP_MADD || op == OP_MADDU { "+" } else { "-" }
+            let signed: u32 = if op == OP_MADD || op == OP_MSUB { 1 } else { 0 }
+            t.l("{ const uint64_t sum = ((uint64_t)MIPS_HI << 32 | MIPS_LO) $sign al_mul($s, $r, $signed); MIPS_LO = (uint32_t)sum; MIPS_HI = (uint32_t)(sum >> 32); }")
+        }
+        OP_EXT => w.put(i.rt(), "$s >> ${i.sa()} & ${hx8(0xFFFF_FFFFu32 >> (31 - i.rd()))}", mut t),
+        OP_INS => {
+            let field = (0xFFFF_FFFFu32 >> (31 - i.rd())) >> i.sa()
+            w.put(i.rt(), "($r & ${hx8(~(field << i.sa()))}) | ($s & ${hx8(field)}) << ${i.sa()}", mut t)
+        }
+        OP_MOVZ | OP_MOVN => {
+            let move_it = Lines.inside()
+            w.put(i.rd(), s, mut move_it)
+            if i.rd() != 0 { t.l("if ($r ${if op == OP_MOVZ { "==" } else { "!=" }} 0u) ${move_it.text()}") }
+        }
+        OP_MAX | OP_MIN => w.put(i.rd(), "(int32_t)$s ${if op == OP_MAX { ">" } else { "<" }} (int32_t)$r ? $s : $r", mut t),
+        OP_CLZ => w.put(i.rd(), "al_clz($s)", mut t),
+        OP_CLO => w.put(i.rd(), "al_clz(~$s)", mut t),
+        OP_ROTR => w.put(i.rd(), "al_rotr($r, ${i.sa()})", mut t),
+        OP_ROTRV => w.put(i.rd(), "al_rotr($r, $s)", mut t),
+        OP_WSBH | OP_WSBW | OP_BITREV => w.put(i.rd(), "al_${OP_NAME[k]}($r)", mut t),
+        OP_SEB => w.put(i.rd(), "(uint32_t)(int32_t)(int8_t)$r", mut t),
+        OP_SEH => w.put(i.rd(), "(uint32_t)(int32_t)(int16_t)$r", mut t),
+        _ => {
+            // (a trap leaves the block here, so a waiting prefix goes into memory first)
+            if i.flow() == FL_TRAP { w.prefixes.finish(mut t) }
+            w.meaning(j, i, mut t)?
+        }
+    }
+}
+
+/// allegrex._emit_float
+fn W.float(mut w: W, j: Job, i: Insn, mut t: Lines) {
+    let op = i.op()
+    let k = op.to_u64()
+    let rt = i.rt()
+    let d = i.sa()
+    let a = "MIPS_F(${i.rd()})"
+    let b = "MIPS_F($rt)"
+    if FLOAT_TWO[k].len() != 0 {
+        t.l("MIPS_F($d) = ${FLOAT_TWO[k]}($a, $b, MIPS_FCR31 & FP_MODE);")
+        return
+    }
+    if TO_INT[k].len() != 0 {
+        t.l("MIPS_F($d) = fp_to_int($a, ${TO_INT[k]});")
+        return
+    }
+    match op {
+        OP_LWC1 => t.l("$b = MIPS_LD32(s, ${offset_from(j, i)}, ${w.left});"),
+        OP_SWC1 => t.l("MIPS_ST32(s, ${offset_from(j, i)}, $b, ${w.left});"),
+        OP_MFC1 => w.put(rt, a, mut t),
+        OP_MTC1 => t.l("$a = ${src(rt)};"),
+        OP_CFC1 => {
+            if i.rd() == 31 {   // (the condition lives in a place of its own; reading puts it into the register too)
+                if rt != 0 { t.l("MIPS_FCR31 = (MIPS_FCR31 & 0xFF7FFFFFu) | MIPS_FCOND << 23;") }
+                w.put(rt, "MIPS_FCR31", mut t)
+            } else {
+                w.put(rt, if i.rd() == 0 { "0x3351u" } else { "0u" }, mut t)
+            }
+        }
+        OP_CTC1 => {
+            if i.rd() == 31 {
+                t.l("MIPS_FCOND = (${src(rt)} >> 23) & 1;")
+                t.l("MIPS_FCR31 = ${src(rt)} & 0x0181FFFFu;")
+            }
+        }
+        OP_DIV_DOT_S => t.l("{ uint32_t control = MIPS_FCR31; const uint32_t q = fp_div($a, $b, &control); MIPS_FCR31 = control; MIPS_F($d) = q; }"),
+        OP_SQRT_DOT_S => t.l("MIPS_F($d) = fp_sqrt($a, MIPS_FCR31 & FP_MODE);"),
+        OP_CVT_DOT_S_DOT_W => t.l("MIPS_F($d) = fp_from_int($a, MIPS_FCR31 & FP_MODE);"),
+        OP_ABS_DOT_S => t.l("MIPS_F($d) = $a & 0x7FFFFFFFu;"),
+        OP_MOV_DOT_S => t.l("MIPS_F($d) = $a;"),
+        OP_NEG_DOT_S => t.l("MIPS_F($d) = $a ^ 0x80000000u;"),
+        _ => t.l("MIPS_FCOND = fp_compare(${i.word & 15}, $a, $b);"),
+    }
+}
+
+/// allegrex.condition
+fn allegrex_condition(i: Insn) -> str {
+    match i.op() {
+        // bvf, bvt and their likely forms: a bit of the condition register (vfpu.branch_condition)
+        OP_BVF | OP_BVT | OP_BVFL | OP_BVTL => "${if i.word & 0x10000 != 0 { "" } else { "!" }}((MIPS_VCTRL(3) >> ${(i.word >> 18) & 7}) & 1)",
+        OP_BC1T | OP_BC1TL => "MIPS_FCOND",
+        OP_BC1F | OP_BC1FL => "!MIPS_FCOND",
+        op => fill(CONDITION[op.to_u64()], src(i.rs()), src(i.rt()), ""),
+    }
+}
+
+/// Before a block's last jump: what a vector prefix that still waits needs (allegrex.block_end).
+fn W.block_end(mut w: W, j: Job, mut t: Lines) fails { Unsure } {
+    let slot = if w.b.jumps() { j.p.insn(w.b.end() - 4) } else { NO_INSN }
+    if !slot.is(R_VECTOR) {
+        w.interpret_next = w.prefixes.finish(mut t)
+        return
+    }
+    if j.p.insn(w.b.end() - 8).is(R_LIKELY) && !w.prefixes.is_default() {
+        // the slot runs on one of the two ways only: both find the prefix in memory
+        w.interpret_next = true
+        w.prefixes.store(mut t)
+        return
+    }
+    let after = w.prefixes
+    let ignored = Lines.inside()
+    vector(slot, mut after, 0, "", mut ignored)?
+    w.interpret_next = !after.is_default()
+}

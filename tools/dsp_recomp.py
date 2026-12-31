@@ -82,7 +82,22 @@ def first(table, inst):
     return None
 
 
+_decoded = {}   # instruction word -> decode()'s answer, for the tables in _decoded_with
+_decoded_with = None
+
+
 def decode(inst, ops, ext, tmpl):
+    """_decode, remembered: a program asks for the same words again and again."""
+    global _decoded_with
+    if _decoded_with is None or any(a is not b for a, b in zip(_decoded_with, (ops, ext, tmpl))):
+        _decoded.clear()
+        _decoded_with = ops, ext, tmpl
+    if inst not in _decoded:
+        _decoded[inst] = _decode(inst, ops, ext, tmpl)
+    return _decoded[inst]
+
+
+def _decode(inst, ops, ext, tmpl):
     """(handler, ext handler or None, size in words) of one instruction word, as the
     interpreter decodes it (GetOp / GetExtOp default to nop; GetOpTemplate to CW, size 1)."""
     op = first(ops, inst)

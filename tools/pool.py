@@ -12,6 +12,7 @@ Usage:  from pool import process_pool
         with process_pool(n) as p:
             results = p.map(fn, items)        # a list, in order
             for r in p.imap(fn, items): ...   # one at a time, in order
+        each(fn, items)                       # for programs that don't depend on each other
 """
 import sys
 
@@ -43,6 +44,42 @@ def process_pool(n):
         return _Threads(n)
     import multiprocessing
     return multiprocessing.Pool(n)
+
+
+FEWEST = 3   # fewer programs than this are done one after another: starting workers takes longer than it saves
+
+
+def _said(job):
+    """fn(item), and what it printed."""
+    import contextlib
+    import io
+    fn, item = job
+    out, stopped = io.StringIO(), None
+    with contextlib.redirect_stdout(out):
+        try:
+            fn(item)
+        except SystemExit as e:     # (it would end the worker, and the others would wait for its answer for ever)
+            stopped = (e.code,)
+    return out.getvalue(), stopped
+
+
+def each(fn, items):
+    """fn(item) for independent items (the programs of one disc: Call of Duty 2 has one for every level), several at a time.
+    What each prints comes out whole and in the items' order. fn: a function of a module, for its files, not its result.
+    (On Windows the workers read the running script again: it needs its `if __name__ == '__main__'`.)"""
+    import os
+    items = list(items)
+    # (each reads a whole program: a worker for every two processors, and no more than eight, for the memory)
+    n = min(len(items), 8, (os.cpu_count() or 2) // 2)
+    if len(items) < FEWEST or n < 2 or sys.platform == 'android':
+        for item in items:
+            fn(item)
+        return
+    with process_pool(n) as p:
+        for text, stopped in p.imap(_said, [(fn, item) for item in items]):
+            print(text, end='', flush=True)
+            if stopped is not None:
+                sys.exit(*stopped)
 
 
 if __name__ == '__main__':

@@ -44,6 +44,8 @@ import sys
 
 TOOLS = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, TOOLS)
+import blood_library           # noqa: E402  (the slow part in Blood; falls back to what is here)
+import blood_run               # noqa: E402
 from dol import Dol            # noqa: E402
 from recipes import HUB_GAMES, ROOT   # noqa: E402
 
@@ -304,7 +306,13 @@ class Game:
             n = base_name(f.get('sig')) or f.get('name')
             if n:
                 self.by_sig.setdefault(n, []).append(f['start'])
+        self._words = {}
         self._keys = {}
+        prints = blood_library.prints(self.dol, self.funcs)   # (the same hashes, much faster; None: key() makes them)
+        if prints is not None:
+            self._keys = {f['start']: k for f, k in zip(self.funcs, prints[0]) if k is not None}
+            if blood_run.checking() and any(k != code_hash(self.words(a)) for a, k in self._keys.items()):
+                sys.exit('tools/sdk_find.py: Blood and Python give a function different hashes (RECOMP_BLOOD=check)')
         self.by_key = {}
         for f in self.funcs:
             self.by_key.setdefault(self.key(f['start']), []).append(f['start'])
@@ -339,8 +347,14 @@ class Game:
         return self._self_named
 
     def words(self, start):
-        f = self.funcs[self.index[start]]
-        return [self.dol.read32(a) for a in range(f['start'], f['end'], 4)]
+        if start not in self._words:
+            self._words[start] = self._read_words(self.funcs[self.index[start]])
+        return self._words[start]
+
+    def _read_words(self, f):
+        # (in one go; a function that runs out of its section word by word, None for what isn't there)
+        whole = self.dol.words_at(f['start'], (f['end'] - f['start'] + 3) // 4)
+        return list(whole) if whole is not None else [self.dol.read32(a) for a in range(f['start'], f['end'], 4)]
 
     def key(self, start):
         """The function's code with what differs between games masked out (norm), as a hash:

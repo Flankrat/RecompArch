@@ -190,7 +190,7 @@ CORES = {
                    'static const Ps1Library library = { PS1_LIBRARY_ABI, 1, pieces };',
         'flags': ('-DPS1_GAME_LIBRARY', '-I' + os.path.join(ROOT, 'runtime', 'mips')),
         'files': ('tools/ps1/exe.py', 'tools/ps1/__init__.py', 'tools/mips/__init__.py', 'tools/mips/emit.py', 'tools/mips/flow.py', 'tools/mips/isa.py',
-                  'tools/mips/semantics.py', 'runtime/ps1/ps1_play.h', 'runtime/ps1/ps1_bus.h', 'runtime/mips/mips_state.h', 'runtime/mips/mips_ops.h',
+                  'tools/mips/semantics.py', 'tools/blood_run.py', 'tools/blood_mips.py', 'runtime/ps1/ps1_play.h', 'runtime/ps1/ps1_bus.h', 'runtime/mips/mips_state.h', 'runtime/mips/mips_ops.h',
                   'runtime/mips/r3000a_cop0.h'),
     },
     # C++ without any C++ library: melonDS's objects through runtime/nds/library/nds_view.h, which exists for the
@@ -205,7 +205,7 @@ CORES = {
         'targets': ('windows', 'linux'),
         # (the ARM9's long functions can need more than a page of stack: no probe, which would be a C library call)
         'target_flags': {'windows': ('-mno-stack-arg-probe',)},
-        'files': ('tools/nds_recomp.py', 'tools/nds_rom.py', 'tools/arm/emit_blocks.py', 'tools/arm/emit_functions.py',
+        'files': ('tools/nds_recomp.py', 'tools/nds_rom.py', 'tools/blood_arm.py', 'tools/blood_run.py', 'tools/arm/emit_blocks.py', 'tools/arm/emit_functions.py',
                   'tools/arm/flow.py', 'tools/arm/isa.py', 'tools/arm/neon.py', 'tools/arm/semantics.py', 'tools/arm/text.py',
                   'tools/arm/thumb2.py', 'tools/arm/unwind.py', 'tools/arm/v5te.py', 'tools/arm/v6k.py', 'tools/arm/v7a.py',
                   'runtime/nds/nds_code.h', 'runtime/nds/library/nds_game_entry.cpp', 'runtime/nds/library/nds_game_abi.h',

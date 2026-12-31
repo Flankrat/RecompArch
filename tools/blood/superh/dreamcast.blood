@@ -1,0 +1,350 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Writing SH-4 code as C: tools/superh/cgen.py emit_function(cost='exact') and emit_table(), which say what the
+// lines are for. The Python side is the reference.
+namespace superh
+
+/// A function to write, as the finder left it.
+pub struct Piece { start: u32, first: u32, end: u32, blocks: Vec<Block>, starts: Vec<u32>, switches: Vec<u32> }
+
+/// The functions of a job, in its order.
+pub fn read_pieces(mut r: lift.Reader, d: [u8]) -> Vec<Piece> fails { lift.BadJob } {
+    let out: Vec<Piece> = []
+    for _ in 0..r.count(d)? {
+        let p = Piece { start: r.u32(d)?, first: r.u32(d)?, end: r.u32(d)?, blocks: [], starts: [], switches: [] }
+        for _ in 0..r.count(d)? {
+            let b = Block { start: r.u32(d)?, end: r.u32(d)?, count: r.u32(d)? }
+            if p.starts.len() > 0 && p.starts[p.starts.len() - 1] >= b.start { fail lift.BadJob { at: r.at } }
+            p.starts.push(b.start)
+            p.blocks.push(b)
+        }
+        p.switches = r.list(d)?
+        p.switches.sort()
+        out.push(p)
+    }
+    out
+}
+
+fn Out.line(mut o: Out, text: str) { o.s("    "); o.s(text); o.b.push_byte('\n') }
+/// Between the numbers of a line.
+fn Out.nl(mut o: Out) { o.b.push_byte('\n') }
+
+/// "cpu->pc = 0x8C010000u;" and what stands around it
+fn Out.set_pc(mut o: Out, pc: u64) { o.s("cpu->pc = "); o.hx(pc); o.b.push_byte(';') }
+fn Out.leave_at(mut o: Out, pc: u64) {
+    o.s("    ")
+    o.set_pc(pc)
+    o.nl()
+}
+
+/// Time as the block charged it already: what the instructions behind this one take, and this one.
+@derive(Copy)
+struct Time { exact: bool, left: u64, own: u64 }
+
+const NO_TIME: Time = Time { exact: false, left: 0, own: 0 }
+
+/// An instruction's own work (_insn_c).
+fn Out.work(mut o: Out, x: Insn, pc: u64, in_slot: bool, t: Time) {
+    let slot = if in_slot { "1" } else { "0" }
+    let from = if in_slot { pc - 2 } else { pc }
+    if x.has(F_MEM) { o.s("    SH_AT(cpu, "); o.hx(pc); o.s(", "); o.s(slot); o.s(");\n") }
+    if x.has(F_FPU) {
+        o.s("    if (SH_UNLIKELY(SH_SR & SH_SR_FD)) { ")
+        if t.exact && t.left + t.own != 0 { o.s("cpu->cycles += "); o.n(t.left + t.own); o.s("; ") }
+        o.set_pc(from)
+        o.s(" SH_FPU_OFF(cpu, ")
+        o.hx(pc)
+        o.s(", ")
+        o.s(slot)
+        o.s("); return; }\n")
+    }
+    if t.exact && x.has(F_LOOK) {
+        o.s("    { enum { sh_left = ")
+        o.n(t.left)
+        o.s(" }; const uint32_t sh_at = ")
+        o.hx(from)
+        o.s("; int sh_looked = 0;\n    { ")
+        o.fill(LOOK_SH4[x.row], x, at(pc))
+        o.s(" }\n")
+        if !in_slot {
+            o.s("    if (SH_UNLIKELY(sh_looked)) { if (cpu->cycles <= ")
+            o.n(t.left)
+            o.s(") { ")
+            o.set_pc(pc + 2)
+            o.s(" SH_TIME_UP(cpu); return; } cpu->cycles -= ")
+            o.n(t.left)
+            o.s("; }\n")
+        }
+        o.line("}")
+    } else if x.has(F_BODY) {
+        o.s("    { ")
+        o.fill(BODY_SH4[x.row], x, at(pc))
+        o.s(" }\n")
+    }
+}
+
+/// Carries on at target: inside the function, or by leaving it (go).
+fn Out.go(mut o: Out, f: Piece, target: u64, leave: bool) {
+    if leave || place(f.starts, target) == f.starts.len() {
+        o.leave_at(target)
+        o.line("return;")
+    } else {
+        o.s("    goto L_")
+        o.h8(target)
+        o.s(";\n")
+    }
+}
+
+fn Out.comment(mut o: Out, x: Insn, pc: u64, gap: str) {
+    o.s("    // ")
+    o.h8(pc)
+    o.s(gap)
+    o.assembler(x, pc)
+    o.nl()
+}
+
+fn Out.illegal(mut o: Out, word: u32, pc: u64, slot: str) {
+    o.s("    SH_ILLEGAL(cpu, ")
+    o.low(word, 4)
+    o.s(", ")
+    o.hx(pc)
+    o.s(slot)
+    o.line("return;")
+}
+
+fn write_piece(p: Prog, d: [u8], f: Piece, mut o: Out) fails { lift.BadJob } {
+    o.s("// "); o.h8(f.start.to_u64()); o.s("-"); o.h8(f.end.to_u64())
+    o.s("\nstatic void f_"); o.h8(f.start.to_u64())
+    o.s("(ShCpu* cpu)\n{\n#undef SH_ABORT\n#define SH_ABORT return\n")
+    if !f.switches.is_empty() { o.s("enter:\n") }
+    o.s("    switch (cpu->pc)\n    {\n")
+    for b in f.starts { o.s("    case "); o.hx(b.to_u64()); o.s(": goto L_"); o.h8(b.to_u64()); o.s(";\n") }
+    o.s("    default: return;\n    }\n")
+    for b in f.blocks { write_block(p, d, f, b, mut o)? }
+    o.s("}\n")
+}
+
+/// The words of a block, or a damaged job.
+fn block_words(p: Prog, d: [u8], b: Block) -> Vec<u32> fails { lift.BadJob } {
+    let words: Vec<u32> = []
+    for k in 0..b.count {
+        let w = p.word(d, b.start.to_u64() + 2 * k.to_u64())
+        if w == NONE { fail lift.BadJob { at: b.start.to_u64() } }
+        words.push(w)
+    }
+    words
+}
+
+fn write_block(p: Prog, d: [u8], f: Piece, b: Block, mut o: Out) fails { lift.BadJob } {
+    let words = block_words(p, d, b)?
+    let start = b.start.to_u64()
+    o.s("L_")
+    o.h8(start)
+    o.s(":;\n")
+    let costs: Vec<u64> = []
+    let left: u64 = 0 // of the whole block, then of what is still to come
+    let before = p.none()
+    for w in words {
+        let x = p.decode(w)
+        // (an instruction refused in a slot takes no time, as in the interpreter)
+        let c = if x.row != 0 && (!before.has(F_DELAYED) || p.slot_ok(x)) { COST_SH4[x.row].to_u64() } else { 0 }
+        costs.push(c)
+        left += c
+        before = x
+    }
+    o.s("    if (SH_UNLIKELY(cpu->cycles <= ")
+    o.n(left)
+    o.s(")) { ")
+    o.set_pc(start)
+    o.s(" SH_TIME_UP(cpu); return; }\n    cpu->cycles -= ")
+    o.n(left)
+    o.s(";\n")
+    for k in 0..words.len() {
+        let pc = start + 2 * k
+        let x = p.decode(words[k])
+        if x.row == 0 {
+            o.leave_at(pc)
+            o.illegal(words[k], pc, ", 0);\n")
+            return
+        }
+        left -= costs[k]
+        o.comment(x, pc, " ")
+        let flow = x.flow()
+        if flow == FLOW_SEQ {
+            o.work(x, pc, false, Time { exact: true, left, own: costs[k] })
+            if x.has(F_SR) { // an interrupt may be let in here: through the dispatcher
+                o.leave_at(pc + 2)
+                o.line("return;")
+                return
+            }
+            continue
+        }
+        if flow == FLOW_TRAP || flow == FLOW_STOP {
+            o.leave_at(pc + 2)
+            o.work(x, pc, false, NO_TIME)
+            o.line("return;")
+            return
+        }
+        let slot = if k + 1 < words.len() { words[k + 1] } else { NONE }
+        if x.has(F_DELAYED) && slot == NONE { fail lift.BadJob { at: pc } }
+        write_branch(p, f, x, pc, slot, if k + 1 < words.len() { costs[k + 1] } else { 0 }, mut o)
+        return
+    }
+    o.go(f, b.end.to_u64(), false)
+}
+
+/// A branch: target and condition, then its own work, then the slot, then the jump.
+fn write_branch(p: Prog, f: Piece, x: Insn, pc: u64, slot: u32, slot_cost: u64, mut o: Out) {
+    let flow = x.flow()
+    let target = branch_target(x, pc)
+    o.line("{")
+    if target == FAR {
+        o.s("    const uint32_t target = ")
+        o.fill(TARGET_SH4[x.row], x, at(pc))
+        o.s(";\n")
+    }
+    if x.has(F_COND) {
+        o.s("    const int taken = ")
+        o.fill(COND_SH4[x.row], x, at(pc))
+        o.s(";\n    if (taken) SH_COST(cpu, ")
+        o.n(TAKEN_SH4[x.row].to_u64())
+        o.s(");\n")
+    }
+    o.work(x, pc, false, NO_TIME)
+    let leave = false // after a slot that sleeps: through the dispatcher
+    if x.has(F_DELAYED) {
+        let y = p.decode(slot)
+        if y.row == 0 || !p.slot_ok(y) {
+            if target == FAR { o.line("(void)target;") }
+            o.leave_at(pc)
+            o.illegal(slot, pc + 2, ", 1);\n")
+            o.line("}")
+            return
+        }
+        leave = y.has(F_SR) || y.flow() == FLOW_STOP
+        o.comment(y, pc + 2, "   ")
+        o.work(y, pc + 2, true, Time { exact: true, left: 0, own: slot_cost })
+    }
+    let after = pc + (if x.has(F_DELAYED) { 4 } else { 2 })
+    if flow == FLOW_COND {
+        o.line("if (taken) {")
+        o.go(f, target, leave)
+        o.line("}")
+        o.go(f, after, leave)
+    } else if flow == FLOW_JUMP {
+        o.go(f, target, leave)
+    } else if leave {
+        if target == FAR { o.line("cpu->pc = target;") } else { o.leave_at(target) }
+        o.line("return;")
+    } else if flow == FLOW_CALL || flow == FLOW_CALLR {
+        o.s("    SH_CALL(cpu, ")
+        if target == FAR { o.s("target") } else { o.hx(target) }
+        o.s(", ")
+        o.hx(after)
+        o.s(");\n")
+        o.go(f, after, false)
+    } else {
+        o.line("cpu->pc = target;")
+        o.line(if flow == FLOW_JUMPR && lift.has(f.switches, pc.to_u32()) { "goto enter;" } else { "return;" })
+    }
+    o.line("}")
+}
+
+/// sh_state.h's sh_code_hash.
+@overflow(wrap)
+fn code_hash(bytes: [u8]) -> u64 {
+    let h: u64 = 0xCBF2_9CE4_8422_2325
+    for b in bytes { h = (h ^ b.to_u64()) * 0x100_0000_01B3 }
+    h
+}
+
+/// cgen.emit_table for the functions [from, to), whose C text is made already.
+fn write_table(p: Prog, d: [u8], pieces: Vec<Piece>, from: u64, to: u64, number: u64, mut o: Out) fails { lift.BadJob } {
+    let rows = Out.new()
+    for i in from..to {
+        let f: view Piece = pieces[i]
+        let first = f.first.to_u64()
+        let end = f.end.to_u64()
+        let s = p.parts[0]
+        if first < s.addr || end > s.end || end < first { fail lift.BadJob { at: first } }
+        o.s("static const uint32_t f_")
+        o.h8(f.start.to_u64())
+        o.s("_entries[] = {")
+        for k in 0..f.starts.len() {
+            if k != 0 { o.s(", ") }
+            o.hx(f.starts[k].to_u64())
+        }
+        o.s("};\n")
+        rows.s("    {")
+        rows.hx(first)
+        rows.s(", ")
+        rows.hx(end)
+        rows.s(", 0x")
+        let h = code_hash(d[s.at + (first - s.addr)..s.at + (end - s.addr)])
+        rows.h8(h >> 32)
+        rows.h8(h & 0xFFFF_FFFF)
+        rows.s("ull, f_")
+        rows.h8(f.start.to_u64())
+        rows.s(", f_")
+        rows.h8(f.start.to_u64())
+        rows.s("_entries, ")
+        rows.n(f.starts.len())
+        rows.s("},\n")
+    }
+    let name = "dc_pieces_"
+    if number < 100 { name.push("0") }
+    if number < 10 { name.push("0") }
+    std.text.push_u64(mut name, number)
+    o.s("const ShCode $name[] = {\n")
+    o.b.push_bytes(rows.b.view_of())
+    o.s("};\nconst unsigned ${name}_count = ${to - from};\n")
+}
+
+const WRITE: u32 = 0x31574453 // "SDW1"
+const WRITTEN: u32 = 0x31524453 // "SDR1"
+
+/// A job: the program, its functions by address, and how much code goes into one file. The result: for every file
+/// how many functions it has, and their text with the table behind them.
+pub fn dreamcast_job(d: [u8]) -> std.bytes.Bytes needs { std.tasks.Tasks } fails { lift.BadJob } {
+    let r = lift.Reader { at: 0 }
+    if r.u32(d)? != WRITE { fail lift.BadJob { at: 0 } }
+    let p = read_prog(mut r, d)?
+    let part_bytes = r.u32(d)?.to_u64()
+    let pieces = read_pieces(mut r, d)?
+    if r.at != d.len() || !p.sh4 || p.parts.len() != 1 { fail lift.BadJob { at: r.at } }
+    let files: Vec<(u64, u64)> = []
+    let from: u64 = 0
+    let size: u64 = 0
+    for i in 0..pieces.len() {
+        if pieces[i].end < pieces[i].first { fail lift.BadJob { at: r.at } }
+        if size >= part_bytes { files.push((from, i)); from = i; size = 0 }
+        size += (pieces[i].end - pieces[i].first).to_u64()
+    }
+    files.push((from, pieces.len()))
+    let numbers: Vec<u64> = []
+    for i in 0..files.len() { numbers.push(i) }
+    let texts = std.tasks.par_map_dynamic(numbers, 1) { i => file_text(p, d, pieces, files[i].0, files[i].1, i) }
+    let out = std.bytes.Bytes.with_capacity(65536)
+    out.push_u32_le(WRITTEN)
+    out.push_u32_le(texts.len().to_u32())
+    for i in 0..texts.len() {
+        if texts[i].is_empty() { fail lift.BadJob { at: 0 } }
+        out.push_u32_le((files[i].1 - files[i].0).to_u32())
+        out.push_u32_le(texts[i].len().to_u32())
+        out.push_bytes(texts[i].view_of())
+    }
+    out
+}
+
+/// One file's text; empty when the job doesn't fit the program.
+fn file_text(p: Prog, d: [u8], pieces: Vec<Piece>, from: u64, to: u64, number: u64) -> std.bytes.Bytes {
+    let o = Out.new()
+    try {
+        for i in from..to {
+            write_piece(p, d, pieces[i], mut o)?
+            o.nl()
+        }
+        write_table(p, d, pieces, from, to, number, mut o)?
+    } catch { lift.BadJob { .. } => o.b.clear() }
+    let done = o.b
+    done
+}

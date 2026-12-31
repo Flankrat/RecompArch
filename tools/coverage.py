@@ -122,21 +122,19 @@ def _scan(sections, words, funcs, data=frozenset()):
     data (a module's data between its code sections), never unaccounted."""
     starts = [f[0] for f in funcs]
 
-    def func_at(a):
-        i = bisect.bisect_right(starts, a) - 1
-        if i >= 0 and funcs[i][0] <= a < funcs[i][1]:
-            return funcs[i]
-        return None
-
+    illegal = {}   # word -> whether it is no instruction: most words come again and again
     r = {'sections': [], 'unaccounted': [], 'not_code': 0, 'switch_tables': 0, 'tail_calls': 0,
          'dynamic_jumps': [], 'bctrl_calls': 0, 'pipe_stores': 0, 'pipe_functions': set()}
     pipe_regs = {}   # register -> address of the "lis rX,0xCC01" that set it (in this function)
     for name, addr, n in sections:
         sec = {'name': name, 'addr': addr, 'words': n, 'in_functions': 0, 'padding': 0, 'unaccounted': 0}
+        at = bisect.bisect_right(starts, addr) - 1   # the last function that starts at or before a
         for i in range(n):
             a = addr + i * 4
             w = words[a]
-            f = func_at(a)
+            while at + 1 < len(starts) and starts[at + 1] <= a:
+                at += 1
+            f = funcs[at] if at >= 0 and a < funcs[at][1] else None
             if f is None:
                 if w == 0 or a in data:
                     sec['padding'] += 1
@@ -154,7 +152,9 @@ def _scan(sections, words, funcs, data=frozenset()):
                 # stw/stwu/stb/stbu/sth/sthu/stfs/stfsu/stfd/stfdu at -0x8000(rX): the pipe
                 r['pipe_stores'] += 1
                 r['pipe_functions'].add(f[0])
-            if decode(w).op == 'illegal':
+            if w not in illegal:
+                illegal[w] = decode(w).op == 'illegal'
+            if illegal[w]:
                 r['not_code'] += 1
             if w == BCTR:
                 if a in f[2]:
@@ -181,8 +181,7 @@ def analyse(dol, funcs, discovered, return_points=()):
     for s in dol.text:
         if s.embedded or s.container:
             continue
-        for i in range(s.size // 4):
-            words[s.addr + i * 4] = struct.unpack_from('>I', s.data, i * 4)[0]
+        words.update(zip(range(s.addr, s.addr + s.size, 4), struct.unpack_from(f'>{s.size // 4}I', s.data)))
         secs.append((f'text{s.index}', s.addr, s.size // 4))
     r = _scan(secs, words, funcs)
     func_starts = {f[0] for f in funcs}
@@ -207,7 +206,7 @@ def analyse_module(folder, entries=(), prefix=''):
     img = open(os.path.join(folder, prefix + 'image.bin'), 'rb').read()
     begin = info['text']
     n = len(img) // 4
-    words = {begin + i * 4: struct.unpack_from('>I', img, i * 4)[0] for i in range(n)}
+    words = dict(zip(range(begin, begin + 4 * n, 4), struct.unpack_from(f'>{n}I', img)))
     funcs = load_functions(os.path.join(folder, prefix + 'functions.json'))
     r = _scan([(info.get('name', os.path.basename(folder)), begin, n)], words, funcs,
               data=set(info.get('masked', [])))

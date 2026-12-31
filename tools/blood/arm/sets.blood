@@ -1,0 +1,177 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Small sets and tables of addresses that keep the order things came in, as Python's dict does.
+namespace arm
+
+/// An address and a state as one number: address * 2, + 1 for Thumb.
+@inline
+pub fn key(at: i64, thumb: bool) -> i64 { at << 1 | (if thumb { 1i64 } else { 0i64 }) }
+@inline
+pub fn at_of(k: i64) -> i64 { k >> 1 }
+@inline
+pub fn thumb_of(k: i64) -> bool { k & 1 != 0 }
+
+pub const NOWHERE: u32 = 0xFFFF_FFFF
+
+/// Numbers, each once, in the order they came. Few are looked through, more have a hash table of their places.
+pub struct Ints { keys: Vec<i64>, index: Vec<u32> }
+
+pub fn Ints.new() -> Ints { Ints { keys: [], index: [] } }
+@inline
+pub fn Ints.len(s: Ints) -> u64 { s.keys.len() }
+
+@inline
+@overflow(wrap)
+fn spread(k: i64, mask: u64) -> u64 { (k.to_u64() * 0x9E37_79B9_7F4A_7C15) >> 32 & mask }
+
+/// Where a number is, or NOWHERE.
+@inline
+pub fn Ints.find(s: Ints, k: i64) -> u32 {
+    if s.index.len() == 0 {
+        for i in 0..s.keys.len() { if s.keys[i] == k { return i.to_u32() } }
+        return NOWHERE
+    }
+    let mask = s.index.len() - 1
+    let h = spread(k, mask)
+    loop {
+        let i = s.index[h]
+        if i == NOWHERE || s.keys[i.to_u64()] == k { break i }
+        h = (h + 1) & mask
+    }
+}
+
+@inline
+pub fn Ints.has(s: Ints, k: i64) -> bool { s.find(k) != NOWHERE }
+
+fn Ints.rebuild(mut s: Ints, size: u64) {
+    s.index = Vec.filled(size, NOWHERE)
+    let mask = size - 1
+    for i in 0..s.keys.len() {
+        let h = spread(s.keys[i], mask)
+        while s.index[h] != NOWHERE { h = (h + 1) & mask }
+        s.index[h] = i.to_u32()
+    }
+}
+
+/// The number's place; a new one goes to the end.
+pub fn Ints.add(mut s: Ints, k: i64) -> u64 {
+    let i = s.find(k)
+    if i != NOWHERE { return i.to_u64() }
+    let n = s.keys.len()
+    s.keys.push(k)
+    if s.index.len() == 0 {
+        if n >= 8 { s.rebuild(32) }
+    } else if (n + 1) * 2 > s.index.len() { s.rebuild(s.index.len() * 2) }
+    else {
+        let mask = s.index.len() - 1
+        let h = spread(k, mask)
+        while s.index[h] != NOWHERE { h = (h + 1) & mask }
+        s.index[h] = n.to_u32()
+    }
+    n
+}
+
+pub fn Ints.remove(mut s: Ints, k: i64) {
+    if !s.has(k) { return }
+    s.keys.retain { x => x != k }
+    if s.index.len() != 0 { s.rebuild(s.index.len()) }
+}
+
+/// Whether both hold the same numbers, in any order.
+pub fn Ints.same(a: Ints, b: Ints) -> bool {
+    if a.len() != b.len() { return false }
+    for k in a.keys { if !b.has(k) { return false } }
+    true
+}
+
+/// Number -> number.
+pub struct Dict { keys: Ints, vals: Vec<i64> }
+pub fn Dict.new() -> Dict { Dict { keys: Ints.new(), vals: [] } }
+pub fn Dict.set(mut t: Dict, k: i64, v: i64) {
+    let i = t.keys.add(k)
+    if i == t.vals.len() { t.vals.push(v) } else { t.vals[i] = v }
+}
+/// The value, or -1.
+pub fn Dict.get(t: Dict, k: i64) -> i64 {
+    let i = t.keys.find(k)
+    if i == NOWHERE { -1 } else { t.vals[i.to_u64()] }
+}
+
+/// Number -> list of numbers.
+pub struct Lists { keys: Ints, vals: Vec<Vec<i64>> }
+pub fn Lists.new() -> Lists { Lists { keys: Ints.new(), vals: [] } }
+pub fn Lists.set(mut t: Lists, k: i64, move v: Vec<i64>) {
+    let i = t.keys.add(k)
+    if i == t.vals.len() { t.vals.push(move v) } else { t.vals[i] = move v }
+}
+pub fn Lists.add(mut t: Lists, k: i64, v: i64) {
+    let i = t.keys.add(k)
+    if i == t.vals.len() { t.vals.push([]) }
+    t.vals[i].push(v)
+}
+@inline
+pub fn Lists.find(t: Lists, k: i64) -> u32 { t.keys.find(k) }
+
+/// Where the first of the ascending xs that is not below x stands (bisect_left).
+pub fn lower(xs: [i64], x: i64) -> u64 {
+    let lo: u64 = 0
+    let hi = xs.len()
+    while lo < hi {
+        let mid = (lo + hi) / 2
+        if xs[mid] < x { lo = mid + 1 } else { hi = mid }
+    }
+    lo
+}
+
+/// The place behind the last one that is not above x (bisect_right).
+pub fn upper(xs: [i64], x: i64) -> u64 {
+    let lo: u64 = 0
+    let hi = xs.len()
+    while lo < hi {
+        let mid = (lo + hi) / 2
+        if x < xs[mid] { hi = mid } else { lo = mid + 1 }
+    }
+    lo
+}
+
+/// The order in which Python goes through a set these numbers were added to one by one: the finder tries the words that
+/// code loads in that order, and which functions it finds can depend on it. (CPython's Objects/setobject.c; tools/blood_arm.py
+/// makes sure that the Python in use does the same.)
+@overflow(wrap)
+pub fn python_order(keys: [i64]) -> Vec<i64> {
+    let mask: u64 = 7
+    let table: Vec<u32> = Vec.filled(8, NOWHERE)
+    for n in 0..keys.len() {
+        place(mut table, keys, n, mask)
+        let used = n + 1
+        if used * 5 >= mask * 3 {
+            let least = if used > 50000 { used * 2 } else { used * 4 }
+            let size: u64 = 8
+            while size <= least { size *= 2 }
+            let old = std.mem.replace(mut table, Vec.filled(size, NOWHERE))
+            mask = size - 1
+            for i in old { if i != NOWHERE { place(mut table, keys, i.to_u64(), mask) } }
+        }
+    }
+    let out = Vec.with_capacity<i64>(keys.len())
+    for i in table { if i != NOWHERE { out.push(keys[i.to_u64()]) } }
+    out
+}
+
+@overflow(wrap)
+fn place(mut table: Vec<u32>, keys: [i64], n: u64, mask: u64) {
+    // (a Python number's hash is itself, but for -1)
+    let hash = if keys[n] == -1 { (-2i64).to_u64() } else { keys[n].to_u64() }
+    let perturb = hash
+    let i = hash & mask
+    loop {
+        let probes: u64 = if i + 9 <= mask { 9 } else { 0 }
+        for k in 0..probes + 1 {
+            if table[i + k] == NOWHERE {
+                table[i + k] = n.to_u32()
+                return
+            }
+        }
+        perturb = perturb >> 5
+        i = (i * 5 + 1 + perturb) & mask
+    }
+}

@@ -1,0 +1,499 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Finding the functions of a PlayStation 3 program (tools/ps3/ppu_translate.py Finder, which says what each rule is
+// for). The Python side is the reference: both must find the same.
+namespace ps3
+
+pub const NONE: u64 = 0xFFFF_FFFF_FFFF_FFFF
+
+/// A loaded part of the program: its addresses and size in memory, where its bytes are in the job file.
+@derive(Copy)
+pub struct Segment { addr: u64, size: u64, at: u64, len: u64 }
+
+/// A range that holds instructions, and the number of its first one.
+@derive(Copy)
+pub struct Range { from: u64, end: u64, first: u64 }
+
+pub struct Prog {
+    segments: Vec<Segment>, code: Vec<Range>,
+    /// by number of the instruction: its word and which one it is (0: none)
+    words: Vec<u32>, ops: Vec<u16>,
+}
+
+/// The word the file has at an address (Program.u32); NONE outside every segment, 0 behind a segment's bytes.
+pub fn Prog.u32(p: Prog, d: [u8], a: u64) -> u64 {
+    for s in p.segments {
+        if s.addr <= a && a < s.addr + s.size {
+            let o = a - s.addr
+            return if o + 4 > s.len { 0 } else { std.bytes.load_u32_be(d, s.at + o).to_u64() }
+        }
+    }
+    NONE
+}
+
+/// The number of the instruction at an address, or NONE when that holds no code.
+pub fn Prog.at(p: Prog, a: u64) -> u64 {
+    if a & 3 != 0 { return NONE }
+    let lo: u64 = 0
+    let hi = p.code.len()
+    while lo < hi {
+        let mid = (lo + hi) / 2
+        if p.code[mid].end <= a { lo = mid + 1 } else { hi = mid }
+    }
+    if lo == p.code.len() || a < p.code[lo].from { return NONE }
+    p.code[lo].first + (a - p.code[lo].from) / 4
+}
+
+/// Which instruction every pair of leftmost six and last 11 bits is.
+pub fn decode_table() -> Vec<u16> {
+    let out: Vec<u16> = Vec.filled(64 * 2048, 0)
+    for k in 0..PRIMARY.len() {
+        let base = PRIMARY[k].to_u64() * 2048
+        for low in 0u64..2048 {
+            if low & MASK[k].to_u64() == VALUE[k].to_u64() && out[base + low] == 0 { out[base + low] = NUMBER[k] }
+        }
+    }
+    out
+}
+
+pub fn rt(w: u32) -> u32 { w >> 21 & 31 }
+pub fn ra(w: u32) -> u32 { w >> 16 & 31 }
+pub fn rb(w: u32) -> u32 { w >> 11 & 31 }
+/// The last 16 bits, signed.
+fn si(w: u32) -> u32 { if w & 0x8000 != 0 { w | 0xFFFF_0000 } else { w & 0xFFFF } }
+
+/// Whether a bc, bclr or bcctr goes in any case.
+pub fn always(w: u32) -> bool { rt(w) & 0x14 == 0x14 }
+
+/// Of b and bc.
+pub fn branch_target(w: u32, a: u64) -> u64 {
+    let step = if w >> 26 == 18 {
+        if w & 0x200_0000 != 0 { w & 0x3FF_FFFC | 0xFC00_0000 } else { w & 0x3FF_FFFC }
+    } else {
+        if w & 0x8000 != 0 { w & 0xFFFC | 0xFFFF_0000 } else { w & 0xFFFC }
+    }
+    step.wrapping_add(if w & 2 != 0 { 0 } else { a.to_u32() }).to_u64()
+}
+
+/// Whether an instruction changes a general register.
+fn writes(op: u16, w: u32, reg: u32) -> bool {
+    match WRITES[op.to_u64()] {
+        W_NONE => false,
+        W_RT => reg == rt(w),
+        W_RA => reg == ra(w),
+        W_BOTH => reg == rt(w) || reg == ra(w),
+        W_FROM_RT => reg >= rt(w),
+        _ => true,
+    }
+}
+
+const COUNT: u32 = 100 // the count register, where a register is asked for
+
+/// What one instruction does to the way through the code (Finder.step).
+struct Step { jumps: Vec<u32>, call: u64, goes_on: bool }
+
+pub struct Finder {
+    toc_of: Map<u32, u32>, usual_toc: u32,
+    /// the starts as the set Python has, and by number of the instruction
+    starts: superh.PySet, is_start: Vec<bool>, added: Vec<u32>,
+    /// functions in the order they are first found, and which one starts at an instruction (+ 1)
+    firsts: Vec<u32>, codes: Vec<Vec<u32>>, function: Vec<u32>,
+    tables: Map<u32, Vec<u32>>, table_order: Vec<u32>, unresolved: Set<u32>, guessed: Vec<bool>,
+    kept: u64, most: u64, longest: u64,
+    /// by number of the instruction: the last function that took it in (its address + 1), and the walk it was seen by
+    owner: Vec<u64>, mark: Vec<u32>, walk: u32,
+    /// for the bridge: every time the order of a set was used, see note()
+    orders: Vec<u32>,
+}
+
+/// The nearest instruction before `at` that sets a register, or NONE.
+fn Prog.writer(p: Prog, reg: u32, at: u64) -> u64 {
+    let stop = if at > 1200 { at - 1200 } else { 0 }
+    let a = at
+    while a >= 4 && a - 4 > stop {
+        a -= 4
+        let i = p.at(a)
+        if i == NONE { return NONE }
+        let w = p.words[i]
+        let op = p.ops[i]
+        if op == 0 { return NONE }
+        if reg == COUNT { if op == I_MTSPR && (ra(w) | rb(w) << 5) == 9 { return a } } else if writes(op, w, reg) { return a }
+        if w & 1 != 0 && (op == I_B || op == I_BC || op == I_BCLR || op == I_BCCTR) && (reg == COUNT || (reg != 1 && reg != 2 && reg < 14)) {
+            if !(op == I_BC && branch_target(w, a) == a + 4) { return NONE }
+        }
+    }
+    NONE
+}
+
+/// What a register always holds at `at`, or NONE.
+fn Prog.constant(p: Prog, d: [u8], reg: u32, at: u64, toc: u32, depth: u32) -> u64 {
+    if reg == 2 { return if toc == 0 { NONE } else { toc.to_u64() } }
+    if depth >= 8 { return NONE }
+    let a = p.writer(reg, at)
+    if a == NONE { return NONE }
+    let i = p.at(a)
+    let w = p.words[i]
+    let op = p.ops[i]
+    if op == I_ADDI || op == I_ADDIS {
+        let base = if ra(w) == 0 { 0 } else { p.constant(d, ra(w), a, toc, depth + 1) }
+        if base == NONE { return NONE }
+        return base.to_u32().wrapping_add(if op == I_ADDIS { (w & 0xFFFF) << 16 } else { si(w) }).to_u64()
+    }
+    if op == I_ORI || op == I_ORIS {
+        let base = p.constant(d, rt(w), a, toc, depth + 1)
+        if base == NONE { return NONE }
+        return base | (if op == I_ORIS { (w & 0xFFFF) << 16 } else { w & 0xFFFF }).to_u64()
+    }
+    if op == I_OR && rt(w) == rb(w) { return p.constant(d, rt(w), a, toc, depth + 1) }
+    if op == I_LWZ || op == I_LD {
+        let base = if ra(w) == 0 { 0 } else { p.constant(d, ra(w), a, toc, depth + 1) }
+        if base == NONE { return NONE }
+        let place = base.to_u32().wrapping_add(if op == I_LWZ { si(w) } else { si(w) & ~3u32 }).to_u64()
+        return p.u32(d, if op == I_LWZ { place } else { place + 4 })
+    }
+    NONE
+}
+
+/// The targets of the bctr at `at`, ascending; none when it is no table this understands.
+fn Prog.jump_table(p: Prog, d: [u8], at: u64, toc: u32) -> Vec<u32> {
+    let a = p.writer(COUNT, at)
+    if a == NONE { return [] }
+    let reg = rt(p.words[p.at(a)])
+    let load = NONE
+    let plus: u32 = 0
+    for _ in 0u64..6 { // from the count register back to the load from the table
+        a = p.writer(reg, a)
+        if a == NONE { return [] }
+        let w = p.words[p.at(a)]
+        let op = p.ops[p.at(a)]
+        if op == I_EXTSW || (op == I_OR && rt(w) == rb(w)) || (op == I_RLDICL && w & 0x7E0 == 0x20 && rb(w) == 0 && w & 2 == 0) {
+            reg = rt(w)
+        } else if op == I_ADD {
+            let base = p.constant(d, ra(w), a, toc, 0)
+            reg = rb(w)
+            if base == NONE {
+                base = p.constant(d, rb(w), a, toc, 0)
+                reg = ra(w)
+            }
+            if base == NONE { return [] }
+            plus = plus.wrapping_add(base.to_u32())
+        } else if op == I_LWAX || op == I_LWZX {
+            load = a
+            break
+        } else {
+            return []
+        }
+    }
+    if load == NONE { return [] }
+    let w = p.words[p.at(load)]
+    let table = if ra(w) != 0 { p.constant(d, ra(w), load, toc, 0) } else { NONE }
+    if table == NONE { table = p.constant(d, rb(w), load, toc, 0) }
+    if table == NONE { return [] }
+    let count: u64 = 1024 // the check that the number isn't too large stands shortly before
+    for k in 0u64..40 {
+        if load < 4 * k { break }
+        let i = p.at(load - 4 * k)
+        if i != NONE && p.ops[i] == I_CMPLI { count = (p.words[i] & 0xFFFF).to_u64() + 1; break }
+    }
+    if count > 4096 { count = 4096 }
+    let targets: Vec<u32> = []
+    for k in 0..count {
+        let place = table + 4 * k
+        let v = p.u32(d, place)
+        if v == NONE || (place <= 0xFFFF_FFFF && targets.contains(place.to_u32())) { break }
+        let target = v.to_u32().wrapping_add(plus)
+        if p.at(target.to_u64()) == NONE { break }
+        targets.push(target)
+    }
+    targets.sort()
+    let out: Vec<u32> = []
+    for t in targets { if out.is_empty() || out[out.len() - 1] != t { out.push(t) } }
+    out
+}
+
+/// One instruction: where it may jump to, whom it calls, and whether the next one may follow.
+fn Finder.step(mut f: Finder, p: Prog, d: [u8], i: u64, a: u64, toc: u32) -> Step {
+    let w = p.words[i]
+    let op = p.ops[i]
+    let s = Step { jumps: [], call: NONE, goes_on: op != 0 }
+    if op == I_B || op == I_BC {
+        let target = branch_target(w, a)
+        if w & 1 == 0 {
+            s.jumps.push(target.to_u32())
+            s.goes_on = !(op == I_B || always(w))
+        } else if target != a + 4 {
+            s.call = target
+        }
+    } else if op == I_BCLR {
+        s.goes_on = w & 1 != 0 || !always(w)
+    } else if op == I_BCCTR && w & 1 == 0 {
+        if f.tables.get_view(a.to_u32()) is .Some(known) { s.jumps = known.to_owned() } else {
+            s.jumps = p.jump_table(d, a, toc)
+            if s.jumps.is_empty() { f.unresolved.insert(a.to_u32()) } else {
+                f.tables.insert(a.to_u32(), s.jumps.clone())
+                f.table_order.push(a.to_u32())
+                f.unresolved.remove(a.to_u32())
+            }
+        }
+        s.goes_on = !always(w)
+    } else if (op == I_TW || op == I_TWI || op == I_TD || op == I_TDI) && rt(w) == 31 {
+        s.goes_on = false // a trap that always strikes
+    }
+    s
+}
+
+fn Finder.new_walk(mut f: Finder) -> u32 { f.walk += 1; f.walk }
+
+/// Too much is there twice already, and another function has this place.
+fn Finder.elsewhere(f: Finder, i: u64, a: u64, start: u64) -> bool {
+    a != start && f.taken(i, start)
+}
+
+fn Finder.taken(f: Finder, i: u64, start: u64) -> bool { f.kept > f.most && f.owner[i] != 0 && f.owner[i] != start + 1 }
+
+/// Everything reached from a start: the numbers of its instructions, and whom it calls.
+fn Finder.explore(mut f: Finder, p: Prog, d: [u8], start: u64) -> (Vec<u32>, Vec<u32>) {
+    let code: Vec<u32> = []
+    let calls: Vec<u32> = []
+    let called: Set<u32> = Set.new()
+    let todo: Vec<u32> = [start.to_u32()]
+    let toc = f.toc_of.lookup(start.to_u32()) ?? 0
+    if toc == 0 { toc = f.usual_toc }
+    let walk = f.new_walk()
+    while todo.len() > 0 {
+        let a = todo[todo.len() - 1].to_u64()
+        todo.truncate(todo.len() - 1)
+        let i = p.at(a)
+        if i == NONE { continue }
+        if f.elsewhere(i, a, start) && f.mark[i] != walk {
+            if called.insert(a.to_u32()) { calls.push(a.to_u32()) }
+            continue
+        }
+        while i != NONE && f.mark[i] != walk && !(f.is_start[i] && a != start) && code.len() < f.longest {
+            f.mark[i] = walk
+            code.push(i.to_u32())
+            let s = f.step(p, d, i, a, toc)
+            if s.call != NONE && called.insert(s.call.to_u32()) { calls.push(s.call.to_u32()) }
+            todo.append_copy(s.jumps)
+            if !s.goes_on { break }
+            a += 4
+            i = p.at(a)
+        }
+    }
+    (code, calls)
+}
+
+fn Finder.start_at(mut f: Finder, i: u64, a: u32, toc: u32) {
+    f.is_start[i] = true
+    f.starts.add(a.to_u64())
+    f.added.push(a)
+    if !f.toc_of.contains(a) { f.toc_of.insert(a, toc) }
+}
+
+/// Reports an order that was used: 0, the starts added since the last time, all of them in the set's order; or
+/// 1, the calls as they were found, and in the set's order.
+fn Finder.note(mut f: Finder, kind: u32, added: Vec<u32>, order: Vec<u32>) {
+    f.orders.push(kind)
+    f.orders.push(added.len().to_u32())
+    f.orders.push(order.len().to_u32())
+    f.orders.append_copy(added)
+    f.orders.append_copy(order)
+}
+
+fn Finder.explore_all(mut f: Finder, p: Prog, d: [u8]) {
+    let order = f.starts.list()
+    let added = std.mem.replace(mut f.added, [])
+    f.note(0, added, order)
+    let todo: Vec<u32> = []
+    for a in order { if f.function[p.at(a.to_u64())] == 0 { todo.push(a) } }
+    while !todo.is_empty() {
+        let is_fresh: Set<u32> = Set.new() // (numbers of instructions)
+        let k: u64 = 0
+        while k < todo.len() { // (it grows meanwhile)
+            let a = todo[k]
+            k += 1
+            let here = p.at(a.to_u64())
+            if f.function[here] != 0 { f.kept -= f.codes[(f.function[here] - 1).to_u64()].len() }
+            let found = f.explore(p, d, a.to_u64())
+            f.kept += found.0.len()
+            for i in found.0 { f.owner[i.to_u64()] = a.to_u64() + 1 }
+            let news: u64 = 0
+            for t in found.1 { let i = p.at(t.to_u64()); if i != NONE && !f.is_start[i] { news += 1 } }
+            let calls = found.1.clone()
+            if news > 1 {
+                calls = superh.set_order(found.1)
+                f.note(1, found.1, calls)
+            }
+            let toc = f.toc_of.lookup(a) ?? 0
+            if toc == 0 { toc = f.usual_toc }
+            for t in calls {
+                let i = p.at(t.to_u64())
+                if i == NONE || f.is_start[i] { continue }
+                f.start_at(i, t, toc)
+                is_fresh.insert(i.to_u32())
+                todo.push(t)
+            }
+            if f.function[here] != 0 { f.codes[(f.function[here] - 1).to_u64()] = found.0 } else {
+                f.codes.push(found.0)
+                f.firsts.push(a)
+                f.function[here] = f.codes.len().to_u32()
+            }
+        }
+        todo.clear()
+        if is_fresh.is_empty() { break }
+        // A new start may lie in the middle of what an earlier function took for its own
+        let fresh = Vec.filled(p.words.len(), false)
+        for i in is_fresh.items_view() { fresh[i.to_u64()] = true }
+        for n in 0..f.codes.len() {
+            let own = p.at(f.firsts[n].to_u64())
+            for i in f.codes[n] { if fresh[i.to_u64()] && i.to_u64() != own { todo.push(f.firsts[n]); break } }
+        }
+    }
+}
+
+const LEADS_NOWHERE: u8 = 1
+const FINE: u8 = 2
+const TAKEN: u8 = 3
+
+/// Code between functions that nothing refers to in a way seen here.
+fn Finder.gaps(mut f: Finder, p: Prog, d: [u8]) -> bool {
+    let known = Vec.filled(p.words.len(), false)
+    for code in f.codes { for i in code { known[i.to_u64()] = true } }
+    let seen: Vec<u8> = Vec.filled(p.words.len(), 0)
+    let fresh = false
+    let before: Vec<u32> = Vec.filled(p.words.len(), 0) // (guess: lists of who leads here)
+    for r in p.code {
+        let a = r.from
+        while a < r.end {
+            let i = r.first + (a - r.from) / 4
+            let here = a
+            a += 4
+            let w = p.words[i]
+            if known[i] || f.guessed[i] || w == 0 || w == 0x6000_0000 { continue }
+            f.guessed[i] = true
+            if seen[i] == LEADS_NOWHERE { continue }
+            let code = f.guess(p, d, here, mut seen, mut before)
+            if code.is_empty() { continue }
+            f.start_at(i, here.to_u32(), f.usual_toc)
+            for k in code { known[k.to_u64()] = true }
+            fresh = true
+        }
+    }
+    fresh
+}
+
+/// If `start` could be a function: its instructions, but for those known from an earlier guess. Else none.
+/// before: all 0, and left so.
+fn Finder.guess(mut f: Finder, p: Prog, d: [u8], start: u64, mut seen: Vec<u8>, mut before: Vec<u32>) -> Vec<u32> {
+    let code: Vec<u32> = []
+    let links: Vec<(u32, u32)> = [] // (who leads to a place, the next one's number + 1)
+    let touched: Vec<u32> = []
+    let bad: Vec<u32> = []
+    let more: Vec<u32> = []
+    let toc = f.usual_toc
+    let walk = f.new_walk()
+    let todo: Vec<(u32, u64)> = [(start.to_u32(), NONE)]
+    while todo.len() > 0 {
+        let item = todo[todo.len() - 1]
+        todo.truncate(todo.len() - 1)
+        let a = item.0.to_u64()
+        let last = item.1
+        let i = p.at(a)
+        if i == NONE || f.elsewhere(i, a, start) { continue }
+        while i != NONE && !(f.is_start[i] && a != start) {
+            if last != NONE {
+                links.push((last.to_u32(), before[i]))
+                before[i] = links.len().to_u32()
+                touched.push(i.to_u32())
+            }
+            if f.mark[i] == walk { break }
+            if seen[i] != 0 && a != start {
+                if seen[i] == LEADS_NOWHERE { bad.push(i.to_u32()) } else { more.push(i.to_u32()) }
+                break
+            }
+            f.mark[i] = walk
+            code.push(i.to_u32())
+            if p.ops[i] == 0 { bad.push(i.to_u32()) }
+            let s = f.step(p, d, i, a, toc)
+            for t in s.jumps { todo.push((t, i)) }
+            if !s.goes_on { break }
+            last = i
+            a += 4
+            i = p.at(a)
+        }
+    }
+    if !bad.is_empty() { // back from the bad ends: whatever leads there
+        for i in code { if seen[i.to_u64()] == 0 { seen[i.to_u64()] = FINE } }
+        let lost: Set<u32> = Set.new()
+        for i in bad { lost.insert(i) }
+        while bad.len() > 0 {
+            let i = bad[bad.len() - 1].to_u64()
+            bad.truncate(bad.len() - 1)
+            seen[i] = LEADS_NOWHERE
+            let e = before[i]
+            while e != 0 {
+                let link = links[(e - 1).to_u64()]
+                if lost.insert(link.0) { bad.push(link.0) }
+                e = link.1
+            }
+        }
+    }
+    for i in touched { before[i.to_u64()] = 0 }
+    let first = p.at(start)
+    if seen[first] == LEADS_NOWHERE { return [] }
+    if code.len() + more.len() < 2 { // a single instruction says nothing
+        if seen[first] == 0 { seen[first] = FINE }
+        return []
+    }
+    let rest: Vec<u32> = [] // looked at before, but not part of any function yet
+    for i in more { if seen[i.to_u64()] == FINE { rest.push(i) } }
+    // (from here on addresses: a jump may go to a place without code)
+    let places: Vec<u32> = []
+    for i in rest { places.push(p.address(i.to_u64()).to_u32()) }
+    while places.len() > 0 {
+        let a = places[places.len() - 1].to_u64()
+        places.truncate(places.len() - 1)
+        let i = p.at(a)
+        if i == NONE || f.mark[i] == walk || seen[i] == TAKEN || f.is_start[i] { continue }
+        f.mark[i] = walk
+        code.push(i.to_u32())
+        let s = f.step(p, d, i, a, toc)
+        for t in s.jumps {
+            let k = p.at(t.to_u64())
+            if k != NONE && f.taken(k, start) { continue }
+            places.push(t)
+        }
+        if s.goes_on && a + 4 <= 0xFFFF_FFFF { places.push((a + 4).to_u32()) }
+    }
+    for i in code { seen[i.to_u64()] = TAKEN }
+    code
+}
+
+/// The address of an instruction by its number.
+pub fn Prog.address(p: Prog, i: u64) -> u64 {
+    let lo: u64 = 0
+    let hi = p.code.len()
+    while lo < hi {
+        let mid = (lo + hi) / 2
+        if p.code[mid].first <= i { lo = mid + 1 } else { hi = mid }
+    }
+    p.code[lo - 1].from + 4 * (i - p.code[lo - 1].first)
+}
+
+/// Finder.find.
+pub fn find(p: Prog, d: [u8], tocs: Vec<u32>, usual_toc: u32, most: u64, longest: u64, gaps: bool) -> Finder {
+    let n = p.words.len()
+    let f = Finder {
+        toc_of: Map.new(), usual_toc, starts: superh.PySet.new(), is_start: Vec.filled(n, false), added: [], firsts: [], codes: [],
+        function: Vec.filled(n, 0), tables: Map.new(), table_order: [], unresolved: Set.new(), guessed: Vec.filled(n, false),
+        kept: 0, most, longest, owner: Vec.filled(n, 0), mark: Vec.filled(n, 0), walk: 0, orders: [],
+    }
+    for k in 0..tocs.len() / 2 {
+        f.toc_of.insert(tocs[2 * k], tocs[2 * k + 1])
+        let i = p.at(tocs[2 * k].to_u64())
+        if i != NONE { f.start_at(i, tocs[2 * k], 0) }
+    }
+    loop {
+        f.explore_all(p, d)
+        if !gaps || !f.gaps(p, d) { return f }
+    }
+}

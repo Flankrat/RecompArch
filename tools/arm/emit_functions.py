@@ -523,8 +523,8 @@ def _put(path, text):
         f.write(text)
 
 
-def write(program, folder, options):
-    os.makedirs(folder, exist_ok=True)
+def python_write(program, folder, options):
+    """write()'s files, all of it in Python -> their names, code.h left out"""
     known = program.functions
     functions = {key: _Function(known[key], program, options, known) for key in sorted(known)}
     entry = _settle_flags(functions)
@@ -560,15 +560,29 @@ def write(program, folder, options):
              f'extern const ArmModule {options.name};',
              f'const ArmModule {options.name} = {{"{options.name}", entries, {len(entries)}, 0x{end:x}u, {options.number if options.movable else -1}}};']
     _put(os.path.join(folder, 'table.cpp'), '\n'.join(table) + '\n')
-    files.append('table.cpp')
+    return [*files, 'table.cpp']
+
+
+def write(program, folder, options):
+    """The Blood program does this work where it can (tools/blood_arm.py); python_write() is what it is tested against."""
+    import blood_arm
+    os.makedirs(folder, exist_ok=True)
+    texts = blood_arm.write(program, options, lambda: python_write(program, folder, options), folder)
+    if texts is None:
+        files = python_write(program, folder, options)
+    else:
+        for name, text in texts:
+            _put(os.path.join(folder, name), text)
+        files = [name for name, _ in texts if name != 'code.h']
     # leftovers of an earlier, larger program
     for old in os.listdir(folder):
         if re.fullmatch(r'code_\d+\.cpp', old) and old not in files:
             os.remove(os.path.join(folder, old))
-    return Report(len(functions), sum(len(w.order) for w in functions.values()), files,
-                  sorted((w.f.entry, a) for w in functions.values() for a in w.f.unknown),
-                  sorted((w.f.entry, a, why) for w in functions.values() for a, why in w.f.bad.items()),
+    functions = program.functions.values()
+    return Report(len(functions), sum(f.size() for f in functions), files,
+                  sorted((f.entry, a) for f in functions for a in f.unknown),
+                  sorted((f.entry, a, why) for f in functions for a, why in f.bad.items()),
                   sorted((key[0], to[0]) for to, who in program.missing.items() for key in who),
-                  sorted((w.f.entry, a, why) for w in functions.values() for a, why in w.f.guesses.items()),
+                  sorted((f.entry, a, why) for f in functions for a, why in f.guesses.items()),
                   sorted(program.refused),
                   sorted((to, a) for to, who in program.written.items() for a in who))

@@ -1,0 +1,256 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// A MIPS program as the job file of tools/blood_mips.py holds it, and its instructions (tools/mips/isa.py, and
+// flow.Program's reading part). The Python lifter is the reference: both must find and write the same.
+namespace mips
+
+/// This program needs something that is left to the Python lifter (or that it refuses). All of it goes there.
+@derive(Show)
+pub struct Unsure { at: u32 }
+
+pub const NOWHERE: u64 = 0xFFFF_FFFF_FFFF_FFFF
+
+// ROW_FLAGS
+pub const R_LIKELY: u16 = 1
+pub const R_TRAPS: u16 = 2
+pub const R_MEM: u16 = 4
+pub const R_STORE: u16 = 8
+pub const R_UNSIGNED: u16 = 16
+pub const R_THREE: u16 = 32
+pub const R_TIME: u16 = 64
+pub const R_ALWAYS: u16 = 128
+pub const R_WAITING: u16 = 256
+pub const R_VECTOR: u16 = 512
+pub const R_FLOAT: u16 = 1024
+// (what n64_finder.py asks about)
+pub const R_TO_RD: u16 = 2048
+pub const R_SEEN: u16 = 4096
+pub const R_ODD: u16 = 8192
+pub const R_LINKS: u16 = 16384
+
+// a relocation's kind
+pub const REL_HI: u32 = 1
+pub const REL_LO: u32 = 2
+pub const REL_16: u32 = 4
+pub const REL_26: u32 = 8
+pub const REL_32: u32 = 16
+
+/// A piece of the program: its words are first..first + count of Prog.words.
+@derive(Copy)
+pub struct Piece { base: u32, first: u64, count: u64 }
+
+pub struct Prog {
+    variant: u32,
+    // the processor's features (VARIANT_FLAGS)
+    load_delay: bool, waits: bool, whole_stores: bool, loose: bool, slot_paid: bool,
+    /// the pieces move together, by a distance only the console knows
+    moves: bool,
+    max_block: u64,
+    /// ascending, none reaches into the next
+    pieces: Vec<Piece>,
+    words: Vec<u32>,
+    /// the instruction of each word: its row in tables.blood, 0 where there is none (flow.Program.insn)
+    rows: Vec<u16>,
+    imports: Vec<u32>,
+    rel_at: Vec<u32>, rel_kind: Vec<u32>, rel_target: Vec<u32>,
+}
+
+/// A decoded instruction. An `op` of 0: there is none.
+@derive(Copy)
+pub struct Insn { pc: u32, word: u32, row: u64 }
+
+pub const NO_INSN: Insn = Insn { pc: 0, word: 0, row: 0 }
+
+@inline
+pub fn Insn.some(i: Insn) -> bool { i.row != 0 }
+@inline
+pub fn Insn.op(i: Insn) -> u32 { ROW_OP[i.row].to_u32() }
+@inline
+pub fn Insn.flow(i: Insn) -> u8 { ROW_FLOW[i.row] }
+@inline
+pub fn Insn.is(i: Insn, flag: u16) -> bool { ROW_FLAGS[i.row] & flag != 0 }
+@inline
+pub fn Insn.rs(i: Insn) -> u32 { (i.word >> 21) & 31 }
+@inline
+pub fn Insn.rt(i: Insn) -> u32 { (i.word >> 16) & 31 }
+@inline
+pub fn Insn.rd(i: Insn) -> u32 { (i.word >> 11) & 31 }
+@inline
+pub fn Insn.sa(i: Insn) -> u32 { (i.word >> 6) & 31 }
+@inline
+pub fn Insn.uimm(i: Insn) -> u32 { i.word & 0xFFFF }
+/// The signed immediate, as its 32-bit pattern.
+@inline
+pub fn Insn.imm(i: Insn) -> u32 { ((i.word & 0xFFFF) ^ 0x8000).wrapping_sub(0x8000) }
+@inline
+pub fn Insn.cost(i: Insn) -> u32 { ROW_COST[i.row].to_u32() }
+
+fn named(i: Insn, which: u8) -> u32 {
+    match which { 0 => 0, 1 => 1 << i.rs(), 2 => 1 << i.rt(), 3 => 1 << i.rd(), _ => 0x8000_0000 }
+}
+
+// Masks of general registers; register 0 is never in them.
+pub fn Insn.reads(i: Insn) -> u32 {
+    let r = ROW_READS[i.row]
+    let m: u32 = 0
+    if r & 1 != 0 { m |= 1 << i.rs() }
+    if r & 2 != 0 { m |= 1 << i.rt() }
+    if r & 4 != 0 { m |= 1 << i.rd() }
+    m & 0xFFFF_FFFE
+}
+pub fn Insn.writes(i: Insn) -> u32 { named(i, ROW_WRITES[i.row]) & 0xFFFF_FFFE }
+/// What a load brings: on some processors the next instruction still sees the old value.
+pub fn Insn.delayed(i: Insn) -> u32 { named(i, ROW_DELAYED[i.row]) & 0xFFFF_FFFE }
+
+@inline
+pub fn Insn.has_slot(i: Insn) -> bool {
+    let f = i.flow()
+    f >= FL_BRANCH && f <= FL_CALL_REG
+}
+
+/// Whether a branch or jump goes to a fixed address (Insn.target is not None).
+@inline
+pub fn Insn.has_target(i: Insn) -> bool {
+    let f = i.flow()
+    f >= FL_BRANCH && f <= FL_CALL
+}
+
+pub fn Insn.target(i: Insn) -> u32 {
+    if i.flow() == FL_BRANCH {
+        i.pc.wrapping_add(4).wrapping_add(i.imm() << 2)
+    } else {
+        (i.pc.wrapping_add(4) & 0xF000_0000) | (i.word & 0x03FF_FFFF) << 2
+    }
+}
+
+/// Nothing follows the instruction and its delay slot (flow.goes_always).
+pub fn Insn.goes_always(i: Insn) -> bool {
+    let f = i.flow()
+    f == FL_JUMP || f == FL_JUMP_REG || (i.is(R_ALWAYS) && i.writes() == 0 && i.reads() == 0)
+}
+
+/// The R3000A looks at only part of the rt field of opcode 1 (isa._normalise_r3000).
+@inline
+fn normal(word: u32) -> u32 {
+    if word >> 26 != 1 { return word }
+    let rt = (word >> 16) & 31
+    let seen = (rt & 1) | (if rt & 0x1E == 0x10 { 0x10u32 } else { 0u32 })
+    (word & 0xFFE0_FFFF) | seen << 16
+}
+
+/// The row of a word on a processor, or 0.
+fn decode(variant: u32, word: u32) -> u16 {
+    let k = (variant * 4096 + (word >> 26) * 64 + (word & 63)).to_u64()
+    let n = TRY_FIRST[k].to_u64()
+    let end = TRY_FIRST[k + 1].to_u64()
+    while n < end {
+        let row = TRY[n]
+        if word & ROW_MASK[row.to_u64()] == ROW_MATCH[row.to_u64()] { return row }
+        n += 1
+    }
+    0
+}
+
+/// Where a word lies in Prog.words, or NOWHERE.
+pub fn Prog.at(p: Prog, addr: u32) -> u64 {
+    if addr & 3 != 0 { return NOWHERE }
+    let lo: u64 = 0
+    let hi = p.pieces.len()
+    while lo < hi {
+        let mid = (lo + hi) / 2
+        if p.pieces[mid].base <= addr { lo = mid + 1 } else { hi = mid }
+    }
+    if lo == 0 { return NOWHERE }
+    let q = p.pieces[lo - 1]
+    let n = ((addr - q.base) / 4).to_u64()
+    if n < q.count { q.first + n } else { NOWHERE }
+}
+
+/// The number of the piece an address lies in or behind.
+pub fn Prog.piece_of(p: Prog, addr: u32) -> u64 {
+    let n: u64 = 0
+    while n < p.pieces.len() && p.pieces[n].base <= addr { n += 1 }
+    n
+}
+
+@inline
+pub fn Prog.is_code(p: Prog, addr: u32) -> bool { p.at(addr) != NOWHERE }
+
+/// The instruction at an address; one whose row is 0 where there is none.
+pub fn Prog.insn(p: Prog, addr: u32) -> Insn { p.insn_at(p.at(addr), addr) }
+
+@inline
+pub fn Prog.insn_at(p: Prog, k: u64, addr: u32) -> Insn {
+    if k == NOWHERE { return NO_INSN }
+    let row = p.rows[k]
+    if row == 0 { return NO_INSN }
+    Insn { pc: addr, word: if p.loose { normal(p.words[k]) } else { p.words[k] }, row: row.to_u64() }
+}
+
+/// Which relocation the loader does at an address: its place in rel_at, or NOWHERE.
+pub fn Prog.reloc(p: Prog, addr: u32) -> u64 {
+    let i = lift.lower_bound(p.rel_at, addr)
+    if i < p.rel_at.len() && p.rel_at[i] == addr { i } else { NOWHERE }
+}
+
+/// Reads the program part of a job, and decodes all of its words.
+pub fn read_prog(d: [u8], mut r: lift.Reader) -> Prog fails { lift.BadJob } {
+    let variant = r.u32(d)?
+    if variant.to_u64() >= VARIANT_FLAGS.len() { fail lift.BadJob { at: r.at } }
+    let flags = VARIANT_FLAGS[variant.to_u64()]
+    let big = flags & 32 != 0
+    let moves = r.u32(d)? != 0
+    let max_block = r.u32(d)?.to_u64()
+    let pieces: Vec<Piece> = []
+    let words: Vec<u32> = []
+    let past: u64 = 0
+    for _ in 0..r.count(d)? {
+        let base = r.u32(d)?
+        let blob = r.blob(d)?
+        let count = blob.len / 4
+        // (4 KB stay free at the top, so that no address below runs over)
+        if base & 3 != 0 || base.to_u64() < past || base.to_u64() + blob.len > 0xFFFF_F000 { fail lift.BadJob { at: r.at } }
+        past = base.to_u64() + blob.len
+        pieces.push(Piece { base, first: words.len(), count })
+        words.reserve(count)
+        for k in 0..count { words.push(if big { std.bytes.load_u32_be(d, blob.at + k * 4) } else { std.bytes.load_u32_le(d, blob.at + k * 4) }) }
+    }
+    let imports = r.list(d)?
+    let rel_at = r.list(d)?
+    let rel_kind = r.list(d)?
+    let rel_target = r.list(d)?
+    if rel_kind.len() != rel_at.len() || rel_target.len() != rel_at.len() || !ascending(imports) || !ascending(rel_at) {
+        fail lift.BadJob { at: r.at }
+    }
+    let loose = flags & 8 != 0
+    let rows = Vec.with_capacity<u16>(words.len())
+    for w in words { rows.push(decode(variant, if loose { normal(w) } else { w })) }
+    let p = Prog {
+        variant, load_delay: flags & 1 != 0, waits: flags & 2 != 0, whole_stores: flags & 4 != 0, loose, slot_paid: flags & 16 != 0,
+        moves, max_block, pieces, words, rows, imports, rel_at, rel_kind, rel_target,
+    }
+    // what isn't the program's own instruction after all (flow.Program.insn)
+    for a in p.imports {
+        let k = p.at(a)
+        if k != NOWHERE { p.rows[k] = 0 }
+    }
+    for i in 0..p.rel_at.len() {
+        let k = p.at(p.rel_at[i])
+        // (the loader changes something this instruction doesn't have: data)
+        if k != NOWHERE && ROW_FIELDS[p.rows[k].to_u64()].to_u32() & p.rel_kind[i] == 0 { p.rows[k] = 0 }
+    }
+    if moves {
+        for q in p.pieces {
+            for n in 0..q.count {
+                // a jump to a fixed address out of code that moves: the interpreter's
+                let f = ROW_FLOW[p.rows[q.first + n].to_u64()]
+                if (f == FL_JUMP || f == FL_CALL) && p.reloc(q.base + (n * 4).to_u32()) == NOWHERE { p.rows[q.first + n] = 0 }
+            }
+        }
+    }
+    p
+}
+
+pub fn ascending(xs: [u32]) -> bool {
+    for i in 1..xs.len() { if xs[i] <= xs[i - 1] { return false } }
+    true
+}

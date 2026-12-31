@@ -46,6 +46,7 @@ TOOLS = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(TOOLS)
 sys.path.insert(0, TOOLS)
 from recipes import WORK, all_games, recipe_dir   # noqa: E402  (every game with a recipe, as CMake builds them)
+import pool                                  # noqa: E402
 import code_stamp                            # noqa: E402  (the override scan; the stamp of the inputs)
 from code_stamp import scan_overrides       # noqa: E402
 from dol import Dol                         # noqa: E402
@@ -199,6 +200,11 @@ def native_layers_for(r):
             print(f'{r.game_id}: native function left out (RECOMP_NATIVE_SKIP): {n.strip()}')
     with open(r.out('native_names.json'), 'w') as fp:
         json.dump({n: a for n, a in sorted(names.items())}, fp, indent=0)
+
+
+def native_layers_of(game_id):
+    """native_layers_for the program with this ID (a worker's part: pool.each)."""
+    native_layers_for(next(r for r in REGIONS if r.game_id == game_id))
 
 
 def discovered_main(r, dol_bytes):
@@ -555,9 +561,7 @@ def main():
         run(tool('game_addrs.py'))
 
     # 5. native layers
-    for r in present:
-        if os.path.exists(r.out('functions.json')):
-            native_layers_for(r)
+    pool.each(native_layers_of, [r.game_id for r in present if os.path.exists(r.out('functions.json'))])
 
     # 6. runtime overrides and return points
     overrides = scan_overrides()

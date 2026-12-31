@@ -1,0 +1,671 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// ARM words: tools/arm/isa.py (ARMv4T), v5te.py, v6k.py with VFP, v7a.py.
+namespace arm
+
+/// isa.imm_shift
+fn Insn.set_shift(mut i: Insn, kind: u32, amount: u32) {
+    if amount == 0 {
+        if kind == 0 { i.shift = SH_NONE; i.amount = NO }
+        else if kind == 3 { i.shift = SH_RRX; i.amount = 1 }
+        else { i.shift = kind.to_u8() + 1; i.amount = 32 }
+    } else {
+        i.shift = kind.to_u8() + 1
+        i.amount = amount.to_u8()
+    }
+}
+
+@inline
+fn jump_kind(rm: u8) -> u8 { if rm == LR { FL_RETURN } else { FL_COMPUTED } }
+
+@inline
+fn mem_if(yes: bool, bits: u32) -> u32 { if yes { bits } else { 0 } }
+
+fn arm_data(w: u32, cond: u8) -> Insn {
+    let i = Insn { op: (w >> 21 & 15).to_u16() + 1, cond, word: w, sets_flags: on(w, 20), rn: r4(w, 16), rd: r4(w, 12) }
+    let rn = i.rn
+    let rd = i.rd
+    if i.in_set(COMPARES) { i.regular = rd == 0; i.rd = NO; rd = NO }
+    if i.op == OP_MOV || i.op == OP_MVN { i.regular = rn == 0; i.rn = NO; rn = NO }
+    if on(w, 25) {
+        let turn = w >> 7 & 30
+        let value = turn_right(w & 0xFF, turn)
+        i.has_imm = true
+        i.imm = value.to_i64()
+        if turn != 0 { i.carry = (value >> 31).to_u8() }
+    } else {
+        i.rm = r4(w, 0)
+        if on(w, 4) {
+            i.rs = r4(w, 8)
+            i.shift = (w >> 5 & 3).to_u8() + 1
+            if rd == PC || rn == PC || i.rm == PC || i.rs == PC { i.regular = false }
+        } else { i.set_shift(w >> 5 & 3, w >> 7 & 31) }
+    }
+    if rd == PC {
+        if i.sets_flags { i.flow = FL_COMPUTED; i.regular = false }
+        else { i.flow = if i.op == OP_MOV && !i.shifted() && i.rm != NO { jump_kind(i.rm) } else { FL_COMPUTED } }
+    }
+    i
+}
+
+fn arm_multiply(w: u32, cond: u8) -> Insn {
+    let hi = r4(w, 16)
+    let lo = r4(w, 12)
+    let rs = r4(w, 8)
+    let rm = r4(w, 0)
+    let kind = w >> 21 & 7
+    let i = Insn { op: OP_MUL, cond, word: w, sets_flags: on(w, 20), rm, rs }
+    let ok = rm != PC && rs != PC && hi != PC
+    if kind < 2 {
+        i.rd = hi
+        if kind == 1 { i.op = OP_MLA; i.ra = lo; i.regular = ok && lo != PC } else { i.regular = ok && lo == 0 }
+        return i
+    }
+    if kind < 4 { return NOTHING }
+    i.op = match kind & 3 { 0 => OP_UMULL, 1 => OP_UMLAL, 2 => OP_SMULL, _ => OP_SMLAL }
+    i.rd = lo
+    i.rt2 = hi
+    i.regular = ok && lo != PC && hi != lo
+    i
+}
+
+/// LDRH, STRH, LDRSB, LDRSH
+fn arm_half(w: u32, cond: u8) -> Insn {
+    let load = on(w, 20)
+    let kind = w >> 5 & 3
+    if !load && kind != 1 { return NOTHING }
+    let index = on(w, 24)
+    let fixed = on(w, 22)
+    let w_bit = on(w, 21)
+    let rn = r4(w, 16)
+    let rd = r4(w, 12)
+    let writeback = w_bit || !index
+    let rm = if fixed { NO } else { r4(w, 0) }
+    let regular = rd != PC && (index || !w_bit) && (fixed || w >> 8 & 15 == 0) && rm != PC
+    if writeback && (rn == PC || rn == rd) { regular = false }
+    Insn {
+        op: if load { OP_LDR } else { OP_STR }, cond, word: w, rd, rn, rm, has_imm: fixed,
+        imm: if fixed { (w >> 4 & 0xF0 | w & 15).to_i64() } else { 0 }, regular,
+        mem_size: if kind == 2 { 1 } else { 2 }, mem_count: 1,
+        mem: M_HAS | mem_if(!load, M_STORE) | mem_if(kind >= 2, M_SIGNED) | mem_if(on(w, 23), M_ADD) | mem_if(index, M_INDEX)
+            | mem_if(writeback, M_WRITEBACK),
+    }
+}
+
+/// LDR, STR, LDRB, STRB
+fn arm_word(w: u32, cond: u8) -> Insn {
+    if on(w, 25) && on(w, 4) { return NOTHING }
+    let index = on(w, 24)
+    let byte = on(w, 22)
+    let w_bit = on(w, 21)
+    let load = on(w, 20)
+    let writeback = w_bit || !index
+    let i = Insn {
+        op: if load { OP_LDR } else { OP_STR }, cond, word: w, rn: r4(w, 16), rd: r4(w, 12),
+        mem_size: if byte { 1 } else { 4 }, mem_count: 1,
+        mem: M_HAS | mem_if(!load, M_STORE) | mem_if(on(w, 23), M_ADD) | mem_if(index, M_INDEX) | mem_if(writeback, M_WRITEBACK)
+            | mem_if(w_bit && !index, M_USER),
+    }
+    i.regular = !(byte && i.rd == PC) && !(writeback && (i.rn == PC || i.rn == i.rd))
+    if on(w, 25) {
+        i.rm = r4(w, 0)
+        i.set_shift(w >> 5 & 3, w >> 7 & 31)
+        if i.rm == PC { i.regular = false }
+    } else {
+        i.has_imm = true
+        i.imm = (w & 0xFFF).to_i64()
+    }
+    if load && i.rd == PC { i.flow = if i.rn == SP && writeback { FL_RETURN } else { FL_COMPUTED } }
+    i
+}
+
+/// LDM, STM
+fn arm_block(w: u32, cond: u8) -> Insn {
+    let writeback = on(w, 21)
+    let load = on(w, 20)
+    let rn = r4(w, 16)
+    let regs = w & 0xFFFF
+    let regular = rn != PC && regs != 0 && !on(w, 22)
+    if writeback && regs >> rn.to_u32() & 1 != 0 && (load || regs & ((1u32 << rn.to_u32()) - 1) != 0) { regular = false }
+    Insn {
+        op: if load { OP_LDM } else { OP_STM }, cond, word: w, rn, reglist: regs.to_i32(), regular,
+        flow: if load && regs >> 15 != 0 { if rn == SP && writeback { FL_RETURN } else { FL_COMPUTED } } else { FL_NONE },
+        mem_size: 4, mem_count: ones(regs),
+        mem: M_HAS | mem_if(!load, M_STORE) | mem_if(on(w, 23), M_ADD) | mem_if(on(w, 24), M_INDEX) | mem_if(writeback, M_WRITEBACK)
+            | mem_if(on(w, 22), M_USER),
+    }
+}
+
+/// isa._decode_arm: ARMv4 and ARMv4T
+fn decode_v4(w: u32, arch: u32) -> Insn {
+    let cond = (w >> 28).to_u8()
+    if cond == 15 { return NOTHING }
+    let top = w >> 25 & 7
+    if top == 0 && w & 0x90 == 0x90 {
+        if w & 0x60 != 0 { return arm_half(w, cond) }
+        if w & 0x0F00_0000 == 0 { return arm_multiply(w, cond) }
+        if w & 0x0FB0_0F00 == 0x0100_0000 {
+            let byte = on(w, 22)
+            let rn = r4(w, 16)
+            let rd = r4(w, 12)
+            let rm = r4(w, 0)
+            return Insn {
+                op: if byte { OP_SWPB } else { OP_SWP }, cond, word: w, rd, rn, rm, mem_size: if byte { 1 } else { 4 }, mem_count: 1,
+                mem: M_PLAIN | M_STORE, regular: rn != PC && rd != PC && rm != PC && rn != rd && rn != rm,
+            }
+        }
+        return NOTHING
+    }
+    if top <= 1 {
+        if w & 0x0190_0000 == 0x0100_0000 {
+            let half = (w >> 22 & 1).to_u8()
+            if w & 0x0FFF_FFF0 == 0x012F_FF10 && arch & A_THUMB != 0 {
+                let rm = r4(w, 0)
+                return Insn { op: OP_BX, cond, word: w, rm, flow: jump_kind(rm) }
+            }
+            if w & 0x0FBF_0FFF == 0x010F_0000 {
+                return Insn { op: OP_MRS, cond, word: w, rd: r4(w, 12), has_imm: true, imm: half.to_i64(), regular: r4(w, 12) != PC }
+            }
+            if w & 0x0FB0_FFF0 == 0x0120_F000 && w >> 16 & 15 != 0 {
+                return Insn { op: OP_MSR, cond, word: w, rm: r4(w, 0), reglist: (w >> 16 & 15).to_i32(), lsb: half, regular: r4(w, 0) != PC }
+            }
+            if w & 0x0FB0_F000 == 0x0320_F000 && w >> 16 & 15 != 0 {
+                let value = turn_right(w & 0xFF, w >> 7 & 30)
+                return Insn { op: OP_MSR, cond, word: w, has_imm: true, imm: value.to_i64(), reglist: (w >> 16 & 15).to_i32(), lsb: half }
+            }
+            return NOTHING
+        }
+        return arm_data(w, cond)
+    }
+    if top <= 3 { return arm_word(w, cond) }
+    if top == 4 { return arm_block(w, cond) }
+    if top == 5 {
+        let link = on(w, 24)
+        return Insn {
+            op: if link { OP_BL } else { OP_B }, cond, word: w, flow: if link { FL_CALL } else { FL_JUMP },
+            has_target: true, target: sx(w & 0xFF_FFFF, 24) * 4,
+        }
+    }
+    if top == 7 && on(w, 24) { return Insn { op: OP_SVC, cond, word: w, has_imm: true, imm: (w & 0xFF_FFFF).to_i64() } }
+    Insn { op: OP_COP, cond, word: w, flow: FL_EXCEPTION, regular: false }
+}
+
+// ------------------------------------------------------------------------------------------- v5te.py
+
+fn v5(op: u16, w: u32, cond: u8) -> Insn { Insn { op, cond, word: w, ext: EXT_V5, class: IS_V5, v5: V5_PRE | V5_UP } }
+
+fn v5_wrong(op: u16, w: u32, cond: u8) -> Insn {
+    let i = v5(op, w, cond)
+    i.flow = FL_EXCEPTION
+    i.regular = false
+    i
+}
+
+fn v5_multiply(w: u32, cond: u8) -> Insn {
+    let i = v5(OP_SMLA, w, cond)
+    let rd = r4(w, 16)
+    let rn = r4(w, 12)
+    let rs = r4(w, 8)
+    let rm = r4(w, 0)
+    let x = on(w, 5)
+    let kind = w >> 21 & 3
+    i.op = if kind == 0 { OP_SMLA } else if kind == 1 { if x { OP_SMULW } else { OP_SMLAW } } else if kind == 2 { OP_SMLAL16 } else { OP_SMUL }
+    if x && kind != 1 { i.v5 |= V5_X }
+    if on(w, 6) { i.v5 |= V5_Y }
+    i.rd = rd
+    i.rn = rn
+    i.rs = rs
+    i.rm = rm
+    i.regular = rd != PC && rn != PC && rs != PC && rm != PC
+    if i.op == OP_SMUL || i.op == OP_SMULW {
+        i.regular = rd != PC && rs != PC && rm != PC && rn == 0
+        i.rn = NO
+    }
+    if i.op == OP_SMLAL16 && rd == rn { i.regular = false }
+    i
+}
+
+fn v5_double(w: u32, cond: u8) -> Insn {
+    let rd = r4(w, 12)
+    let rn = r4(w, 16)
+    let pre = on(w, 24)
+    let imm_form = on(w, 22)
+    let back = on(w, 21)
+    let i = v5(if on(w, 5) { OP_STRD } else { OP_LDRD }, w, cond)
+    if rd & 1 != 0 { return v5_wrong(OP_UNDEF, w, cond) }
+    if imm_form {
+        i.has_imm = true
+        i.imm = (w >> 4 & 0xF0 | w & 15).to_i64()
+    } else { i.rm = r4(w, 0) }
+    let writeback = back || !pre
+    i.regular = rd != 14 && (pre || !back) && i.rm != PC && (imm_form || w & 0xF00 == 0)
+    if writeback && (rn == PC || rn == rd || rn == rd + 1) { i.regular = false }
+    if i.op == OP_LDRD && !imm_form && (i.rm == rd || i.rm == rd + 1) { i.regular = false }
+    i.rd = rd
+    i.rn = rn
+    i.v5 = (if pre { V5_PRE } else { 0 }) | (if on(w, 23) { V5_UP } else { 0 }) | (if writeback { V5_WRITEBACK } else { 0 })
+    i
+}
+
+fn decode_v5(w: u32) -> Insn {
+    let cond = (w >> 28).to_u8()
+    if cond == 15 {
+        if w & 0x0E00_0000 == 0x0A00_0000 {
+            let i = v5(OP_BLX, w, ALWAYS)
+            i.has_imm = true
+            i.imm = sx(w & 0xFF_FFFF, 24).to_i64() * 4 + (w >> 23 & 2).to_i64()
+            i.flow = FL_CALL
+            return i
+        }
+        if w & 0x0D70_F000 == 0x0550_F000 && !(on(w, 25) && on(w, 4)) {
+            let i = v5(OP_PLD, w, ALWAYS)
+            i.rn = r4(w, 16)
+            if on(w, 25) { i.rm = r4(w, 0) }
+            return i
+        }
+        if w & 0x0F00_0000 == 0x0E00_0000 || w & 0x0E00_0000 == 0x0C00_0000 { return v5_wrong(OP_COP2, w, ALWAYS) }
+        return NOTHING
+    }
+    let some = w & 0x0FF0_00F0
+    if some == 0x0120_0030 {
+        let i = v5(OP_BLX_REG, w, cond)
+        i.rm = r4(w, 0)
+        i.flow = FL_COMPUTED_CALL
+        i.regular = i.rm != PC && w & 0xF_FF00 == 0xF_FF00
+        return i
+    }
+    if some == 0x0160_0010 {
+        let i = v5(OP_CLZ, w, cond)
+        i.rd = r4(w, 12)
+        i.rm = r4(w, 0)
+        i.regular = i.rd != PC && i.rm != PC && w & 0xF_0F00 == 0xF_0F00
+        return i
+    }
+    if w & 0x0F90_00F0 == 0x0100_0050 {
+        let i = v5(match w >> 21 & 3 { 0 => OP_QADD, 1 => OP_QSUB, 2 => OP_QDADD, _ => OP_QDSUB }, w, cond)
+        i.rd = r4(w, 12)
+        i.rn = r4(w, 16)
+        i.rm = r4(w, 0)
+        i.regular = i.rd != PC && i.rn != PC && i.rm != PC && w & 0xF00 == 0
+        return i
+    }
+    if w & 0x0F90_0090 == 0x0100_0080 { return v5_multiply(w, cond) }
+    if some == 0x0120_0070 {
+        let i = v5(OP_BKPT, w, cond)
+        i.has_imm = true
+        i.imm = (w >> 4 & 0xFFF0 | w & 15).to_i64()
+        i.flow = FL_EXCEPTION
+        i.regular = cond == ALWAYS
+        return i
+    }
+    if w & 0x0E10_00D0 == 0x0000_00D0 { return v5_double(w, cond) }
+    if w & 0x0FE0_0000 == 0x0C40_0000 { return v5_wrong(OP_COP2, w, cond) }
+    NOTHING
+}
+
+// -------------------------------------------------------------------------------------------- v6k.py
+
+fn undefined(w: u32, cond: u8, ext: u8) -> Insn { Insn { op: OP_UNDEF, cond, word: w, ext, flow: FL_EXCEPTION, regular: false } }
+
+fn media(w: u32, cond: u8) -> Insn {
+    let kind = f(w, 20, 5)
+    let op2 = f(w, 5, 3)
+    let rn = r4(w, 16)
+    let rd = r4(w, 12)
+    let rs = r4(w, 8)
+    let rm = r4(w, 0)
+    let wrong = undefined(w, cond, EXT_V6)
+    let i = Insn { op: OP_NONE, cond, word: w, ext: EXT_V6, rm }
+    let ok = rd != PC && rm != PC
+    if kind < 8 {
+        if kind & 3 == 0 || op2 == 5 || op2 == 6 || rs != 15 || rd == PC { return wrong }
+        return Insn { op: OP_PARALLEL, rd, rn, has_imm: true, imm: ((kind & 7) << 4 | op2).to_i64(), regular: ok && rn != PC, ..i }
+    }
+    if kind < 16 {
+        if rd == PC { return wrong }
+        let amount = f(w, 7, 5).to_u8()
+        let right = on(w, 6)
+        i.rd = rd
+        if right { i.shift = SH_ASR; i.amount = if amount == 0 { 32 } else { amount } }
+        else if amount != 0 { i.shift = SH_LSL; i.amount = amount }
+        if kind == 8 && op2 & 1 == 0 {
+            return Insn { op: if right { OP_PKHTB } else { OP_PKHBT }, rn, regular: ok && rn != PC, ..i }
+        }
+        if kind & 2 != 0 && op2 & 1 == 0 {
+            let unsigned = kind & 4 != 0
+            return Insn { op: if unsigned { OP_USAT } else { OP_SSAT }, has_imm: true, imm: f(w, 16, 5).to_i64() + (if unsigned { 0 } else { 1 }), regular: ok, ..i }
+        }
+        i.shift = SH_NONE
+        i.amount = NO
+        if op2 == 3 {
+            if f(w, 8, 2) != 0 || EXTEND[kind.to_u64()] == 0 { return wrong }
+            return Insn { op: EXTEND[kind.to_u64()], rn: if rn == PC { NO } else { rn }, has_imm: true, imm: f(w, 10, 2).to_i64() * 8, regular: ok, ..i }
+        }
+        if rs != 15 { return wrong }
+        if kind == 8 && op2 == 5 { return Insn { op: OP_SEL, rn, regular: ok && rn != PC, ..i } }
+        if op2 == 1 && (kind == 10 || kind == 14) {
+            return Insn { op: if kind == 10 { OP_SSAT16 } else { OP_USAT16 }, has_imm: true, imm: rn.to_i64() + (if kind == 10 { 1 } else { 0 }), regular: ok, ..i }
+        }
+        let op = if kind == 11 && op2 == 1 { OP_REV } else if kind == 11 && op2 == 5 { OP_REV16 } else if kind == 15 && op2 == 5 { OP_REVSH } else { OP_NONE }
+        if op != OP_NONE && rn == 15 { return Insn { op, regular: ok, ..i } }
+        return wrong
+    }
+    // multiplies: the result in bits 19-16, the accumulator in 15-12
+    let to = rn
+    let add = rd
+    if to == PC { return wrong }
+    i.rs = rs
+    i.has_imm = true
+    i.imm = op2.to_i64()
+    i.regular = rm != PC && rs != PC
+    let ra = if add == PC { NO } else { add }
+    if kind == 0x10 && op2 < 4 { return Insn { op: OP_DUALMUL, rd: to, ra, ..i } }
+    if kind == 0x14 && op2 < 4 && add != PC {
+        return Insn { op: OP_DUALMULL, rd: add, rt2: to, regular: rm != PC && rs != PC && to != add, ..i }
+    }
+    if kind == 0x15 && (op2 < 2 || (op2 > 5 && add != PC)) { return Insn { op: OP_TOPMUL, rd: to, ra, ..i } }
+    if kind == 0x18 && op2 == 0 { return Insn { op: OP_USAD8, rd: to, ra, ..i } }
+    wrong
+}
+
+fn exclusive(w: u32, cond: u8) -> Insn {
+    let kind = f(w, 21, 2)
+    let rn = r4(w, 16)
+    let rd = r4(w, 12)
+    let rt = r4(w, 0)
+    let load = on(w, 20)
+    let wrong = undefined(w, cond, EXT_V6)
+    if rn == PC || rd == PC || f(w, 8, 4) != 15 { return wrong }
+    let i = Insn {
+        op: if load { OP_LDREX } else { OP_STREX }, cond, word: w, ext: EXT_V6, rn, rd,
+        mem_size: match kind { 0 => 4, 1 => 8, 2 => 1, _ => 2 }, mem_count: 1, mem: M_PLAIN | M_EXCLUSIVE | mem_if(!load, M_STORE),
+    }
+    if load {
+        if rt != 15 || (kind == 1 && (rd & 1 != 0 || rd == 14)) { return wrong }
+        if kind == 1 { i.rt2 = rd + 1 }
+        return i
+    }
+    if rt == PC || rd == rn || rd == rt || (kind == 1 && (rt & 1 != 0 || rt == 14 || rd == rt + 1)) { return wrong }
+    i.rm = rt
+    if kind == 1 { i.rt2 = rt + 1 }
+    i
+}
+
+fn vfp_data(w: u32, cond: u8, doubles: u32) -> Insn {
+    let double = on(w, 8)
+    let fd = f(w, 12, 4)
+    let fn_ = f(w, 16, 4)
+    let fm = f(w, 0, 4)
+    let ed = f(w, 22, 1)
+    let en = f(w, 7, 1)
+    let em = f(w, 5, 1)
+    let wrong = undefined(w, cond, EXT_V6)
+    let i = Insn { op: OP_NONE, cond, word: w, arm: w, ext: EXT_V6, class: IS_VFP, double }
+    let vd = if double { fd | ed << 4 } else { fd << 1 | ed }
+    let vn = if double { fn_ | en << 4 } else { fn_ << 1 | en }
+    let vm = if double { fm | em << 4 } else { fm << 1 | em }
+    let sd = (fd << 1 | ed).to_u8()
+    let sm = (fm << 1 | em).to_u8()
+    let d8 = vd.to_u8()
+    let m8 = vm.to_u8()
+    let op = f(w, 23, 1) << 3 | f(w, 20, 2) << 1 | f(w, 6, 1)
+    if op != 15 {
+        if op > 8 || (double && (vd >= doubles || vn >= doubles || vm >= doubles)) { return wrong }
+        return Insn { op: VFP_ARITH[op.to_u64()], vd: d8, vn: vn.to_u8(), vm: m8, ..i }
+    }
+    let other = fn_ << 1 | en
+    let d_ok = !double || vd < doubles
+    let m_ok = !double || vm < doubles
+    if other < 4 {
+        if !d_ok || !m_ok { return wrong }
+        return Insn { op: match other { 0 => OP_VMOV, 1 => OP_VABS, 2 => OP_VNEG, _ => OP_VSQRT }, vd: d8, vm: m8, ..i }
+    }
+    if (other == 8 || other == 9) && d_ok && m_ok { return Insn { op: if other & 1 != 0 { OP_VCMPE } else { OP_VCMP }, vd: d8, vm: m8, ..i } }
+    if (other == 10 || other == 11) && d_ok && fm == 0 && em == 0 { return Insn { op: if other & 1 != 0 { OP_VCMPE } else { OP_VCMP }, vd: d8, ..i } }
+    if other == 15 {
+        if double && m_ok { return Insn { op: OP_VCVT_SD, vd: sd, vm: m8, ..i } }
+        if !double && (fd | ed << 4) < doubles { return Insn { op: OP_VCVT_DS, vd: (fd | ed << 4).to_u8(), vm: sm, ..i } }
+    }
+    if (other == 16 || other == 17) && d_ok { return Insn { op: if other & 1 != 0 { OP_VCVT_FROM_S } else { OP_VCVT_FROM_U }, vd: d8, vm: sm, ..i } }
+    if other >= 24 && other <= 27 && m_ok {
+        return Insn { op: if other & 2 != 0 { OP_VCVT_TO_S } else { OP_VCVT_TO_U }, vd: sd, vm: m8, has_imm: true, imm: (other & 1).to_i64(), ..i }
+    }
+    wrong
+}
+
+fn vfp_memory(w: u32, cond: u8, doubles: u32) -> Insn {
+    let before = on(w, 24)
+    let up = on(w, 23)
+    let extra = f(w, 22, 1)
+    let writeback = on(w, 21)
+    let load = on(w, 20)
+    let double = on(w, 8)
+    let rn = r4(w, 16)
+    let words = f(w, 0, 8)
+    let wrong = undefined(w, cond, EXT_V6)
+    let i = Insn { op: OP_NONE, cond, word: w, arm: w, ext: EXT_V6, class: IS_VFP, double }
+    if !before && !up && !writeback {               // two ARM registers at once
+        let rt = r4(w, 12)
+        let rt2 = rn
+        let m = f(w, 0, 4) << 1 | f(w, 5, 1)
+        if extra == 0 || rt == PC || rt2 == PC || (load && rt == rt2) || w & 0xD0 != 0x10 || (!double && m == 31) { return wrong }
+        if double {
+            m = 2 * (m >> 1 | (m & 1) << 4)
+            if m >= 2 * doubles { return wrong }
+        }
+        if load { return Insn { op: OP_VMOV_TO_2, rd: rt, rt2, vm: m.to_u8(), ..i } }
+        return Insn { op: OP_VMOV_FROM_2, rm: rt, rs: rt2, vd: m.to_u8(), ..i }
+    }
+    let first = f(w, 12, 4) << 1 | (if double { 0 } else { extra })
+    let count = words
+    if double {
+        first |= extra << 5
+        if first >= 2 * doubles { return wrong }
+        count &= ~1u32                              // an odd number (FLDMX): the odd word counts only for the address
+    }
+    i.rn = rn
+    i.vd = first.to_u8()
+    i.has_imm = true
+    i.imm = words.to_i64() * 4
+    if before && !writeback {
+        i.op = if load { OP_VLDR } else { OP_VSTR }
+        if !up { i.imm = -i.imm }
+        i.mem_size = if double { 8 } else { 4 }
+        i.mem_count = 1
+        i.mem = M_PLAIN | mem_if(!load, M_STORE)
+        return i
+    }
+    if before == up || count == 0 || first + count > (if double { 2 * doubles } else { 32 }) || (writeback && rn == PC) { return wrong }
+    i.op = if load { OP_VLDM } else { OP_VSTM }
+    i.mem_size = 4
+    i.mem_count = count.to_u8()
+    i.mem = M_HAS | mem_if(!load, M_STORE) | mem_if(up, M_ADD) | mem_if(before, M_INDEX) | mem_if(writeback, M_WRITEBACK)
+    i
+}
+
+fn vfp_transfer(w: u32, cond: u8, doubles: u32) -> Insn {
+    let op = f(w, 21, 3)
+    let rt = r4(w, 12)
+    let rn = f(w, 16, 4)
+    let extra = f(w, 7, 1)
+    let to_arm = on(w, 20)
+    let double = on(w, 8)
+    let wrong = undefined(w, cond, EXT_V6)
+    let i = Insn { op: OP_NONE, cond, word: w, arm: w, ext: EXT_V6, class: IS_VFP }
+    if w & 0x6F != 0 { return wrong }
+    if op == 7 && !double {
+        if extra != 0 { return wrong }
+        if rn == 1 && to_arm && rt == PC { return Insn { op: OP_VMRS_FLAGS, ..i } }
+        if rt == PC || (rn != 1 && !(rn == 0 && to_arm)) { return wrong }
+        if rn == 0 { return Insn { op: OP_VMRS_ID, rd: rt, ..i } }
+        return if to_arm { Insn { op: OP_VMRS, rd: rt, ..i } } else { Insn { op: OP_VMSR, rm: rt, ..i } }
+    }
+    if rt == PC || (double && (op > 1 || (extra != 0 && doubles == 16))) || (!double && op != 0) { return wrong }
+    let n = (if double { (rn | extra << 4) << 1 | op } else { rn << 1 | extra }).to_u8()
+    if to_arm { Insn { op: OP_VMOV_TO_1, rd: rt, vm: n, ..i } } else { Insn { op: OP_VMOV_FROM_1, rm: rt, vd: n, ..i } }
+}
+
+/// An instruction of coprocessors 10 and 11. doubles: how many double registers there are.
+fn decode_vfp(w: u32, cond: u8, doubles: u32) -> Insn {
+    let top = f(w, 25, 3)
+    if top == 6 { return vfp_memory(w, cond, doubles) }
+    if top == 7 && !on(w, 24) { return if w & 0x10 != 0 { vfp_transfer(w, cond, doubles) } else { vfp_data(w, cond, doubles) } }
+    NOTHING
+}
+
+fn decode_v6(w: u32) -> Insn {
+    let cond = (w >> 28).to_u8()
+    if cond == 15 {
+        if w == 0xF57F_F01F { return Insn { op: OP_CLREX, word: w, ext: EXT_V6 } }
+        if w & 0xFFF1_FE20 == 0xF100_0000 { return Insn { op: OP_CPS, word: w, ext: EXT_V6 } }
+        if w == 0xF101_0000 || w == 0xF101_0200 {
+            return Insn { op: OP_SETEND, word: w, has_imm: true, imm: f(w, 9, 1).to_i64(), ext: EXT_V6, regular: !on(w, 9) }
+        }
+        return NOTHING
+    }
+    let top = f(w, 25, 3)
+    if top == 0 {
+        if w & 0x0F80_00F0 == 0x0180_0090 { return exclusive(w, cond) }
+        if w & 0x0FF0_00F0 == 0x0040_0090 {
+            let hi = r4(w, 16)
+            let lo = r4(w, 12)
+            let rs = r4(w, 8)
+            let rm = r4(w, 0)
+            if hi == PC || lo == PC || rs == PC || rm == PC || hi == lo { return undefined(w, cond, EXT_V6) }
+            return Insn { op: OP_UMAAL, cond, word: w, ext: EXT_V6, rd: lo, rt2: hi, rm, rs }
+        }
+        return NOTHING
+    }
+    if top == 1 {
+        if w & 0x0FFF_FF00 == 0x0320_F000 {
+            return Insn { op: OP_HINT, cond, word: w, ext: EXT_V6, has_imm: true, imm: (w & 0xFF).to_i64(), regular: w & 0xFF < 5 }
+        }
+        return NOTHING
+    }
+    if top == 3 { return if w & 0x10 != 0 { media(w, cond) } else { NOTHING } }
+    if top == 6 { return if w & 0xE00 == 0xA00 { decode_vfp(w, cond, 16) } else { NOTHING } }
+    if top == 7 && !on(w, 24) {
+        if w & 0xE00 == 0xA00 { return decode_vfp(w, cond, 16) }
+        if w & 0xF10 == 0xF10 {
+            let rt = r4(w, 12)
+            let key = f(w, 16, 4) << 8 | f(w, 0, 4) << 4 | f(w, 5, 3)
+            let read = on(w, 20)
+            if f(w, 21, 3) != 0 || rt == PC { return undefined(w, cond, EXT_V6) }
+            if read && (key == 0xD02 || key == 0xD03) {
+                return Insn { op: OP_MRC15, cond, word: w, ext: EXT_V6, has_imm: true, imm: key.to_i64(), rd: rt }
+            }
+            if !read && (key == 0xD02 || key == 0x7A4 || key == 0x7A5 || key == 0x754) {
+                return Insn { op: OP_MCR15, cond, word: w, ext: EXT_V6, has_imm: true, imm: key.to_i64(), rm: rt }
+            }
+            return undefined(w, cond, EXT_V6)
+        }
+    }
+    NOTHING
+}
+
+// -------------------------------------------------------------------------------------------- v7a.py
+
+fn v7_float(w: u32, cond: u8) -> Insn {
+    let double = on(w, 8)
+    let vd4 = f(w, 12, 4)
+    let extra = f(w, 22, 1)
+    let vd = (if double { vd4 | extra << 4 } else { vd4 << 1 | extra }).to_u8()
+    let i = Insn { op: OP_NONE, cond, word: w, arm: w, ext: EXT_V7, class: IS_VFP, double, vd }
+    if w & 0x0F00_0010 == 0x0E00_0010 {
+        let moved = neon_core(w, cond)
+        if !moved.none() { return moved }
+    }
+    if w & 0x0FB0_00F0 == 0x0EB0_0000 {             // a constant
+        let code = w >> 12 & 0xF0 | w & 15
+        let sign = (code >> 7).to_u64()
+        let top = code >> 6 & 1 != 0
+        let low = (code & 63).to_u64()
+        let value: u64 = if double { sign << 63 | (if top { 0x3FCu64 } else { 0x400u64 }) << 52 | low << 48 }
+            else { sign << 31 | (if top { 0x7Cu64 } else { 0x80u64 }) << 23 | low << 19 }
+        return Insn { op: OP_VCONST, has_imm: true, imm: value.to_i64(), ..i }
+    }
+    let m = (w & 15) << 1 | w >> 5 & 1
+    if w & 0x0FBE_0E50 == 0x0EB2_0A40 {             // half precision
+        if double { return undefined(w, cond, EXT_V7) }
+        return Insn { op: OP_VCVT_HALF, vm: m.to_u8(), has_imm: true, imm: (w >> 7 & 1 | (w >> 16 & 1) << 1).to_i64(), ..i }
+    }
+    if w & 0x0FBA_0E50 == 0x0EBA_0A40 {             // fixed point
+        let size: u32 = if on(w, 7) { 32 } else { 16 }
+        if m > size { return undefined(w, cond, EXT_V7) }
+        return Insn {
+            op: if on(w, 18) { OP_VCVT_TO_FIXED } else { OP_VCVT_FROM_FIXED }, lsb: (size - m).to_u8(), width: size.to_u8(),
+            has_imm: true, imm: (w >> 16 & 1).to_i64(), ..i
+        }
+    }
+    let other = decode_vfp(w, cond, 32)
+    if !other.none() { other.ext = EXT_V7 }
+    other
+}
+
+fn decode_v7(w: u32) -> Insn {
+    let cond = (w >> 28).to_u8()
+    if cond == 15 {
+        let low = w >> 4 & 15
+        if w & 0xFFFF_FF00 == 0xF57F_F000 && low >= 4 && low <= 6 { return Insn { op: OP_BARRIER, word: w, ext: EXT_V7, has_imm: true, imm: low.to_i64() } }
+        if w >> 25 & 7 == 1 || (w >> 24 & 15 == 4 && !on(w, 20)) {
+            let i = decode_neon(w)
+            return if i.none() { undefined(w, ALWAYS, EXT_V7) } else { i }
+        }
+        let kind = w >> 20 & 0xF7                   // PLDW and PLI (PLD is v5TE's)
+        if (kind == 0x51 || kind == 0x45 || ((kind == 0x71 || kind == 0x65) && w & 0x10 == 0)) && w >> 12 & 15 == 15 {
+            return Insn { op: OP_PRELOAD, word: w, ext: EXT_V7 }
+        }
+        return NOTHING
+    }
+    let rd = r4(w, 12)
+    let rm = r4(w, 0)
+    let kind = w >> 20 & 0xFF
+    let i = Insn { op: OP_NONE, cond, word: w, ext: EXT_V7 }
+    if kind == 0x30 || kind == 0x34 {
+        let value = (w >> 4 & 0xF000 | w & 0xFFF).to_i64()
+        if kind == 0x30 { return Insn { op: OP_MOV, rd, has_imm: true, imm: value, regular: rd != PC, cond, word: w } }
+        return Insn { op: OP_MOVT, rd, has_imm: true, imm: value, regular: rd != PC, ..i }
+    }
+    if kind == 6 && w >> 4 & 15 == 9 {
+        let to = r4(w, 16)
+        let rs = r4(w, 8)
+        return Insn { op: OP_MLS, rd: to, ra: rd, rm, rs, regular: to != PC && rd != PC && rm != PC && rs != PC, ..i }
+    }
+    if w & 0x0FFF_0FF0 == 0x06FF_0F30 { return Insn { op: OP_RBIT, rd, rm, regular: rd != PC && rm != PC, ..i } }
+    let low = w >> 7 & 31
+    let top = w >> 16 & 31
+    if w & 0x0FE0_0070 == 0x07C0_0010 {
+        if top < low { return undefined(w, cond, EXT_V7) }
+        return Insn {
+            op: if rm == PC { OP_BFC } else { OP_BFI }, rd, rn: if rm == PC { NO } else { rm }, lsb: low.to_u8(),
+            width: (top - low + 1).to_u8(), regular: rd != PC, ..i
+        }
+    }
+    if w & 0x0FA0_0070 == 0x07A0_0050 {
+        if low + top > 31 { return undefined(w, cond, EXT_V7) }
+        return Insn {
+            op: if on(w, 22) { OP_UBFX } else { OP_SBFX }, rd, rn: rm, lsb: low.to_u8(), width: (top + 1).to_u8(),
+            regular: rd != PC && rm != PC, ..i
+        }
+    }
+    if w & 0x0C00_0E00 == 0x0C00_0A00 && w & 0x0F00_0000 != 0x0F00_0000 { return v7_float(w, cond) }
+    NOTHING
+}
+
+// ------------------------------------------------------------------------------------------ all of it
+
+/// isa.decode for an ARM word, `writes` still missing.
+pub fn decode_word(w: u32, arch: u32) -> Insn {
+    if arch & A_V7 != 0 {
+        let i = decode_v7(w)
+        if !i.none() { return i }
+    }
+    if arch & A_V6 != 0 {
+        let i = decode_v6(w)
+        if !i.none() { return i }
+    }
+    if arch & A_V5 != 0 {
+        let i = decode_v5(w)
+        if !i.none() { return i }
+    }
+    decode_v4(w, arch)
+}

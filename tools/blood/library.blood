@@ -1,0 +1,241 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// What recognising the console's own library in a game needs of every function: who refers to it
+// (tools/native_layers.py _loads, _references), its fingerprint (tools/sdk_find.py code_hash) and whether it
+// has one of the shapes of tools/sdk_libs.py EXACT (tools/code_shape.py). Python says what they are for.
+namespace lift
+
+/// Sections (code first in `code`: those whose words count as code), and the functions.
+struct Library { sects: Vec<Sect>, code: Vec<Sect>, data: Vec<Sect>, starts: Vec<u32>, ends: Vec<u32>, sorted: Vec<u32> }
+
+/// Where a function's address is used: the function (or a table of pointers, or a pointer alone) that uses it.
+@derive(Copy)
+struct Use { target: u32, by: u32 }
+
+fn read_library(mut r: Reader, d: [u8]) -> Library fails { BadJob } {
+    if r.u32(d)? != 0x31424C52 { fail BadJob { at: 0 } } // "RLB1"
+    let sects: Vec<Sect> = []
+    let code: Vec<Sect> = []
+    let data: Vec<Sect> = []
+    for _ in 0..r.count(d)? {
+        let addr = r.u32(d)?
+        let kind = r.u32(d)?
+        let s = r.blob(d)?
+        if addr % 4 != 0 || addr.to_u64() + s.len > 0xFFFF_FFF0 { fail BadJob { at: r.at } }
+        let sect = Sect { addr, size: s.len.to_u32(), at: s.at }
+        sects.push(sect)
+        if kind == 1 { code.push(sect) }
+        if kind == 0 { data.push(sect) }
+    }
+    let starts = r.list(d)?
+    let ends = r.list(d)?
+    if starts.len() != ends.len() { fail BadJob { at: r.at } }
+    for i in 0..starts.len() { if starts[i] % 4 != 0 || ends[i] < starts[i] || ends[i] > 0xFFFF_FFF0 { fail BadJob { at: r.at } } }
+    let sorted = starts.clone()
+    sorted.sort()
+    Library { sects, code, data, starts, ends, sorted }
+}
+
+/// The word of the code at a, 0 where there is none.
+fn word_in(d: [u8], sects: Vec<Sect>, a: u32) -> u32 {
+    // (the last section wins where two overlap, as in Python's dict)
+    let n = sects.len()
+    while n > 0 {
+        n -= 1
+        let s = sects[n]
+        if a >= s.addr && a - s.addr < s.size && a - s.addr + 4 <= s.size { return std.bytes.load_u32_be(d, s.at + (a - s.addr).to_u64()) }
+    }
+    0
+}
+
+/// One function's uses of others, in the order Python meets them, and the addresses it makes.
+struct Uses { uses: Vec<Use>, regs: Vec<u32>, values: Vec<u32> }
+
+fn uses_of(d: [u8], l: Library, i: u64) -> Uses {
+    let start = l.starts[i]
+    let end = l.ends[i]
+    let out = Uses { uses: [], regs: [], values: [] }
+    let high: [u32; 32] = [0; 32]
+    let held: u32 = 0
+    let a = start
+    while a < end {
+        let w = word_in(d, l.code, a)
+        let op = w >> 26
+        if op == 18 || op == 16 {
+            let t = branch_target(a, w)
+            if t != start && has(l.sorted, t) { out.uses.push(Use { target: t, by: start }) }
+        } else if op == 15 && ra(w) == 0 {
+            high[rd(w).to_u64()] = uimm(w) << 16
+            held |= 1u32 << rd(w)
+        } else if op == 14 || op == 24 {
+            let to = if op == 14 { rd(w) } else { ra(w) }
+            let from = if op == 14 { ra(w) } else { rd(w) }
+            if held & 1u32 << from != 0 {
+                out.regs.push(to)
+                out.values.push(high[from.to_u64()].wrapping_add(if op == 14 { simm(w) } else { uimm(w) }))
+                if to == from { held &= ~(1u32 << from) }
+            }
+        }
+        a += 4
+    }
+    for v in out.values { if has(l.sorted, v) { out.uses.push(Use { target: v, by: start }) } }
+    let last = if end >= 4 { word_in(d, l.code, end - 4) } else { 0 }
+    if has(l.sorted, end) && !(last >> 26 == 18 && !lk(last)) && last != 0x4E80_0020 && last != 0x4C00_0064 {
+        out.uses.push(Use { target: end, by: start })
+    }
+    out
+}
+
+/// Result "RLU1": for each function how many addresses it makes and those (register, address); how many uses and
+/// those (target, user); how many runs of pointers in the data and those (length, targets).
+pub fn library_uses(d: [u8]) -> std.bytes.Bytes needs { std.tasks.Tasks } fails { BadJob } {
+    let r = Reader { at: 0 }
+    let l = read_library(mut r, d)?
+    let items: Vec<u64> = []
+    for i in 0..l.starts.len() { items.push(i) }
+    let all = std.tasks.par_map_dynamic(items, 64) { i => uses_of(d, l, i) }
+    let out = std.bytes.Bytes.new()
+    out.push_u32_le(0x31554C52)
+    let count: u64 = 0
+    for u in all {
+        out.push_u32_le(u.regs.len().to_u32())
+        for k in 0..u.regs.len() { out.push_u32_le(u.regs[k]); out.push_u32_le(u.values[k]) }
+        count += u.uses.len()
+    }
+    out.push_u32_le(count.to_u32())
+    for u in all { for x in u.uses { out.push_u32_le(x.target); out.push_u32_le(x.by) } }
+    let runs = std.bytes.Bytes.new()
+    let number: u32 = 0
+    for s in l.data {
+        let run: Vec<u32> = []
+        for k in 0..(s.size / 4).to_u64() + 1 {
+            let v = if k < (s.size / 4).to_u64() { std.bytes.load_u32_be(d, s.at + 4 * k) } else { 1 }
+            if k < (s.size / 4).to_u64() && has(l.sorted, v) { run.push(v); continue }
+            if run.is_empty() { continue }
+            number += 1
+            runs.push_u32_le(run.len().to_u32())
+            for x in run { runs.push_u32_le(x) }
+            run.clear()
+        }
+    }
+    out.push_u32_le(number)
+    out.push_bytes(runs.view_of())
+    out
+}
+
+/// One build of a library function: the shortest it may be cut to, its length, its varying words
+/// (first, last, mask, 1: sorted), where calls must be (word, mask), and its hash.
+struct Shape { least: u32, words: u32, runs: Vec<(u32, u32, u32, u32)>, calls: Vec<(u32, u32)>, digest: Span }
+
+fn read_shapes(mut r: Reader, d: [u8]) -> Vec<Shape> fails { BadJob } {
+    let out: Vec<Shape> = []
+    for _ in 0..r.count(d)? {
+        let s = Shape { least: r.u32(d)?, words: r.u32(d)?, runs: [], calls: [], digest: Span { at: 0, len: 0 } }
+        for _ in 0..r.count(d)? {
+            let x = (r.u32(d)?, r.u32(d)?, r.u32(d)?, r.u32(d)?)
+            if x.0 > x.1 || x.1 >= s.words { fail BadJob { at: r.at } }
+            s.runs.push(x)
+        }
+        for _ in 0..r.count(d)? {
+            let x = (r.u32(d)?, r.u32(d)?)
+            if x.0 >= s.words { fail BadJob { at: r.at } }
+            s.calls.push(x)
+        }
+        s.digest = r.blob(d)?
+        if s.digest.len != 16 { fail BadJob { at: r.at } }
+        out.push(s)
+    }
+    out
+}
+
+/// The `count` words from a on, when the first section that holds a holds them all.
+fn words_at(d: [u8], l: Library, a: u32, count: u32) -> Option<u64> {
+    for s in l.sects {
+        if a >= s.addr && a - s.addr < s.size {
+            if (a - s.addr).to_u64() + 4 * count.to_u64() > s.size.to_u64() { return .None }
+            return .Some(s.at + (a - s.addr).to_u64())
+        }
+    }
+    .None
+}
+
+/// A bit for each opcode whose immediate is (part of) an address: tools/sdk_find.py ADDR_IMM_OPS (test_same_library.py compares).
+const ADDRESS_IMMEDIATE: u64 = 0xFFFFFF0300C000
+
+/// An instruction without what differs between games (sdk_find.norm).
+fn norm(w: u32) -> u32 {
+    let op = w >> 26
+    if op == 18 { return w & 0xFC00_0003 }
+    if op == 16 { return w & 0xFFFF_0003 }
+    if ADDRESS_IMMEDIATE & 1u64 << op != 0 && ra(w) != 1 { return w & 0xFFFF_0000 }
+    w
+}
+
+/// The first 8 bytes of a function's fingerprint and the shapes it has; none when Python has to look itself.
+struct Print { known: bool, bytes: Vec<u8>, shapes: Vec<u32> }
+
+fn print_of(d: [u8], l: Library, shapes: Vec<Shape>, i: u64) -> Print {
+    let start = l.starts[i]
+    let out = Print { known: false, bytes: [0, 0, 0, 0, 0, 0, 0, 0], shapes: [] }
+    let n = (l.ends[i] - start) / 4
+    if (l.ends[i] - start) % 4 != 0 { return out }
+    if words_at(d, l, start, n) is .Some(at) {
+        out.known = true
+        let b = std.bytes.Bytes.with_capacity(4 * n.to_u64())
+        for k in 0..n.to_u64() { b.push_u32_be(norm(std.bytes.load_u32_be(d, at + 4 * k))) }
+        let h = std.crypto.sha1(b.view_of())
+        for k in 0..8 { out.bytes[k] = h[k] }
+        let m = n
+        if n >= 3 {
+            let last = std.bytes.load_u32_be(d, at + 4 * (n - 1).to_u64())
+            let before = std.bytes.load_u32_be(d, at + 4 * (n - 2).to_u64())
+            if (last == 0x4E80_0020 && (before == 0x4E80_0420 || (before >> 26 == 18 && !lk(before)))) || (last == 0x6000_0000 && before == 0x4C00_0064) { m = n - 1 }
+        }
+        for k in 0..shapes.len() {
+            let s: view Shape = shapes[k]
+            if s.least <= m && m <= s.words && has_shape(d, l, s, start) { out.shapes.push(k.to_u32()) }
+        }
+    }
+    out
+}
+
+fn has_shape(d: [u8], l: Library, s: Shape, start: u32) -> bool {
+    let .Some(at) = words_at(d, l, start, s.words) else { return false }
+    for c in s.calls { if std.bytes.load_u32_be(d, at + 4 * c.0.to_u64()) & c.1 != 0x4800_0001 { return false } }
+    let ws = Vec.with_capacity<u32>(s.words.to_u64())
+    for k in 0..s.words.to_u64() { ws.push(std.bytes.load_u32_be(d, at + 4 * k)) }
+    for x in s.runs {
+        for k in x.0.to_u64()..x.1.to_u64() + 1 { ws[k] = ws[k] & x.2 }
+        if x.3 != 0 {
+            let part: Vec<u32> = []
+            for k in x.0.to_u64()..x.1.to_u64() + 1 { part.push(ws[k]) }
+            part.sort()
+            for k in 0..part.len() { ws[x.0.to_u64() + k] = part[k] }
+        }
+    }
+    let b = std.bytes.Bytes.with_capacity(4 * ws.len())
+    for w in ws { b.push_u32_be(w) }
+    let h = std.crypto.sha256(b.view_of())
+    for k in 0..16 { if h[k] != d[s.digest.at + k] { return false } }
+    true
+}
+
+/// Result "RLP1": for each function 1 and its fingerprint, or 0 (Python's); then (function, shape) pairs.
+pub fn library_prints(d: [u8]) -> std.bytes.Bytes needs { std.tasks.Tasks } fails { BadJob } {
+    let r = Reader { at: 0 }
+    let l = read_library(mut r, d)?
+    let shapes = read_shapes(mut r, d)?
+    let items: Vec<u64> = []
+    for i in 0..l.starts.len() { items.push(i) }
+    let all = std.tasks.par_map_dynamic(items, 64) { i => print_of(d, l, shapes, i) }
+    let out = std.bytes.Bytes.new()
+    out.push_u32_le(0x31504C52)
+    let pairs: Vec<(u32, u32)> = []
+    for i in 0..all.len() {
+        out.push_u32_le(if all[i].known { 1 } else { 0 })
+        out.push_bytes(all[i].bytes)
+        for k in all[i].shapes { pairs.push((i.to_u32(), k)) }
+    }
+    out.push_u32_le(pairs.len().to_u32())
+    for p in pairs { out.push_u32_le(p.0); out.push_u32_le(p.1) }
+    out
+}

@@ -15,7 +15,9 @@ import json
 import pathlib
 import sys
 
-sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+sys.path[:0] = [str(pathlib.Path(__file__).resolve().parent), str(pathlib.Path(__file__).resolve().parents[1])]
+import blood_ps3  # noqa: E402  (the slow part in Blood; falls back to what is here)
+import blood_run  # noqa: E402
 import ppu_isa as isa  # noqa: E402
 import ps3_program  # noqa: E402
 
@@ -203,11 +205,15 @@ class Finder:
         return sorted(set(targets)) or None
 
     # ---- all of them
-    def find(self, gaps=True, more=()):
+    def add_starts(self, more):
         """more: addresses where code ran that an earlier translation didn't have. What isn't a place for code is passed over."""
         for a in more:
             if a % 4 == 0 and self.p.is_code(a):
                 self.tocs.setdefault(a, self.usual_toc)
+
+    def find(self, gaps=True, more=()):
+        """more: see add_starts."""
+        self.add_starts(more)
         starts = {a for a in self.tocs if self.p.is_code(a)}
         while True:
             self._explore_all(starts)
@@ -409,21 +415,52 @@ def write_function(f, start, starts, out):
     out.append("}")
 
 
-def translate(program, folder, per_file=500, gaps=True, more=()):
+def functions(program, per_file, gaps, more):
+    """(the Finder, the functions' starts in order, [the text of each per_file functions])"""
     f = Finder(program).find(gaps, more)
     starts = set(f.functions)
     order = sorted(starts)
+    texts = []
+    for k in range(0, len(order), per_file):
+        out = []
+        for a in order[k:k + per_file]:
+            write_function(f, a, starts, out)
+        texts.append("\n".join(out) + "\n")
+    return f, order, texts
+
+
+def functions_by_blood(program, per_file, gaps, more):
+    """The same from the Blood program (tools/blood_ps3.py), or None."""
+    f = Finder(program)
+    f.add_starts(more)
+    made = blood_ps3.translate(f, per_file, gaps, LONGEST, lambda: Finder(program).find(gaps, more))
+    if made is not None and blood_run.checking():
+        python = functions(program, per_file, gaps, more)
+        if python[1:] != made[1:] or summary(python[0]) != summary(made[0]):
+            sys.exit(f"lifters differ: {different(python, made)}")
+    return made
+
+
+def different(python, made):
+    """Where two results of functions() begin to differ."""
+    for k, (x, y) in enumerate(zip(python[2], made[2])):
+        x, y = x.split("\n"), y.split("\n")
+        for n, (one, other) in enumerate(zip(x, y)):
+            if one != other:
+                return f"file {k}, line {n + 1}\n--- python\n" + "\n".join(x[max(0, n - 5):n + 2]) + "\n--- blood\n" + "\n".join(y[max(0, n - 5):n + 2])
+    return f"{len(python[1])} and {len(made[1])} functions, {summary(python[0])} and {summary(made[0])}"
+
+
+def translate(program, folder, per_file=500, gaps=True, more=()):
+    f, order, texts = functions_by_blood(program, per_file, gaps, more) or functions(program, per_file, gaps, more)
     folder.mkdir(parents=True, exist_ok=True)
     head = "// Made by tools/ps3/ppu_translate.py from a program on this machine. Contains that program: not to be passed on.\n"
     names = "".join(f"void ppu_{a:08X}(ps3::Ppu& c);\n" for a in order)
     (folder / "ppu_functions.h").write_text(f'{head}#pragma once\n#include "ppu_run.h"\n{names}', encoding="utf-8")
     files = []
-    for k in range(0, len(order), per_file):
-        out = [head + '#include "ppu_functions.h"']
-        for a in order[k:k + per_file]:
-            write_function(f, a, starts, out)
-        files.append(folder / f"ppu_code_{k // per_file}.cpp")
-        files[-1].write_text("\n".join(out) + "\n", encoding="utf-8")
+    for k, text in enumerate(texts):
+        files.append(folder / f"ppu_code_{k}.cpp")
+        files[-1].write_text(f'{head}#include "ppu_functions.h"\n{text}', encoding="utf-8")
     entries = "".join(f"    {{ 0x{a:08X}u, ppu_{a:08X} }},\n" for a in order)
     files.append(folder / "ppu_table.cpp")
     files[-1].write_text(f'{head}#include "ppu_functions.h"\nextern const ps3::PpuFunctionEntry g_translated[] = {{\n{entries}}};\n'
@@ -432,6 +469,8 @@ def translate(program, folder, per_file=500, gaps=True, more=()):
 
 
 def summary(f):
+    if isinstance(f, blood_ps3.Found):
+        return f.summary
     code = set()
     for c in f.functions.values():
         code.update(c)

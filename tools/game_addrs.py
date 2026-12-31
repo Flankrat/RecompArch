@@ -23,6 +23,7 @@ import re
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))   # (tools/ importable)
+import pool                                                # noqa: E402
 import region_map                                          # noqa: E402
 from regions import REFERENCE, REGIONS, ROOT, Executable   # noqa: E402
 from game_config import CONFIG, GAME, game_file            # noqa: E402
@@ -268,9 +269,16 @@ def same_code_as_main(tgt, rows, found):
 
 
 def exec_column(r, rows):
+    """exec_search's addresses for every row, 0 for what it didn't find."""
+    found = exec_search(r, rows)
+    print(f'{r.game_id}: {sum(1 for n, *_ in rows if found.get(n))} of {len(rows)} addresses (SDK functions)')
+    return {name: found.get(name, 0) for name, *_ in rows}
+
+
+def exec_search(r, rows):
     """A release's other program (tools/regions.py Executable): the SDK functions and the
     exception table found in its DOL by tools/sdk_find.py (by comparing with the games that
-    have a recipe), the rest 0. Saved in out/<id>/sdk_addrs.json with the DOL's SHA-1, so it
+    have a recipe): {name: address}. Saved in out/<id>/sdk_addrs.json with the DOL's SHA-1, so it
     is looked up once per DOL."""
     import hashlib
     import json
@@ -295,8 +303,7 @@ def exec_column(r, rows):
         with open(cache, 'w') as fp:
             json.dump({'dol_sha1': sha, 'version': EXEC_SDK_VERSION,
                        'addrs': {k: f'{v:08X}' for k, v in found.items()}}, fp, indent=1)
-    print(f'{r.game_id}: {sum(1 for n, *_ in rows if found.get(n))} of {len(rows)} addresses (SDK functions)')
-    return {name: found.get(name, 0) for name, *_ in rows}
+    return found
 
 
 def pattern_column(r):
@@ -333,6 +340,14 @@ def pattern_column(r):
     return found
 
 
+def search_program(game_id):
+    """The searches main() asks for in one of the disc's programs, whose answers they keep in out/<id>/ (pool.each)."""
+    r = next(r for r in REGIONS if r.game_id == game_id)
+    if isinstance(r, Executable):
+        exec_search(r, read_list())
+    pattern_column(r)
+
+
 def main():
     if any(a in ('-h', '--help') for a in sys.argv[1:]):
         print(__doc__)
@@ -342,6 +357,7 @@ def main():
     # one {name: address} per release, REGIONS order; the reference one is the file itself
     cols = [{name: addr for name, _, addr, _ in rows}]
     errors = []
+    pool.each(search_program, [r.game_id for r in REGIONS if r.data_dir() and os.path.exists(r.out('functions.json'))])
     for i, r in enumerate(REGIONS[1:], 1):
         if isinstance(r, Executable):
             # another program on the disc: its SDK functions, found in its own code

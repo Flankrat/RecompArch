@@ -1,0 +1,586 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Finding SuperH code (tools/superh/flow.py, which says what each rule is for): the reference is the Python one.
+namespace superh
+
+/// What a register is known to hold.
+@derive(Copy)
+struct Val { kind: u8, size: u8, signed: bool, shift: u32, base: u32, add: u32 }
+
+const V_NOTHING: u8 = 0
+const V_NUMBER: u8 = 1 // base
+const V_TABLE: u8 = 2 // a value read from a table at base, then << shift and + add
+const V_INDEX: u8 = 3 // base + something unknown
+
+const NOTHING: Val = Val { kind: 0, size: 0, signed: false, shift: 0, base: 0, add: 0 }
+
+fn number(v: u32) -> Val { Val { kind: V_NUMBER, size: 0, signed: false, shift: 0, base: v, add: 0 } }
+
+@inline
+fn same(a: Val, b: Val) -> bool {
+    a.kind == b.kind && a.base == b.base && a.size == b.size && a.signed == b.signed && a.shift == b.shift && a.add == b.add
+}
+
+/// A place to go on from; limit FAR: none.
+@derive(Copy)
+struct State { regs: [Val; 16], limit: u64 }
+
+/// What a walk knows of an address: its word (NONE: not reached as an instruction), the state + 1 it was entered
+/// with (0: nothing jumps here).
+@derive(Copy)
+struct Node { pc: u32, word: u32, seen: u32 }
+
+@derive(Copy)
+pub struct Block { start: u32, end: u32, count: u32 }
+
+/// flow.Function. The sets are in the order Python would have filled them in.
+pub struct Func {
+    start: u32, first: u64, end: u64, blocks: Vec<Block>, calls: Vec<u32>, tails: Vec<u32>, unknown: Vec<u32>,
+    switches: Vec<(u32, Vec<u32>)>,
+    /// calls | tails as Python's set goes through them
+    next: Vec<u32>,
+    /// the jump targets it asked about ("is it a known function?") with the answers
+    asked: Vec<(u32, bool)>,
+}
+
+pub struct Finder {
+    known: Set<u32>, funcs: Vec<Func>, last: Map<u32, u64>,
+    /// by byte of the program: the node there, when that one says so too
+    slot: Vec<u32>, nodes: Vec<Node>, away: Map<u32, u32>,
+    states: Vec<State>, work: Vec<(u64, State)>,
+    /// every set whose order was used (Finder.used), for the bridge to check
+    orders: Vec<u32>,
+}
+
+/// The node of pc, made when there is none.
+fn Finder.node(mut f: Finder, p: Prog, pc: u64) -> u64 {
+    let found = f.peek(p, pc)
+    if found != FAR { return found }
+    let i = f.nodes.len()
+    f.nodes.push(Node { pc: pc.to_u32(), word: NONE, seen: 0 })
+    let k = p.index(pc)
+    if k == FAR { f.away.insert(pc.to_u32(), i.to_u32()) } else { f.slot[k] = i.to_u32() }
+    i
+}
+
+fn Finder.peek(f: Finder, p: Prog, pc: u64) -> u64 {
+    let k = p.index(pc)
+    if k == FAR {
+        if f.away.is_empty() { return FAR }
+        return if f.away.get_view(pc.to_u32()) is .Some(i) { i.to_u64() } else { FAR }
+    }
+    let i = f.slot[k].to_u64()
+    if i < f.nodes.len() && f.nodes[i].pc.to_u64() == pc { i } else { FAR }
+}
+
+fn Finder.is_seen(f: Finder, p: Prog, pc: u64) -> bool {
+    let i = f.peek(p, pc)
+    i != FAR && f.nodes[i].seen != 0
+}
+
+/// The word of the instruction a walk found at pc, or NONE.
+fn Finder.code(f: Finder, p: Prog, pc: u64) -> u32 {
+    let i = f.peek(p, pc)
+    if i == FAR { NONE } else { f.nodes[i].word }
+}
+
+/// What the registers hold after x (_track).
+fn track(mut regs: [Val; 16], p: Prog, d: [u8], x: Insn, pc: u64) {
+    let n = x.n.to_u64()
+    let m = x.m.to_u64()
+    let to = n
+    let new = NOTHING
+    match KIND[x.row] {
+        K_NONE | K_HI | K_HS | K_BRAF => {},
+        K_MOV_IMM => new = number(sign(x.i, 8)),
+        K_LITERAL => {
+            let v = p.read(d, literal(x, pc), SIZE[x.row].to_u64())
+            if v != FAR { new = number(if SIZE[x.row] == 2 { sign(v.to_u32(), 16) } else { v.to_u32() }) }
+        }
+        K_MOVA => { to = 0; new = number((((pc + 4) & ~3u64) + x.d.to_u64() * 4).to_u32()) }
+        K_MOV => new = regs[m],
+        K_INDEXED => {
+            let base = if regs[0].kind == V_NUMBER { regs[0] } else { regs[m] }
+            if base.kind == V_NUMBER { new = table(base.base, SIZE[x.row]) }
+        }
+        K_LOAD => if regs[m].kind == V_INDEX { new = table(regs[m].base, SIZE[x.row]) },
+        K_EXTU => if regs[m].kind == V_TABLE && regs[m].size == SIZE[x.row] { new = regs[m]; new.signed = false },
+        K_SHLL | K_SHLL2 => if regs[n].kind == V_TABLE && regs[n].add == 0 {
+            new = regs[n]
+            new.shift += if KIND[x.row] == K_SHLL { 1 } else { 2 }
+        },
+        K_ADD_IMM => if regs[n].kind == V_NUMBER { new = number(regs[n].base.wrapping_add(sign(x.i, 8))) },
+        _ => {
+            let a = regs[n]
+            let b = regs[m]
+            if a.kind == V_TABLE && n == m && a.add == 0 {
+                new = a
+                new.shift += 1
+            } else if a.kind == V_NUMBER && b.kind == V_NUMBER {
+                new = number(a.base.wrapping_add(b.base))
+            } else if a.kind == V_TABLE && b.kind == V_NUMBER {
+                new = a
+                new.add = a.add.wrapping_add(b.base)
+            } else if b.kind == V_TABLE && a.kind == V_NUMBER {
+                new = b
+                new.add = b.add.wrapping_add(a.base)
+            } else if (a.kind == V_NUMBER) != (b.kind == V_NUMBER) {
+                new = number(if a.kind == V_NUMBER { a.base } else { b.base })
+                new.kind = V_INDEX
+            }
+        }
+    }
+    let written = WRITES[x.row]
+    if written & 1 != 0 { regs[n] = NOTHING }
+    if written & 2 != 0 { regs[m] = NOTHING }
+    if written & 4 != 0 { regs[0] = NOTHING }
+    if written & 8 != 0 { regs[15] = NOTHING }
+    if p.sh4 && x.has(F_SR) { for k in 0u64..8 { regs[k] = NOTHING } }
+    if new.kind != V_NOTHING { regs[to] = new }
+}
+
+fn table(base: u32, size: u8) -> Val { Val { kind: V_TABLE, size, signed: size < 4, shift: 0, base, add: 0 } }
+
+/// Where a mov.w or mov.l @(disp,PC) reads.
+fn literal(x: Insn, pc: u64) -> u64 {
+    if SIZE[x.row] == 4 { ((pc + 4) & ~3u64) + x.d.to_u64() * 4 } else { pc + 4 + x.d.to_u64() * 2 }
+}
+
+/// The addresses a switch can go to; none when it is no table (_switch_targets).
+fn switch_targets(p: Prog, d: [u8], t: Val, origin: u64, limit: u64) -> Vec<u32> {
+    let targets: Vec<u32> = []
+    let end: u64 = 0xFFFF_FFFF
+    let size = t.size.to_u64()
+    let k: u64 = 0
+    while k < (if limit == FAR { 1024 } else { limit }) {
+        let at = t.base.to_u64() + k * size
+        if limit == FAR && at >= end { break }
+        let v = p.read(d, at, size)
+        if v == FAR { break }
+        let x = v.to_u32()
+        if t.signed { x = sign(x, t.size.to_u32() * 8) }
+        let to = (if t.shift < 32 { x << t.shift } else { 0 }).wrapping_add(t.add).wrapping_add(origin.to_u32())
+        if to & 1 != 0 || p.read(d, to.to_u64(), 2) == FAR {
+            if limit != FAR { return [] }
+            break
+        }
+        targets.push(to)
+        if to > t.base && to.to_u64() < end { end = to.to_u64() }
+        k += 1
+    }
+    targets
+}
+
+fn note(mut list: Vec<u32>, mut have: Set<u32>, v: u64) { if have.insert(v.to_u32()) { list.push(v.to_u32()) } }
+
+/// Everything reached from start without a call (_walk).
+fn Finder.walk(mut f: Finder, p: Prog, d: [u8], start: u32) -> Func {
+    let out = Func { start, first: start.to_u64(), end: start.to_u64(), blocks: [], calls: [], tails: [], unknown: [], switches: [], next: [], asked: [] }
+    let calls: Set<u32> = Set.new()
+    let tails: Set<u32> = Set.new()
+    let unknown: Set<u32> = Set.new()
+    f.nodes.clear()
+    f.states.clear()
+    f.away = Map.new()
+    f.work.clear()
+    f.work.push((start.to_u64(), State { regs: [NOTHING; 16], limit: FAR }))
+    let leaders: Vec<u32> = [start]
+    let switched: Map<u32, u64> = Map.new()
+    while f.work.len() > 0 {
+        let item = f.work[f.work.len() - 1]
+        f.work.truncate(f.work.len() - 1)
+        let pc = item.0
+        let s = item.1
+        let entered = f.node(p, pc)
+        let old = f.nodes[entered].seen
+        if old != 0 {
+            // keep only what every way in agrees on; go again if that is less
+            let before = f.states[(old - 1).to_u64()]
+            let less = false
+            for k in 0u64..16 {
+                if !same(before.regs[k], s.regs[k]) {
+                    s.regs[k] = NOTHING
+                    if before.regs[k].kind != V_NOTHING { less = true }
+                }
+            }
+            if s.limit != before.limit { s.limit = FAR; if before.limit != FAR { less = true } }
+            if !less { continue }
+            f.states[(old - 1).to_u64()] = s
+        } else {
+            f.states.push(s)
+            f.nodes[entered].seen = f.states.len().to_u32()
+            leaders.push(pc.to_u32())
+        }
+        let here = entered
+        loop {
+            let word = p.word(d, pc)
+            if word == NONE { break }
+            let x = p.decode(word)
+            f.nodes[here].word = word
+            if pc < out.first { out.first = pc }
+            if pc + 2 > out.end { out.end = pc + 2 }
+            if x.row == 0 { break }
+            let kind = KIND[x.row]
+            if kind == K_LITERAL { // its literal belongs to it
+                let behind = literal(x, pc) + SIZE[x.row].to_u64()
+                if behind > out.end { out.end = behind }
+            }
+            let held = s.regs[x.m.to_u64()]
+            if (kind == K_HI || kind == K_HS) && held.kind == V_NUMBER {
+                s.limit = held.base.to_u64() + (if kind == K_HI { 1 } else { 0 })
+            }
+            let flow = x.flow()
+            if flow == FLOW_SEQ {
+                track(mut s.regs, p, d, x, pc)
+                pc += 2
+                if f.is_seen(p, pc) || x.has(F_SR) {
+                    f.work.push((pc, s))
+                    break
+                }
+                here = f.node(p, pc)
+                continue
+            }
+            let delayed = x.has(F_DELAYED)
+            let after = pc + (if delayed { 4 } else { 2 })
+            if delayed {
+                let w = p.word(d, pc + 2)
+                if w == NONE { break }
+                let slot = f.node(p, pc + 2)
+                f.nodes[slot].word = w
+                if pc + 4 > out.end { out.end = pc + 4 }
+                let y = p.decode(w)
+                if y.row != 0 && y.flow() == FLOW_SEQ { track(mut s.regs, p, d, y, pc + 2) }
+            }
+            let target = branch_target(x, pc)
+            let is_switch = switched.contains(pc.to_u32())
+            if flow == FLOW_JUMPR || flow == FLOW_CALLR {
+                let origin = if kind == K_BRAF { pc + 4 } else { 0 }
+                if held.kind == V_NUMBER {
+                    target = held.base.wrapping_add(origin.to_u32()).to_u64()
+                } else if held.kind == V_TABLE && flow == FLOW_JUMPR {
+                    let targets = switch_targets(p, d, held, origin, s.limit)
+                    if !targets.is_empty() {
+                        is_switch = true
+                        let base = held.base.to_u64()
+                        if base < out.first { out.first = base }
+                        let behind = base + targets.len() * held.size.to_u64()
+                        if behind > out.end { out.end = behind }
+                        let order = set_order(targets)
+                        f.used(targets, [], false, order)
+                        for t in order { f.work.push((t.to_u64(), State { regs: s.regs, limit: FAR })) }
+                        if switched.get_view(pc.to_u32()) is .Some(k) { out.switches[k].1 = targets } else {
+                            switched.insert(pc.to_u32(), out.switches.len())
+                            out.switches.push((pc.to_u32(), targets))
+                        }
+                    }
+                }
+            }
+            let kept = State { regs: s.regs, limit: FAR } // a call may change R0-R7
+            for k in 0u64..8 { kept.regs[k] = NOTHING }
+            if flow == FLOW_CALL || flow == FLOW_CALLR {
+                if target == FAR { note(mut out.unknown, mut unknown, pc) } else { note(mut out.calls, mut calls, target) }
+                f.work.push((after, kept))
+            } else if flow == FLOW_COND {
+                f.work.push((after, s))
+                f.work.push((target, s))
+            } else if flow == FLOW_JUMP || flow == FLOW_JUMPR {
+                if target != FAR {
+                    let is_known = f.known.contains(target.to_u32())
+                    out.asked.push((target.to_u32(), is_known))
+                    let from = start.to_u64()
+                    if (is_known && target != from) || (flow == FLOW_JUMPR && !(from <= target && target < from + 0x10000)) {
+                        note(mut out.tails, mut tails, target)
+                    } else {
+                        f.work.push((target, s))
+                    }
+                } else if !is_switch {
+                    note(mut out.unknown, mut unknown, pc)
+                }
+            } else if flow == FLOW_TRAP || flow == FLOW_STOP {
+                f.work.push((after, kept))
+            }
+            break
+        }
+    }
+    f.cut(p, mut leaders, mut out)
+    out.next = union_order(out.calls, out.tails)
+    f.used(out.calls, out.tails, true, out.next)
+    out
+}
+
+/// Reports the order a set of more than one number was used in: set(a), or set(a) | set(b).
+fn Finder.used(mut f: Finder, a: Vec<u32>, b: Vec<u32>, both: bool, order: Vec<u32>) {
+    if a.len() + b.len() < 2 { return }
+    f.orders.push(a.len().to_u32())
+    f.orders.push(if both { b.len().to_u32() } else { NONE })
+    f.orders.push(order.len().to_u32())
+    f.orders.append_copy(a)
+    f.orders.append_copy(b)
+    f.orders.append_copy(order)
+}
+
+/// Cuts a walk's code into blocks at every address something jumps to.
+fn Finder.cut(f: Finder, p: Prog, mut leaders: Vec<u32>, mut out: Func) {
+    leaders.sort()
+    let before = FAR
+    for leader in leaders {
+        let from = leader.to_u64()
+        if from == before { continue }
+        before = from
+        let pc = from
+        let count: u32 = 0
+        loop {
+            let word = f.code(p, pc)
+            if word == NONE { break }
+            count += 1
+            pc += 2
+            let x = p.decode(word)
+            if x.row == 0 { break }
+            if x.flow() != FLOW_SEQ {
+                if x.has(F_DELAYED) {
+                    if f.code(p, pc) == NONE { count -= 1; break }
+                    count += 1
+                    pc += 2
+                }
+                break
+            }
+            if f.is_seen(p, pc) { break }
+        }
+        if count != 0 { out.blocks.push(Block { start: leader, end: pc.to_u32(), count }) }
+    }
+}
+
+/// flow.find: the numbers of the functions in f.funcs, in the order they are found.
+pub fn Finder.find(mut f: Finder, p: Prog, d: [u8], entries: Vec<u32>) -> Vec<u64> {
+    f.known = Set.new()
+    for e in entries { f.known.insert(e) }
+    let todo: Vec<u32> = f.known.items_view().to_vec()
+    todo.sort()
+    let out: Vec<u64> = []
+    let done: Set<u32> = Set.new()
+    while todo.len() > 0 {
+        let start = todo[todo.len() - 1]
+        todo.truncate(todo.len() - 1)
+        if done.contains(start) || start & 1 != 0 || p.word(d, start.to_u64()) == NONE { continue }
+        let i = FAR
+        // (a function looked at before with the same answers comes out the same)
+        if f.last.get_view(start) is .Some(k) {
+            i = k
+            for q in f.funcs[i].asked { if f.known.contains(q.0) != q.1 { i = FAR; break } }
+        }
+        if i == FAR {
+            i = f.funcs.len()
+            let made = f.walk(p, d, start)
+            f.funcs.push(made)
+            f.last.insert(start, i)
+        }
+        done.insert(start)
+        out.push(i)
+        for t in f.funcs[i].next { if f.known.insert(t) { todo.push(t) } }
+    }
+    out
+}
+
+// ---- pointers in the data ----
+
+/// Marks everything that leads to a goal, the goals included.
+fn leading_to(goals: Vec<u32>, first_in: Vec<u32>, next_in: Vec<u32>, edges: Vec<(u32, u32)>, size: u64) -> Vec<bool> {
+    let seen = Vec.filled(size, false)
+    let work: Vec<u32> = []
+    for g in goals { if !seen[g.to_u64()] { seen[g.to_u64()] = true; work.push(g) } }
+    while work.len() > 0 {
+        let g = work[work.len() - 1]
+        work.truncate(work.len() - 1)
+        let e = first_in[g.to_u64()]
+        while e != 0 {
+            let from = edges[(e - 1).to_u64()].0
+            if !seen[from.to_u64()] { seen[from.to_u64()] = true; work.push(from) }
+            e = next_in[(e - 1).to_u64()]
+        }
+    }
+    seen
+}
+
+/// flow.pointers for [first, last): addresses of functions only words in the data name. The program's `starts` are
+/// known functions. Addresses are kept relative to first; one outside the range leads nowhere.
+pub fn pointers(p: Prog, d: [u8], first: u64, last: u64, funcs: Vec<Func>, found: Vec<u64>) -> Vec<u32> {
+    let size = last - first
+    let inside = Vec.filled(size, false)
+    let starts: Set<u32> = Set.new()
+    for i in found {
+        starts.insert(funcs[i].start)
+        for b in funcs[i].blocks {
+            for k in 0..b.count {
+                let pc = b.start.to_u64() + 2 * k.to_u64()
+                if first <= pc && pc < last { inside[pc - first] = true }
+            }
+        }
+    }
+    let wanted: Vec<u32> = []
+    let is_wanted = Vec.filled(size, false)
+    let place = (first + 3) & ~3u64
+    while place + 3 < last {
+        let v = p.read(d, place, 4)
+        if v != FAR && v & 1 == 0 && first <= v && v < last && !inside[v - first] && !is_wanted[v - first] {
+            is_wanted[v - first] = true
+            wanted.push((v - first).to_u32())
+        }
+        place += 4
+    }
+    // everything they lead to
+    let after: Vec<(u32, u32)> = Vec.filled(size, (NONE, NONE)) // (NONE: nothing)
+    let looked = Vec.filled(size, false)
+    let runs_into = Vec.filled(size, false)
+    let wrong: Vec<u32> = []
+    let ends: Vec<u32> = []
+    let work = wanted.clone()
+    while work.len() > 0 {
+        let at = work[work.len() - 1]
+        work.truncate(work.len() - 1)
+        let k = at.to_u64()
+        if looked[k] { continue }
+        looked[k] = true
+        let pc = first + k
+        let word = if pc + 2 <= last { p.word(d, pc) } else { NONE }
+        let x = if word == NONE { p.none() } else { p.decode(word) }
+        if x.row == 0 { wrong.push(at); continue }
+        if KIND[x.row] == K_LITERAL && literal(x, pc) + SIZE[x.row].to_u64() > last { wrong.push(at) }
+        let delayed = x.has(F_DELAYED)
+        if delayed {
+            let slot = if pc + 4 <= last { p.word(d, pc + 2) } else { NONE }
+            if slot == NONE || p.decode(slot).row == 0 { wrong.push(at); continue }
+        }
+        let follows = pc + (if delayed { 4 } else { 2 })
+        let target = branch_target(x, pc)
+        let flow = x.flow()
+        let goes: [u64; 2] = [FAR, FAR]
+        if flow == FLOW_RET || flow == FLOW_JUMPR || (flow == FLOW_JUMP && starts.contains(target.to_u32())) {
+            ends.push(at)
+        } else if flow == FLOW_JUMP {
+            goes[0] = target
+        } else {
+            goes[0] = follows
+            if flow == FLOW_COND { goes[1] = target }
+            if follows < last { runs_into[follows - first] = true }
+        }
+        let to: [u32; 2] = [NONE, NONE]
+        for side in 0u64..2 {
+            if goes[side] == FAR { continue }
+            if goes[side] < first || goes[side] >= last { wrong.push(at); continue }
+            to[side] = (goes[side] - first).to_u32()
+            work.push(to[side])
+        }
+        after[k] = (to[0], to[1])
+    }
+    let edges: Vec<(u32, u32)> = [] // (from, to), and for every address the list of those that lead to it
+    let first_in: Vec<u32> = Vec.filled(size, 0)
+    let next_in: Vec<u32> = []
+    for k in 0..size {
+        if !looked[k] { continue }
+        for side in 0u64..2 {
+            let to = if side == 0 { after[k].0 } else { after[k].1 }
+            if to == NONE { continue }
+            edges.push((k.to_u32(), to))
+            next_in.push(first_in[to.to_u64()])
+            first_in[to.to_u64()] = edges.len().to_u32()
+        }
+    }
+    let good = leading_to(ends, first_in, next_in, edges, size)
+    let bad = leading_to(wrong, first_in, next_in, edges, size)
+    let out: Vec<u32> = []
+    let left: i64 = 65536 + 2 * size.to_i64() // instructions find() may write more than once
+    wanted.sort()
+    let seen: Vec<u32> = Vec.filled(size, 0) // (by which one, + 1)
+    for at in wanted {
+        let k = at.to_u64()
+        if !good[k] || bad[k] || (left <= 0 && runs_into[k]) { continue }
+        out.push((first + k).to_u32())
+        let mark = out.len().to_u32()
+        seen[k] = mark
+        work.clear()
+        work.push(at)
+        while work.len() > 0 && left > 0 {
+            left -= 1
+            let from = work[work.len() - 1].to_u64()
+            work.truncate(work.len() - 1)
+            for side in 0u64..2 {
+                let to = if side == 0 { after[from].0 } else { after[from].1 }
+                if to != NONE && seen[to.to_u64()] != mark { seen[to.to_u64()] = mark; work.push(to) }
+            }
+        }
+    }
+    out
+}
+
+fn Prog.none(_p: Prog) -> Insn { Insn { row: 0, n: 0, m: 0, i: 0, d: 0 } }
+
+// ---- the command ----
+
+/// The Dreamcast's search (program._all): every pointer round adds what isn't found yet, till nothing new comes.
+/// The Saturn's (saturn_sh2.find): till no pointer is new.
+fn search(mut f: Finder, p: Prog, d: [u8], entries: Vec<u32>) -> Vec<u64> {
+    let known: Set<u32> = Set.new()
+    for e in entries { known.insert(e) }
+    let found = f.find(p, d, entries)
+    loop {
+        let starts: Set<u32> = Set.new()
+        if p.sh4 { for i in found { starts.insert(f.funcs[i].start) } }
+        let news = false
+        for s in p.parts {
+            if s.end == s.addr { continue }
+            for a in pointers(p, d, s.addr, s.end, f.funcs, found) {
+                if p.sh4 { if !starts.contains(a) { news = true; known.insert(a) } } else if known.insert(a) { news = true }
+            }
+        }
+        if !news { return found }
+        let size = found.len()
+        found = f.find(p, d, known.items_view().to_vec())
+        if p.sh4 && found.len() == size { return found }
+    }
+}
+
+const FIND: u32 = 0x31464853 // "SHF1"
+const RESULT: u32 = 0x31524853 // "SHR1"
+
+/// A job: the program and the entries. The result, all 32-bit numbers: the functions (numbers of everything first),
+/// then every order of a set that was used.
+pub fn find_job(d: [u8]) -> std.bytes.Bytes fails { lift.BadJob } {
+    let r = lift.Reader { at: 0 }
+    if r.u32(d)? != FIND { fail lift.BadJob { at: 0 } }
+    let p = read_prog(mut r, d)?
+    let entries = r.list(d)?
+    if r.at != d.len() { fail lift.BadJob { at: r.at } }
+    let f = Finder {
+        known: Set.new(), funcs: [], last: Map.new(), slot: Vec.filled(p.size, 0), nodes: [], away: Map.new(), states: [], work: [], orders: [],
+    }
+    let found = search(mut f, p, d, entries)
+    let out = std.bytes.Bytes.with_capacity(65536)
+    out.push_u32_le(RESULT)
+    out.push_u32_le(found.len().to_u32())
+    for i in found {
+        let x: view Func = f.funcs[i]
+        for v in [x.start, x.first.to_u32(), x.end.to_u32(), x.blocks.len().to_u32(), x.calls.len().to_u32(), x.tails.len().to_u32(),
+                  x.unknown.len().to_u32(), x.switches.len().to_u32()] { out.push_u32_le(v) }
+        for b in x.blocks { out.push_u32_le(b.start); out.push_u32_le(b.end); out.push_u32_le(b.count) }
+        for v in x.calls { out.push_u32_le(v) }
+        for v in x.tails { out.push_u32_le(v) }
+        for v in x.unknown { out.push_u32_le(v) }
+        for s in x.switches {
+            out.push_u32_le(s.0)
+            out.push_u32_le(s.1.len().to_u32())
+            for v in s.1 { out.push_u32_le(v) }
+        }
+    }
+    out.push_u32_le(f.orders.len().to_u32())
+    for v in f.orders { out.push_u32_le(v) }
+    out
+}
+
+/// The program's commands for SuperH code: tools/blood_superh.py starts them.
+pub fn run(what: str, job: [u8]) -> std.bytes.Bytes needs { std.tasks.Tasks } fails { lift.BadJob } {
+    match what {
+        "sh-find" => find_job(job)?,
+        "sh-dreamcast" => dreamcast_job(job)?,
+        "sh-saturn" => saturn_job(job)?,
+        _ => fail lift.BadJob { at: 0 },
+    }
+}

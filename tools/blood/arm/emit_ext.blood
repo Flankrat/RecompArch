@@ -1,0 +1,324 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// The C of what later processors added: emit() of tools/arm/v5te.py, v6k.py, v7a.py and neon.py.
+namespace arm
+
+fn half_word(i: Insn) -> str { hex_wide(i.word.to_u64(), i.size.to_u64() * 2) }
+/// {pc:08x}
+fn plain8(v: i64) -> str { hex_wide(v.to_u64(), 8) }
+
+// ------------------------------------------------------------------------------------------- v5te.py
+
+/// A register as v5te.py writes it: r15 reads as the address two instructions on.
+fn r5(s: Site, n: u8) -> str { if n == PC { "0x${plain8(s.pc + 2 * s.i.size.to_i64() & 0xFFFF_FFFF)}u" } else { "ARM_R($n)" } }
+
+fn emit_v5(s: Site, mut out: Vec<str>) fails { Refuse } {
+    let i = s.i
+    let pc = s.pc
+    let bx = if i.v5 & V5_X != 0 { "1" } else { "0" }
+    let by = if i.v5 & V5_Y != 0 { "1" } else { "0" }
+    match i.op {
+        OP_CLZ => out.push("ARM_R(${i.rd}) = arm_clz(${r5(s, i.rm)});"),
+        OP_QADD | OP_QSUB | OP_QDADD | OP_QDSUB => {
+            let name = match i.op { OP_QADD => "qadd", OP_QSUB => "qsub", OP_QDADD => "qdadd", _ => "qdsub" }
+            out.push("{ int q = 0; ARM_R(${i.rd}) = arm_$name(${r5(s, i.rm)}, ${r5(s, i.rn)}, &q); if (q) ARM_SET_Q(); }")
+        }
+        OP_SMUL => out.push("ARM_R(${i.rd}) = arm_smulxy(${r5(s, i.rm)}, ${r5(s, i.rs)}, $bx, $by);"),
+        OP_SMULW => out.push("ARM_R(${i.rd}) = arm_smulwy(${r5(s, i.rm)}, ${r5(s, i.rs)}, $by);"),
+        OP_SMLA | OP_SMLAW => {
+            let product = if i.op == OP_SMLA { "arm_smulxy(${r5(s, i.rm)}, ${r5(s, i.rs)}, $bx, $by)" } else { "arm_smulwy(${r5(s, i.rm)}, ${r5(s, i.rs)}, $by)" }
+            out.push("{ int q = 0; ARM_R(${i.rd}) = arm_add_note($product, ${r5(s, i.rn)}, &q); if (q) ARM_SET_Q(); }")
+        }
+        OP_SMLAL16 => out.push("{ const uint64_t v = arm_smlalxy(${r5(s, i.rn)}, ${r5(s, i.rd)}, ${r5(s, i.rm)}, ${r5(s, i.rs)}, $bx, $by); ARM_R(${i.rn}) = (uint32_t)v; ARM_R(${i.rd}) = (uint32_t)(v >> 32); }"),
+        OP_LDRD | OP_STRD => {
+            let base = r5(s, i.rn)
+            let offset = if i.rm == NO { "${i.imm}u" } else { r5(s, i.rm) }
+            out.push("{ const uint32_t n = $base ${if i.v5 & V5_UP != 0 { "+" } else { "-" }} $offset;")
+            out.push("  const uint32_t a = ${if i.v5 & V5_PRE != 0 { "n" } else { base }};")
+            let keep = if i.v5 & V5_WRITEBACK != 0 && i.rn != PC { " ARM_R(${i.rn}) = n;" } else { "" }
+            if i.op == OP_LDRD {
+                out.push("  const uint32_t lo = ARM_LD32(a, 0); const uint32_t hi = ARM_LD32(a + 4u, 1);")
+                out.push(" $keep ARM_R(${i.rd}) = lo; ARM_R(${i.rd + 1}) = hi; }")
+            } else {
+                out.push("  const uint32_t lo = ${r5(s, i.rd)}, hi = ${r5(s, i.rd + 1)};")
+                out.push(" $keep ARM_ST32(a, lo, 0); ARM_ST32(a + 4u, hi, 1); }")
+            }
+        }
+        OP_PLD => out.push("/* pld: a hint to the cache */"),
+        OP_BKPT | OP_COP2 | OP_UNDEF => out.push("ARM_UNDEF(0x${half_word(i)}u, 0x${plain8(pc & 0xFFFF_FFFF)}u);"),
+        _ => fail Refuse { at: pc },                // (BLX: written as the calls they are)
+    }
+}
+
+// -------------------------------------------------------------------------------------------- v6k.py
+
+fn shifted_text(i: Insn) -> str {
+    if !i.shifted() { return "ARM_R(${i.rm})" }
+    if i.shift == SH_LSL { "ARM_R(${i.rm}) << ${i.amount}" } else { "(uint32_t)((int32_t)ARM_R(${i.rm}) >> ${std.num.min(i.amount, 31)})" }
+}
+
+fn emit_v6(s: Site, mut out: Vec<str>) fails { Refuse } {
+    let i = s.i
+    let d = i.rd
+    let n = i.rn
+    let m = i.rm
+    let at = plain8(s.pc)
+    match i.op {
+        OP_UNDEF => out.push("ARM_UNDEF(0x${half_word(i)}u, 0x${at}u);"),
+        OP_CLREX => out.push("ARM_EXCL_CLEAR();"),
+        OP_CPS => out.push("/* cps: does nothing in user mode */"),
+        OP_SETEND => out.push(if i.imm != 0 { "ARM_UNDEF(0x${half_word(i)}u, 0x${at}u);" } else { "/* setend le: already so */" }),
+        OP_HINT => out.push(if i.imm >= 1 && i.imm <= 4 { "ARM_HINT(${i.imm});" } else { "/* nop */" }),
+        OP_MRC15 => out.push("ARM_R($d) = ARM_CP15_READ(0x${hex(i.imm.to_u64())});"),
+        OP_MCR15 => out.push("ARM_CP15_WRITE(0x${hex(i.imm.to_u64())}, ARM_R($m));"),
+        OP_DUALMUL | OP_DUALMULL | OP_TOPMUL | OP_USAD8 | OP_UMAAL => emit_v6_multiply(i, mut out),
+        OP_LDREX | OP_STREX => emit_exclusive(i, "", at, mut out),
+        OP_PARALLEL => out.push("ARM_R($d) = arm::media::ParallelAddSub((arm::media::Parallel)${i.imm >> 4}, (arm::media::Lanes)${i.imm & 7}, ARM_R($n), ARM_R($m), ARM_GE);"),
+        OP_PKHBT => out.push(if i.shifted() { "ARM_R($d) = (ARM_R($n) & 0xFFFFu) | ((${shifted_text(i)}) & 0xFFFF0000u);" }
+            else { "ARM_R($d) = (ARM_R($n) & 0xFFFFu) | (${shifted_text(i)} & 0xFFFF0000u);" }),
+        OP_PKHTB => out.push("ARM_R($d) = (ARM_R($n) & 0xFFFF0000u) | (${shifted_text(i)} & 0xFFFFu);"),
+        OP_SSAT | OP_USAT => out.push("ARM_R($d) = arm::media::${if i.op == OP_SSAT { "Ssat" } else { "Usat" }}(${shifted_text(i)}, ${i.imm}, ARM_Q);"),
+        OP_SSAT16 | OP_USAT16 => out.push("ARM_R($d) = arm::media::${if i.op == OP_SSAT16 { "Ssat16" } else { "Usat16" }}(ARM_R($m), ${i.imm}, ARM_Q);"),
+        OP_SEL => out.push("ARM_R($d) = arm::media::Select(ARM_R($n), ARM_R($m), ARM_GE);"),
+        OP_REV => out.push("ARM_R($d) = arm::media::Rev(ARM_R($m));"),
+        OP_REV16 => out.push("ARM_R($d) = arm::media::Rev16(ARM_R($m));"),
+        OP_REVSH => out.push("ARM_R($d) = arm::media::Revsh(ARM_R($m));"),
+        OP_SXTB16 | OP_UXTB16 | OP_SXTB | OP_SXTH | OP_UXTB | OP_UXTH => {
+            let v = if i.imm != 0 { "arm::media::RotateRight(ARM_R($m), ${i.imm})" } else { "ARM_R($m)" }
+            let wide = match i.op {
+                OP_SXTB16 => "arm::media::Sxtb16($v)", OP_UXTB16 => "arm::media::Uxtb16($v)", OP_SXTB => "arm::media::Sxtb($v)",
+                OP_SXTH => "arm::media::Sxth($v)", OP_UXTB => "($v & 0xFFu)", _ => "($v & 0xFFFFu)",
+            }
+            if n == NO { out.push("ARM_R($d) = $wide;") }
+            else if i.op == OP_SXTB16 || i.op == OP_UXTB16 { out.push("ARM_R($d) = arm::media::AddHalves(ARM_R($n), $wide);") }
+            else { out.push("ARM_R($d) = ARM_R($n) + $wide;") }
+        }
+        OP_VLDR | OP_VSTR | OP_VLDM | OP_VSTM => vfp_moves(i, if n == PC { "0x${plain8(s.pc + 8 & ~3i64)}u" } else { "ARM_R($n)" }, mut out),
+        _ => if i.class == IS_VFP { emit_vfp(i, true, s.pc, mut out)? } else { fail Refuse { at: s.pc } },
+    }
+}
+
+fn emit_v6_multiply(i: Insn, mut out: Vec<str>) {
+    let m = "ARM_R(${i.rm})"
+    let s = "ARM_R(${i.rs})"
+    let a = if i.ra != NO { "ARM_R(${i.ra})" } else { "0u" }
+    match i.op {
+        OP_DUALMUL => { out.push("ARM_R(${i.rd}) = arm::media::DualMultiply($m, $s, $a, ${yes_no(i.imm & 1 != 0)}, ${yes_no(i.imm & 2 != 0)}, ARM_Q);"); return }
+        OP_TOPMUL => { out.push("ARM_R(${i.rd}) = arm::media::TopMultiply($m, $s, $a, ${yes_no(i.imm & 1 != 0)}, ${yes_no(i.imm & 4 != 0)});"); return }
+        OP_USAD8 => { out.push("ARM_R(${i.rd}) = arm::media::ByteDifferences($m, $s)${if i.ra != NO { " + $a;" } else { ";" }}"); return }
+        _ => {}
+    }
+    let value = if i.op == OP_UMAAL { "arm::media::Umaal($m, $s, ARM_R(${i.rt2}), ARM_R(${i.rd}))" }
+        else { "arm::media::DualMultiplyLong($m, $s, (uint64_t)ARM_R(${i.rt2}) << 32 | ARM_R(${i.rd}), ${yes_no(i.imm & 1 != 0)}, ${yes_no(i.imm & 2 != 0)})" }
+    out.push("{ const uint64_t v = $value; ARM_R(${i.rd}) = (uint32_t)v; ARM_R(${i.rt2}) = (uint32_t)(v >> 32); }")
+}
+
+/// more: what Thumb-2 adds to the base
+fn emit_exclusive(i: Insn, more: str, at: str, mut out: Vec<str>) {
+    let size = i.mem_size
+    let a = "const uint32_t a = ARM_R(${i.rn})$more; "
+    let check = if size > 1 { "if (a & ${size - 1}u) { ARM_UNDEF(0x${hex_wide(i.word.to_u64(), 8)}u, 0x${at}u); } else " } else { "" }
+    if i.op == OP_LDREX {
+        let load = match size { 1 => "ARM_LD8(a, 0)", 2 => "ARM_LD16(a, 0)", _ => "ARM_LD32(a, 0)" }
+        let second = if size == 8 { " ARM_R(${i.rt2}) = ARM_LD32(a + 4u, 1);" } else { "" }
+        out.push("{ $a$check{ ARM_EXCL_MARK(a, $size); ARM_R(${i.rd}) = $load;$second } }")
+        return
+    }
+    let store = match size { 1 => "ARM_ST8(a, (uint8_t)ARM_R(${i.rm}), 0);", 2 => "ARM_ST16(a, (uint16_t)ARM_R(${i.rm}), 0);", _ => "ARM_ST32(a, ARM_R(${i.rm}), 0);" }
+    let second = if size == 8 { " ARM_ST32(a + 4u, ARM_R(${i.rt2}), 1);" } else { "" }
+    out.push("{ $a$check{ const uint32_t mine = ARM_EXCL_TAKE(a, $size); if (mine) { $store$second } ARM_R(${i.rd}) = mine ? 0u : 1u; } }")
+}
+
+fn vget(n: u8, double: bool) -> str { if double { "ARM_D($n)" } else { "ARM_S($n)" } }
+fn vset(n: u8, double: bool, value: str) -> str { if double { "ARM_SET_D($n, $value);" } else { "ARM_S($n) = $value;" } }
+
+fn emit_vfp(i: Insn, vectors: bool, pc: i64, mut out: Vec<str>) fails { Refuse } {
+    let dbl = i.double
+    let d = vget(i.vd, dbl)
+    let n = vget(i.vn, dbl)
+    let m = vget(i.vm, dbl)
+    let product = "arm::vfp::host::Mul($n, $m, ARM_FPSCR)"
+    let value = match i.op {
+        OP_VMLA => "arm::vfp::host::Add($d, $product, ARM_FPSCR)",
+        OP_VMLS => "arm::vfp::host::Add($d, arm::vfp::Neg($product), ARM_FPSCR)",
+        OP_VNMLS => "arm::vfp::host::Add(arm::vfp::Neg($d), $product, ARM_FPSCR)",
+        OP_VNMLA => "arm::vfp::host::Add(arm::vfp::Neg($d), arm::vfp::Neg($product), ARM_FPSCR)",
+        OP_VMUL => product,
+        OP_VNMUL => "arm::vfp::Neg($product)",
+        OP_VADD => "arm::vfp::host::Add($n, $m, ARM_FPSCR)",
+        OP_VSUB => "arm::vfp::host::Sub($n, $m, ARM_FPSCR)",
+        OP_VDIV => "arm::vfp::host::Div($n, $m, ARM_FPSCR)",
+        OP_VMOV => m.clone(),
+        OP_VABS => "arm::vfp::Abs($m)",
+        OP_VNEG => "arm::vfp::Neg($m)",
+        OP_VSQRT => "arm::vfp::host::Sqrt($m, ARM_FPSCR)",
+        _ => "",
+    }
+    if value.len() != 0 {
+        let plain = vset(i.vd, dbl, value)
+        // (a destination outside the first bank makes it a vector while FPSCR's length isn't 0)
+        out.push(if vectors && i.vd >= (if dbl { 4u8 } else { 8u8 }) { "if (ARM_FPSCR & 0x70000u) { ARM_VFP_VECTOR(0x${hex_wide(i.word.to_u64(), 8)}u); } else { $plain }" } else { plain })
+        return
+    }
+    let line = match i.op {
+        OP_VCMP | OP_VCMPE => "arm::vfp::host::Compare($d, ${if i.vm != NO { m } else if dbl { "(uint64_t)0" } else { "0u" }}, ${yes_no(i.op == OP_VCMPE)}, ARM_FPSCR);",
+        OP_VCVT_SD => "ARM_S(${i.vd}) = arm::vfp::host::DoubleToSingle(ARM_D(${i.vm}), ARM_FPSCR);",
+        OP_VCVT_DS => "ARM_SET_D(${i.vd}, arm::vfp::host::SingleToDouble(ARM_S(${i.vm}), ARM_FPSCR));",
+        OP_VCVT_FROM_S | OP_VCVT_FROM_U => vset(i.vd, dbl, "arm::vfp::host::FromInt<${if dbl { "uint64_t" } else { "uint32_t" }}>(ARM_S(${i.vm}), ${yes_no(i.op == OP_VCVT_FROM_S)}, ARM_FPSCR)"),
+        OP_VCVT_TO_S | OP_VCVT_TO_U => "ARM_S(${i.vd}) = arm::vfp::host::ToInt($m, ${yes_no(i.op == OP_VCVT_TO_S)}, ${yes_no(i.imm != 0)}, ARM_FPSCR);",
+        OP_VMOV_TO_1 => "ARM_R(${i.rd}) = ARM_S(${i.vm});",
+        OP_VMOV_FROM_1 => "ARM_S(${i.vd}) = ARM_R(${i.rm});",
+        OP_VMOV_TO_2 => "ARM_R(${i.rd}) = ARM_S(${i.vm}); ARM_R(${i.rt2}) = ARM_S(${i.vm + 1});",
+        OP_VMOV_FROM_2 => "ARM_S(${i.vd}) = ARM_R(${i.rm}); ARM_S(${i.vd + 1}) = ARM_R(${i.rs});",
+        OP_VMRS => "ARM_R(${i.rd}) = ARM_FPSCR;",
+        OP_VMRS_ID => "ARM_R(${i.rd}) = 0x410120B4u;   /* the MPCore's VFP11 */",
+        OP_VMSR => "ARM_SET_FPSCR(ARM_R(${i.rm}));",
+        OP_VMRS_FLAGS => "{ const uint32_t f = ARM_FPSCR; ARM_N = (uint8_t)(f >> 31); ARM_Z = (uint8_t)(f >> 30 & 1u); ARM_C = (uint8_t)(f >> 29 & 1u); ARM_V = (uint8_t)(f >> 28 & 1u); }",
+        _ => fail Refuse { at: pc },
+    }
+    out.push(line)
+}
+
+/// v6k._emit_vfp_memory
+fn vfp_moves(i: Insn, base: str, mut out: Vec<str>) {
+    let count: u8 = if i.double { 2 } else { 1 }
+    let a = ""
+    let after = ""
+    if i.op == OP_VLDR || i.op == OP_VSTR { a = if i.imm > 0 { "$base + ${i.imm}u" } else if i.imm != 0 { "$base - ${-i.imm}u" } else { base.clone() } }
+    else {
+        count = i.mem_count
+        a = if i.m(M_INDEX) { "$base - ${i.imm}u" } else { base.clone() }
+        if i.m(M_WRITEBACK) { after = if i.m(M_INDEX) { " ARM_R(${i.rn}) = a;" } else { " ARM_R(${i.rn}) = a + ${i.imm}u;" } }
+    }
+    out.push("{ const uint32_t a = $a;$after")
+    for k in 0..count {
+        let at = item(k.to_i64())
+        let seq = follows(k.to_i64())
+        out.push(if i.m(M_STORE) { "  ARM_ST32($at, ARM_S(${i.vd + k}), $seq);" } else { "  ARM_S(${i.vd + k}) = ARM_LD32($at, $seq);" })
+    }
+    out.push("}")
+}
+
+// -------------------------------------------------------------------------------------------- v7a.py
+
+fn low_ones(n: u8) -> u64 { (1u64 << n.to_u64()) - 1 }
+
+fn emit_v7(x: Ctx, s: Site, mut out: Vec<str>) fails { Refuse } {
+    let i = s.i
+    let d = i.rd
+    let n = i.rn
+    match i.op {
+        OP_UNDEF => out.push(undef(x, s)),
+        // (the guest's threads take turns on one host thread at a time, so its barriers have nothing to do)
+        OP_IT | OP_BARRIER | OP_PRELOAD => {}
+        OP_MOVT => out.push("ARM_R($d) = (ARM_R($d) & 0xFFFFu) | 0x${hex(i.imm.to_u64() << 16)}u;"),
+        OP_BFI | OP_BFC => {
+            let mask = low_ones(i.width) << i.lsb.to_u64()
+            let value = if i.op == OP_BFI { " | ((ARM_R($n) << ${i.lsb}) & 0x${hex(mask)}u)" } else { "" }
+            out.push("ARM_R($d) = (ARM_R($d) & 0x${hex(~mask & 0xFFFF_FFFF)}u)$value;")
+        }
+        OP_UBFX => out.push("ARM_R($d) = ARM_R($n) >> ${i.lsb} & 0x${hex(low_ones(i.width))}u;"),
+        OP_SBFX => out.push("ARM_R($d) = (uint32_t)((int32_t)(ARM_R($n) << ${32 - i.lsb - i.width}) >> ${32 - i.width});"),
+        OP_MLS => out.push("ARM_R($d) = ARM_R(${i.ra}) - ARM_R(${i.rm}) * ARM_R(${i.rs});"),
+        OP_RBIT => out.push("ARM_R($d) = arm_rbit(ARM_R(${i.rm}));"),
+        OP_TBB | OP_TBH => {
+            let base = x.address(pc_at(s.pc, true))
+            let start = if n == PC { base.clone() } else { "ARM_R($n)" }
+            let read = if i.op == OP_TBB { "ARM_LD8($start + ARM_R(${i.rm}), 0)" } else { "ARM_LD16U($start + ARM_R(${i.rm}) * 2u, 0)" }
+            out.push("{ const uint32_t t = $base + 2u * $read; ${x.goto("t", "1")} }")
+        }
+        OP_LDRD | OP_STRD => emit_pair(x, s, mut out),
+        OP_LDREX | OP_STREX => emit_exclusive(i, if i.imm != 0 { " + ${i.imm}u" } else { "" }, plain8(s.pc), mut out),
+        OP_VLDN | OP_VSTN => neon_moves(i, mut out),
+        OP_NEON => out.push("{ using namespace arm::neon; uint32_t* const s = ARM_VREGS; uint32_t& f = ARM_FPSCR; (void)s, (void)f; ${neon_text(i.arm)} }"),
+        OP_VCONST => out.push(vset(i.vd, i.double, "0x${hex(i.imm.to_u64())}${if i.double { "ull" } else { "u" }}")),
+        OP_VCVT_HALF => {
+            let turn = 16 * (i.imm & 1)
+            if i.imm & 2 != 0 {
+                out.push("ARM_S(${i.vd}) = (ARM_S(${i.vd}) & 0x${hex(0xFFFF_0000u64 >> turn.to_u64())}u) | (uint32_t)arm::v7::ToHalf(ARM_S(${i.vm}), ARM_FPSCR) << $turn;")
+            } else { out.push("ARM_S(${i.vd}) = arm::v7::FromHalf((uint16_t)(ARM_S(${i.vm}) >> $turn), ARM_FPSCR);") }
+        }
+        OP_VCVT_TO_FIXED | OP_VCVT_FROM_FIXED => {
+            let name = if i.op == OP_VCVT_TO_FIXED { "ToFixed" } else { "FromFixed" }
+            out.push(vset(i.vd, i.double, "arm::v7::$name(${vget(i.vd, i.double)}, ${i.lsb}, ${i.width}, ${yes_no(i.imm == 0)}, ARM_FPSCR)"))
+        }
+        OP_VMSR => out.push("ARM_SET_FPSCR_V7(ARM_R(${i.rm}));"),
+        OP_VMRS_ID => out.push("ARM_R($d) = 0x41033094u;   /* the Cortex-A9's */"),
+        OP_VLDR | OP_VSTR | OP_VLDM | OP_VSTM => vfp_moves(i, if n == PC { x.address(pc_at(s.pc, x.thumb) & ~3i64) } else { "ARM_R($n)" }, mut out),
+        _ => if i.class == IS_VFP { emit_vfp(i, false, s.pc, mut out)? } else { fail Refuse { at: s.pc } },
+    }
+}
+
+/// LDRD, STRD as Thumb-2 has them: any two registers, a constant offset.
+fn emit_pair(x: Ctx, s: Site, mut out: Vec<str>) {
+    let i = s.i
+    let up = i.m(M_ADD)
+    let base = "ARM_R(${i.rn})"
+    let to = if i.imm != 0 { "$base ${if up { "+" } else { "-" }} ${i.imm}u" } else { base.clone() }
+    if i.rn == PC {
+        to = x.address((pc_at(s.pc, true) & ~3i64) + (if up { i.imm } else { -i.imm }))
+        base = to.clone()
+    }
+    let first: view str = if i.m(M_INDEX) { to } else { base }
+    let back = i.m(M_WRITEBACK)
+    let keep = if back { " ARM_R(${i.rn}) = n;" } else { "" }
+    let n = if back { "n = $to, " } else { "" }
+    if i.m(M_STORE) {
+        out.push("{ const uint32_t ${n}a = $first, lo = ARM_R(${i.rd}), hi = ARM_R(${i.rt2}); ARM_ST32(a, lo, 0); ARM_ST32(a + 4u, hi, 1);$keep }")
+    } else {
+        out.push("{ const uint32_t ${n}a = $first, lo = ARM_LD32(a, 0), hi = ARM_LD32(a + 4u, 1);$keep ARM_R(${i.rd}) = lo; ARM_R(${i.rt2}) = hi; }")
+    }
+}
+
+// ------------------------------------------------------------------------------------------- neon.py
+
+fn neon_at(offset: u32) -> str { if offset != 0 { "a + ${offset}u" } else { "a" } }
+fn neon_load(size: u32, at: str, seq: str) -> str { match size { 0 => "ARM_LD8($at, $seq)", 1 => "ARM_LD16U($at, $seq)", _ => "ARM_LD32U($at, $seq)" } }
+fn neon_store(size: u32, at: str, seq: str, v: str) -> str { match size { 0 => "ARM_ST8($at, $v, $seq);", 1 => "ARM_ST16U($at, $v, $seq);", _ => "ARM_ST32U($at, $v, $seq);" } }
+
+/// neon._emit_memory
+fn neon_moves(i: Insn, mut out: Vec<str>) {
+    let places: Vec<(u32, u32)> = []
+    let _ = neon_memory(i.arm, mut places)
+    let size = i.width.to_u32()
+    let t = type_of(size, true)
+    let a = "ARM_R(${i.rn})"
+    let stores = i.m(M_STORE)
+    let after = if i.has_imm { " + ${i.imm}u" } else if i.rm != NO { " + ARM_R(${i.rm})" } else { "" }
+    out.push("{ const uint32_t a = $a;${if i.lsb != 0 { " if (a & ${i.lsb - 1}u) ARM_UNALIGNED(a);" } else { "" }}")
+    if after.len() != 0 { out.push("  const uint32_t n = a$after;") }
+    if i.carry != NO {
+        for k in 0..places.len() { out.push("  const $t v$k = ($t)${neon_load(size, neon_at(places[k].1), follows(k.to_i64()))};") }
+        for k in 0..places.len() { out.push("  arm::neon::Put(ARM_VREGS, ${places[k].0 / 8}, arm::neon::All<$t, ${i.carry}>(v$k));") }
+    } else {
+        // neighbours that also are neighbours in the registers go as words
+        let k: u64 = 0
+        while k < places.len() {
+            let to = places[k].0
+            let offset = places[k].1
+            let step = 1u32 << size
+            let many: u32 = 1
+            while size < 2 && many << size < 4 && k + many.to_u64() < places.len() && to % 4 == 0
+                && places[k + many.to_u64()].0 == to + many * step && places[k + many.to_u64()].1 == offset + many * step { many += 1 }
+            let whole = many << size == 4
+            if !(whole && size < 2) { many = 1 }
+            let seq = follows(k.to_i64())
+            if size == 3 {
+                for half in [0u32, 4u32] {
+                    let word = "ARM_S(${(to + half) / 4})"
+                    let again = if k > 0 || half > 0 { "1" } else { "0" }
+                    out.push(if stores { "  ${neon_store(2, neon_at(offset + half), again, word)}" } else { "  $word = ${neon_load(2, neon_at(offset + half), again)};" })
+                }
+            } else if whole || size == 2 {
+                let word = "ARM_S(${to / 4})"
+                out.push(if stores { "  ${neon_store(2, neon_at(offset), seq, word)}" } else { "  $word = ${neon_load(2, neon_at(offset), seq)};" })
+            } else {
+                let lane = to >> size
+                out.push(if stores { "  ${neon_store(size, neon_at(offset), seq, "arm::neon::Lane<$t>(ARM_VREGS, $lane)")}" }
+                    else { "  arm::neon::PutLane<$t>(ARM_VREGS, $lane, ($t)${neon_load(size, neon_at(offset), seq)});" })
+            }
+            k += many.to_u64()
+        }
+    }
+    if after.len() != 0 { out.push("  $a = n;") }
+    out.push("}")
+}

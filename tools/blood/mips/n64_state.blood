@@ -1,0 +1,321 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Running N64 code on values instead of numbers (tools/mips/n64_finder.py, State and what comes before it, which
+// say what each value means). The lists here keep Python's dictionary order: what is oldest is forgotten first.
+namespace mips
+
+/// An unknown's name: where it was made. The tag tells the kinds of names apart.
+@derive(Copy, Eq)
+pub struct Name { tag: u32, a: u32, b: u32 }
+
+const N_NONE: u32 = 0
+const N_GIVEN: u32 = 1      // (start, register, 'given')
+const N_MADE: u32 = 2       // (address, register)
+const N_ANSWER: u32 = 3
+const N_CALL: u32 = 4
+const N_MEETS: u32 = 5
+const N_LOADED: u32 = 6     // ('loaded', address of the load, address loaded from)
+
+/// A value. k: ('const', n), ('stack', n), ('times', x, shift), ('place', n, x, shift), ('entry', n, x, size),
+/// ('below', x, n), ('from', x, n), ('lost', n); V_VAR is ('entry', n, None, size, x.a).
+@derive(Copy, Eq)
+pub struct Val { k: u32, shift: u32, n: i64, x: Name }
+
+pub const V_CONST: u32 = 0
+pub const V_STACK: u32 = 1
+pub const V_TIMES: u32 = 2
+pub const V_PLACE: u32 = 3
+pub const V_ENTRY: u32 = 4
+pub const V_BELOW: u32 = 5
+pub const V_FROM: u32 = 6
+pub const V_LOST: u32 = 7
+pub const V_VAR: u32 = 8
+
+const NAMELESS: Name = Name { tag: 0, a: 0, b: 0 }
+const ZERO_VAL: Val = Val { k: V_CONST, shift: 0, n: 0, x: NAMELESS }
+
+fn number(n: i64) -> Val { Val { k: V_CONST, shift: 0, n, x: NAMELESS } }
+fn unknown(tag: u32, a: u32, b: u32) -> Val { Val { k: V_TIMES, shift: 0, n: 0, x: Name { tag, a, b } } }
+
+const M32: i64 = 0xFFFF_FFFF
+
+/// A 32-bit pattern as a signed number.
+fn signed(n: i64) -> i64 { ((n & M32) ^ 0x8000_0000) - 0x8000_0000 }
+
+/// A variable's value taken as an unknown number.
+fn as_index(v: Val) -> Val { if v.k == V_VAR { unknown(N_LOADED, v.x.a, v.n.to_u32()) } else { v } }
+
+/// The sum of two values, or none when it has no form of its own.
+fn add(one: Val, two: Val) -> Option<Val> {
+    let a = one
+    let b = two
+    if a.k != V_CONST {
+        a = two
+        b = one
+    }
+    if a.k != V_CONST { return .None }
+    if b.k == V_CONST { return .Some(number((a.n + b.n) & M32)) }
+    if a.n == 0 && b.k != V_BELOW && b.k != V_FROM { return .Some(b) }
+    match b.k {
+        V_STACK => .Some(Val { n: b.n + signed(a.n), ..b }),
+        V_TIMES => .Some(Val { k: V_PLACE, shift: b.shift, n: a.n, x: b.x }),
+        V_PLACE => .Some(Val { n: (a.n + b.n) & M32, ..b }),
+        _ => .None,
+    }
+}
+
+/// What is known about an unknown: x < most; exact when a comparison says so. `some`: false is Python's None.
+@derive(Copy)
+pub struct Limit { x: Name, some: bool, most: i64, exact: bool }
+@derive(Copy)
+struct Slot { at: i64, v: Val }
+@derive(Copy)
+struct Pair { x: Name, y: Name, z: Name }
+
+pub struct State { regs: [Val; 32], limits: Vec<Limit>, frame: Vec<Slot> }
+
+fn State.first(start: u32) -> State {
+    let s = State { regs: [ZERO_VAL; 32], limits: [], frame: [] }
+    for n in 1..32u64 { s.regs[n] = unknown(N_GIVEN, start, n.to_u32()) }
+    s.regs[29] = Val { k: V_STACK, shift: 0, n: 0, x: NAMELESS }
+    s
+}
+
+/// Where x is in a list of limits, or NOWHERE.
+fn limit_at(limits: Vec<Limit>, x: Name) -> u64 {
+    for n in 0..limits.len() { if limits[n].x == x { return n } }
+    NOWHERE
+}
+fn set_limit(mut limits: Vec<Limit>, to: Limit) {
+    let n = limit_at(limits, to.x)
+    if n == NOWHERE { limits.push(to) } else { limits[n] = to }
+}
+/// Takes element n out; the others keep their order.
+fn drop_limit(mut limits: Vec<Limit>, n: u64) {
+    if n >= limits.len() { return }
+    for k in n + 1..limits.len() { limits[k - 1] = limits[k] }
+    limits.truncate(limits.len() - 1)
+}
+fn drop_slot(mut frame: Vec<Slot>, n: u64) {
+    if n >= frame.len() { return }
+    for k in n + 1..frame.len() { frame[k - 1] = frame[k] }
+    frame.truncate(frame.len() - 1)
+}
+fn slot_at(frame: Vec<Slot>, at: i64) -> u64 {
+    for n in 0..frame.len() { if frame[n].at == at { return n } }
+    NOWHERE
+}
+
+fn State.forget(mut s: State, x: Name) { drop_limit(mut s.limits, limit_at(s.limits, x)) }
+
+pub fn State.limit(s: State, x: Name) -> Limit {
+    let n = limit_at(s.limits, x)
+    if n == NOWHERE { Limit { x, some: false, most: 0, exact: false } } else { s.limits[n] }
+}
+
+/// What two values that differ have in common when they say the same about two unknowns that have one new name
+/// from here on.
+fn renamed(a: Val, b: Val, names: Vec<Pair>) -> Option<Val> {
+    if a.k != b.k || (a.k != V_BELOW && a.k != V_FROM && a.k != V_TIMES && a.k != V_PLACE && a.k != V_ENTRY) { return .None }
+    if a.shift != b.shift || a.n != b.n { return .None }
+    for p in names { if p.x == a.x && p.y == b.x { return .Some(Val { x: p.z, ..a }) } }
+    .None
+}
+
+/// Keeps what both agree on; true when that changed anything.
+fn State.meet(mut s: State, other: State, block: u32) -> bool {
+    let changed = false
+    let names: Vec<Pair> = []
+    let limits: Vec<Limit> = []
+    for n in 0..32u64 {
+        if s.regs[n] == other.regs[n] { continue }
+        let a = as_index(s.regs[n])
+        let b = as_index(other.regs[n])
+        if a.k == V_TIMES && b.k == V_TIMES && a.shift == 0 && b.shift == 0 {
+            let known = false
+            for p in names { if p.x == a.x && p.y == b.x { known = true } }
+            if !known { names.push(Pair { x: a.x, y: b.x, z: Name { tag: N_MEETS, a: block, b: n.to_u32() } }) }
+        }
+    }
+    // what holds for both unknowns holds for the new one
+    for p in names {
+        let one = s.limit(p.x)
+        let two = other.limit(p.y)
+        let both = one.some && two.some
+        limits.push(Limit { x: p.z, some: both, most: std.num.max(one.most, two.most), exact: one.exact && two.exact })
+    }
+    for n in 0..32u64 {
+        if s.regs[n] == other.regs[n] { continue }
+        let was = s.regs[n]
+        let v = was
+        match renamed(was, other.regs[n], names) {
+            .Some(both) => v = both,
+            .None => {
+                v = unknown(N_MEETS, block, n.to_u32())
+                set_limit(mut limits, Limit { x: v.x, some: false, most: 0, exact: false })     // (also when an earlier round had one)
+            }
+        }
+        if was != v {
+            s.regs[n] = v
+            changed = true
+        }
+    }
+    for m in limits {
+        if !m.some { continue }
+        let old = s.limit(m.x)
+        if !old.some || old.most != m.most || old.exact != m.exact {
+            set_limit(mut s.limits, m)
+            changed = true
+        }
+    }
+    let kept: u64 = 0
+    for n in 0..s.limits.len() {
+        let mine = s.limits[n]
+        let k = limit_at(limits, mine.x)
+        let most = if k != NOWHERE { limits[k] } else { other.limit(mine.x) }
+        if !most.some {
+            changed = true
+            continue
+        }
+        if most.most > mine.most || (most.most == mine.most && most.exact && !mine.exact) {
+            mine = most
+            changed = true
+        }
+        s.limits[kept] = mine
+        kept += 1
+    }
+    s.limits.truncate(kept)
+    kept = 0
+    for n in 0..s.frame.len() {
+        let mine = s.frame[n]
+        // (frames that agree are in the same order nearly always)
+        let k = if n < other.frame.len() && other.frame[n].at == mine.at { n } else { slot_at(other.frame, mine.at) }
+        if k == NOWHERE || other.frame[k].v != mine.v {
+            changed = true
+            continue
+        }
+        s.frame[kept] = mine
+        kept += 1
+    }
+    s.frame.truncate(kept)
+    changed
+}
+
+/// The instruction's effect. `made`: collects the addresses instructions put together, when `collect`.
+fn State.run(mut s: State, i: Insn, collect: bool, mut made: Vec<u32>) {
+    let o = i.op()
+    let base = s.regs[i.rs().to_u64()]
+    let imm = signed_imm(i)
+    if i.is(R_STORE) && base.k == V_STACK {
+        let at = base.n + imm
+        if o == OP_SW || o == OP_SD {
+            drop_slot(mut s.frame, slot_at(s.frame, at))
+            s.frame.push(Slot { at, v: s.regs[i.rt().to_u64()] })
+            if s.frame.len() > 256 { drop_slot(mut s.frame, 0) }        // (the oldest is forgotten)
+        } else {
+            drop_slot(mut s.frame, slot_at(s.frame, at & ~3))
+        }
+    }
+    if i.writes() | i.delayed() == 0 { return }
+    let t = s.regs[i.rt().to_u64()]
+    let to = if i.is(R_TO_RD) { i.rd() } else { i.rt() }
+    let v: Option<Val> = s.result(i, o, base, t, imm, collect, mut made)
+    let new = ZERO_VAL
+    if v is .Some(known) {
+        new = known
+    } else {
+        new = unknown(N_MADE, i.pc, to)
+        s.forget(new.x)
+        if o == OP_ANDI {
+            s.limits.push(Limit { x: new.x, some: true, most: i.uimm().to_i64() + 1, exact: false })
+            if s.limits.len() > 64 { drop_limit(mut s.limits, 0) }
+        }
+    }
+    if i.is(R_LINKS) { return }     // (called() does it)
+    if to != 0 { s.regs[to.to_u64()] = new }
+}
+
+fn signed_imm(i: Insn) -> i64 { (i.uimm() ^ 0x8000).to_i64() - 0x8000 }
+
+/// What the instruction leaves in its register, when it has a form.
+fn State.result(mut s: State, i: Insn, o: u32, a: Val, t: Val, imm: i64, collect: bool, mut made: Vec<u32>) -> Option<Val> {
+    match o {
+        OP_LUI => .Some(number((i.uimm() << 16).to_i64())),
+        OP_ADDIU | OP_DADDIU | OP_ADDI | OP_DADDI => {
+            let v: Option<Val> = if a.k != V_TIMES || imm == 0 { add(a, number(imm & M32)) } else { .None }
+            if collect && a != ZERO_VAL { if v is .Some(x) && x.k == V_CONST { made.push(x.n.to_u32()) } }
+            v
+        }
+        OP_ADDU | OP_DADDU | OP_ADD | OP_DADD => add(a, t),
+        OP_ORI => {
+            if a.k == V_CONST {
+                let n = a.n | i.uimm().to_i64()
+                if collect && a != ZERO_VAL { made.push(n.to_u32()) }
+                return .Some(number(n))
+            }
+            if i.uimm() == 0 { .Some(a) } else { .None }
+        }
+        OP_OR => if t == ZERO_VAL { .Some(a) } else if a == ZERO_VAL { .Some(t) } else { .None },
+        OP_SLL | OP_DSLL | OP_DSLL32 => {
+            let by = i.sa() + (if o == OP_DSLL32 { 32u32 } else { 0u32 })
+            let x = as_index(t)
+            if (x.k == V_BELOW || x.k == V_FROM) && by != 0 {
+                // (GCC takes the answer of a comparison for an index)
+                let v = Val { shift: by, ..unknown(N_ANSWER, i.pc, i.rd()) }
+                s.forget(v.x)
+                return .Some(v)
+            }
+            if x.k == V_TIMES { return .Some(Val { shift: x.shift + by, ..x }) }
+            if x.k == V_CONST && by < 32 { return .Some(number((x.n << by.to_i64()) & M32)) }
+            if by == 0 { .Some(x) } else { .None }
+        }
+        OP_DSRL32 | OP_DSRA32 | OP_DSRL | OP_DSRA => {
+            let by = i.sa() + (if o == OP_DSRL32 || o == OP_DSRA32 { 32u32 } else { 0u32 })
+            // (the pair that clears or copies the upper half)
+            if t.k == V_TIMES && t.shift >= 32 && t.shift >= by { .Some(Val { shift: t.shift - by, ..t }) } else { .None }
+        }
+        OP_SLTIU | OP_SLTU => {
+            if o == OP_SLTIU && imm <= 0 { return .None }
+            let x = as_index(a)
+            let y = if o == OP_SLTIU { number(imm) } else { as_index(t) }
+            if y.k == V_CONST && x.k == V_TIMES && x.shift == 0 { return .Some(Val { k: V_BELOW, shift: 0, n: y.n, x: x.x }) }
+            if x.k == V_CONST && y.k == V_TIMES && y.shift == 0 { return .Some(Val { k: V_FROM, shift: 0, n: x.n + 1, x: y.x }) }
+            .None
+        }
+        OP_XORI => {
+            if i.uimm() != 1 || (a.k != V_BELOW && a.k != V_FROM) { return .None }
+            .Some(Val { k: if a.k == V_BELOW { V_FROM } else { V_BELOW }, ..a })
+        }
+        OP_LW | OP_LD | OP_LWU => {
+            if o != OP_LWU && a.k == V_CONST && a != ZERO_VAL {
+                let v = Val { k: V_VAR, shift: ROW_MEM[i.row].to_u32(), n: (a.n + imm) & M32, x: Name { tag: N_NONE, a: i.pc, b: 0 } }
+                s.forget(as_index(v).x)
+                return .Some(v)
+            }
+            if o != OP_LWU && a.k == V_STACK {
+                let n = slot_at(s.frame, a.n + imm)
+                return if n == NOWHERE { .None } else { .Some(s.frame[n].v) }
+            }
+            if a.k == V_PLACE && a.shift == (if o == OP_LD { 3u32 } else { 2u32 }) {
+                return .Some(Val { k: V_ENTRY, shift: ROW_MEM[i.row].to_u32(), n: (a.n + imm) & M32, x: a.x })
+            }
+            .None
+        }
+        _ => .None,
+    }
+}
+
+/// A called function gives back r16-r23, r28, the stack pointer and r30.
+fn State.called(mut s: State, at: u32) {
+    for n in 1..32u32 {
+        if (n >= 16 && n < 24) || n == 28 || n == 29 || n == 30 { continue }
+        s.regs[n.to_u64()] = unknown(N_CALL, at, n)
+    }
+    s.regs[31] = Val { k: V_LOST, shift: 0, n: at.to_i64(), x: NAMELESS }
+}
+
+/// On the way where the comparison `v` was true, or false.
+fn State.learn(mut s: State, v: Val, truth: bool) {
+    if (v.k != V_BELOW && v.k != V_FROM) || (v.k == V_BELOW) != truth { return }
+    let old = s.limit(v.x)
+    if !old.some || v.n <= old.most { set_limit(mut s.limits, Limit { x: v.x, some: true, most: v.n, exact: true }) }
+}

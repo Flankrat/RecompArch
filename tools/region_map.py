@@ -65,6 +65,9 @@ def load_funcs(path):
 
 def _masked_words(dol, start, end):
     """The masked instruction words of dol from start up to end, as a tuple."""
+    whole = dol.words_at(start, (end - start + 3) // 4) if end > start else ()
+    if whole is not None:
+        return tuple(map(norm, whole))
     out = []
     for addr in range(start, end, 4):
         w = dol.read32(addr)

@@ -43,7 +43,7 @@ CORE = {
     'header': 'gameboy/gba_abi.h',
     'export': 'const GbaGame* recomp_gba_game(void) { return gba_game(); }',
     'declare': 'const GbaGame* gba_game(void);',
-    'files': ('tools/gameboy/gba_build.py', 'tools/gameboy/gba_recomp.py',
+    'files': ('tools/gameboy/gba_build.py', 'tools/gameboy/gba_recomp.py', 'tools/blood_arm.py', 'tools/blood_run.py',
               *(f'tools/arm/{name}.py' for name in ('emit_blocks', 'flow', 'isa', 'semantics', 'unwind')),
               'runtime/gameboy/gba_abi.h', 'runtime/arm/arm_ops.h', 'runtime/retro/retro_abi.h'),
 }

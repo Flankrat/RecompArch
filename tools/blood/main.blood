@@ -1,0 +1,129 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// RecompArch's GameCube/Wii lifter in Blood. tools/blood_lift.py starts it; the Python
+// lifter (tools/recomp.py) stays the reference, and translates every function this one hands back.
+namespace lift
+
+/// One function's result, as the output file holds it (all 32-bit little-endian):
+///   1 when it is left to Python, and nothing more; else
+///   0, the number of entries, for each the length of its label line and of its text, the length of all
+///   of it, and the text: per entry its label line, its lines, and a newline when it has any.
+fn translate(d: [u8], units: Vec<Unit>, item: (u64, u64)) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    try { write_function(d, units, item.0, item.1, mut out)? } catch {
+        Unsure { .. } => {
+            out.clear()
+            out.push_u32_le(1)
+        }
+    }
+    out
+}
+
+fn write_function(d: [u8], units: Vec<Unit>, unit: u64, index: u64, mut out: std.bytes.Bytes) fails { Unsure } {
+    let f = load(d, units, unit, index)?
+    out.push_u32_le(0)
+    out.push_u32_le((f.n + 2).to_u32())
+    let table = out.len()
+    out.resize(table + (f.n + 2) * 8 + 4, 0)
+    let t = Text.new()
+    prologue(f, mut t)
+    end_entry(mut out, mut t, table, 0, 0, 0)
+    let falls = true
+    for i in 0..f.n {
+        let from = t.out.len()
+        if f.at(i, F_LABEL_ENTRY) { t.out.push_str("${f.label(f.addr(i))}:\n") }
+        let text = t.out.len()
+        falls = entry(d, units, f, i, mut t)?
+        end_entry(mut out, mut t, table, i + 1, from, text)
+    }
+    let from = t.out.len()
+    if falls { tail_call(d, units, f, f.end, mut t)? }
+    end_entry(mut out, mut t, table, f.n + 1, from, from)
+    out.put_u32_le(table + (f.n + 2) * 8, t.out.len().to_u32())
+    out.push_bytes(t.out.view_of())
+}
+
+/// Closes an entry: its two lengths go into the table, a newline after its text when it has any.
+fn end_entry(mut out: std.bytes.Bytes, mut t: Text, table: u64, entry: u64, from: u64, text: u64) {
+    let len = t.out.len() - text
+    out.put_u32_le(table + entry * 8, (text - from).to_u32())
+    out.put_u32_le(table + entry * 8 + 4, len.to_u32())
+    if len != 0 { t.out.push_byte('\n') }
+    t.started = false
+}
+
+/// The call count first, then every variable later code may need (FuncGen._prologue_text).
+fn prologue(f: Fn, mut t: Text) {
+    t.l("PPC_COUNT_CALL(${hx(f.start)});")
+    t.l("[[maybe_unused]] const uint32_t incoming_lr = ctx.lr;")
+    if f.has_switches {
+        t.l("[[maybe_unused]] const uint32_t incoming_r1 = ctx.r[1];")
+        t.l("[[maybe_unused]] uint32_t r1_before_switch = ctx.r[1];")
+    }
+    for slot in 0..f.slots { t.l("uint64_t slot_value_$slot = 0; bool slot_ready_$slot = false;") }
+}
+
+/// Translates every function of a job; the results in the job's order.
+pub fn lift_job(d: [u8]) -> std.bytes.Bytes needs { std.tasks.Tasks } fails { BadJob } {
+    let units = read_job(d)?
+    for u in mut units {
+        if u.main_funcs != 0 {
+            // (a word half outside its section: the whole job is Python's)
+            u.unwinders = find_unwinders(d, u, false) catch { Unsure { at } => fail BadJob { at: at.to_u64() } }
+            u.unwinders_ft = find_unwinders(d, u, true) catch { Unsure { at } => fail BadJob { at: at.to_u64() } }
+        }
+    }
+    let items: Vec<(u64, u64)> = []
+    for k in 0..units.len() { for i in 0..units[k].starts.len() { items.push((k, i)) } }
+    let parts = std.tasks.par_map_dynamic(items, 16) { item => translate(d, units, item) }
+    let size: u64 = 8
+    for p in parts { size += p.len() }
+    let out = std.bytes.Bytes.with_capacity(size)
+    out.push_u32_le(0x314F4C52) // "RLO1"
+    out.push_u32_le(parts.len().to_u32())
+    for p in parts { out.push_bytes(p.view_of()) }
+    out
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    let args = std.os.args()
+    if args.len() == 1 && args[0] == "made-for" { std.sys.Stdio.eprintln(MADE_FOR); return 0 }
+    if args.len() != 3 {
+        std.sys.Stdio.eprintln("usage: recomparch-lift COMMAND JOB RESULT   (started by tools/blood_*.py)")
+        return 2
+    }
+    try {
+        let job = std.sys.Fs.read(args[1])?
+        let out = provide { std.tasks.PoolTasks } {
+            match args[0] {
+                "lift" => lift_job(job)?,
+                "hwscan" => scan_program(job)?,
+                "find" => find_program(job)?,
+                "uses" => library_uses(job)?,
+                "prints" => library_prints(job)?,
+                "mips-find" => mips.find_job(job)?,
+                "mips-write" => mips.write_job(job)?,
+                "mips-n64" => mips.n64_job(job)?,
+                "ps3" => ps3.job(job)?,
+                other => {
+                    if other.starts_with("arm-") {
+                        arm.run(other, job)?
+                    } else {
+                        if !other.starts_with("sh-") { std.sys.Stdio.eprintln("no command $other"); return 2 }
+                        superh.run(other, job)?
+                    }
+                }
+            }
+        }
+        // (an end mark and the length, so that a result that was cut off is noticed: tools/blood_run.py)
+        let size = out.len()
+        out.push_u32_le(0x444E4C52) // "RLND"
+        out.push_u32_le((size & 0xFFFF_FFFF).to_u32())
+        out.push_u32_le((size >> 32).to_u32())
+        std.sys.Fs.write(args[2], out.into_vec())?
+        0
+    } catch {
+        BadJob { at } => { std.sys.Stdio.eprintln("damaged job file (at $at)"); 1 }
+        arm.Refuse { at } => { std.sys.Stdio.eprintln("left to Python (at $at)"); 1 }
+        std.sys.IoError { path, kind } => { std.sys.Stdio.eprintln("$path: $kind"); 1 }
+    }
+}

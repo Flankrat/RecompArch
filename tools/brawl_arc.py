@@ -9,6 +9,7 @@ then each entry: a 0x20-byte header (type u16, index u16, size u32, group u8, re
 and its data, padded to 0x20. Entries are found by their index field, which is how the game
 asks for them (Project+'s Syringe loader reads "file 18 in common2.pac", its core module).
 """
+import functools
 import struct
 import sys
 
@@ -17,9 +18,14 @@ import lz
 ENTRY = 0x20
 
 
+@functools.lru_cache(maxsize=2)
+def _unpacked(data):
+    return lz.decompress(data)
+
+
 def unpack(data):
-    """The archive's bytes, uncompressed."""
-    return lz.decompress(data) if lz.is_lz10(data) else data
+    """The archive's bytes, uncompressed. (The last two are kept: a build asks for the same one several times.)"""
+    return _unpacked(bytes(data)) if lz.is_lz10(data) else data
 
 
 def entries(data):

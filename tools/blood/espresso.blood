@@ -1,0 +1,100 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// What the Wii U changes: three cores and an operating system (tools/cafe_recomp.py EspressoGen; what each
+// piece does stands in runtime/cpu/ppc_espresso.h).
+namespace lift
+
+const SPR_USER_GQR: u32 = 896 // UGQR0; UGQR1-7 follow
+const SPR_CORE: u32 = 1007 // UPIR
+const LONGEST_WAIT: u32 = 12 // instructions in a loop that is looked at
+
+/// An instruction that means something else here; false: it is translated as on the GameCube and Wii.
+fn own_instruction(u: Unit, s: Site, mut t: Text) -> bool {
+    let reg = rd(s.w)
+    match s.op {
+        OP_LWARX => { indexed_address(s, false, mut t); t.l("ctx.r[$reg] = espresso_lwarx(ctx, base, ea);") }
+        OP_STWCX_DOT => { indexed_address(s, false, mut t); t.l("espresso_stwcx(ctx, base, ea, ctx.r[$reg]);") }
+        OP_ISYNC => t.l("ESPRESSO_ISYNC();"),
+        OP_EIEIO => t.l("ESPRESSO_LWSYNC();"),
+        OP_SYNC => t.l(if (s.w >> 21) & 3 == 1 { "ESPRESSO_LWSYNC();" } else { "ESPRESSO_SYNC();" }),
+        OP_DCBZ => { indexed_address(s, false, mut t); t.l("espresso_dcbz(base, ea);") }
+        OP_DCBF | OP_DCBI => {}
+        OP_MFSPR | OP_MTSPR => {
+            let n = spr(s.w)
+            if n >= SPR_USER_GQR && n < SPR_USER_GQR + 8 {
+                let q = n - SPR_USER_GQR
+                t.l(if s.op == OP_MFSPR { "ctx.r[$reg] = ctx.gqr[$q];" } else { "ctx.gqr[$q] = ctx.r[$reg];" })
+            } else if n == SPR_CORE && s.op == OP_MFSPR {
+                t.l("ctx.r[$reg] = espresso(ctx).core;")
+            } else {
+                return false
+            }
+        }
+        _ => return false,
+    }
+    true
+}
+
+/// A jump backwards counts instructions and lets the scheduler in; a loop that can only wait for another
+/// core takes more time each turn.
+fn spend(d: [u8], u: Unit, f: Fn, from: u32, target: u32, mut t: Text) fails { Unsure } {
+    let inside = f.inside(target)
+    let count = if inside { (from - target) / 4 + 1 } else { 1 }
+    let waits = inside && only_waits(d, u, f, target, from)?
+    t.l("ESPRESSO_${if waits { "WAIT" } else { "SPEND" }}($count);")
+}
+
+/// The loop from start to its jump back at last can only wait: it reads memory and compares, and every turn
+/// begins with what the one before began with (cafe_recomp.only_waits).
+fn only_waits(d: [u8], u: Unit, f: Fn, start: u32, last: u32) -> bool fails { Unsure } {
+    if !(start < last && last - start <= 4 * (LONGEST_WAIT - 1)) { return false }
+    // a bit for each general register, and 8 more for the condition fields
+    let read_first: u64 = 0
+    let written: u64 = 0
+    let loads = false
+    for k in 0..(last - start) / 4 + 1 {
+        let a = start + 4 * k
+        let .Some(w) = f.word_at(d, u, a)? else { return false }
+        let op = op_of(w)
+        let base = if ra(w) != 0 { 1u64 << ra(w) } else { 0 }
+        let rt = 1u64 << rd(w)
+        let rs = rt
+        let rA = 1u64 << ra(w)
+        let rB = 1u64 << rb(w)
+        let reads: u64 = 0
+        let writes: u64 = 0
+        let compares = false
+        match op {
+            OP_LWZ | OP_LBZ | OP_LHZ | OP_LHA => { reads = base; writes = rt; loads = true }
+            OP_LWZX | OP_LBZX | OP_LHZX | OP_LHAX | OP_LWARX => { reads = base | rB; writes = rt; loads = true }
+            OP_SYNC | OP_ISYNC | OP_EIEIO | OP_DCBST | OP_DCBF | OP_DCBT => {}
+            OP_ADDI | OP_ADDIS => { reads = base; writes = rt }
+            OP_ADD | OP_SUBF => {
+                if oe_of(w, op) { return false }
+                reads = rA | rB
+                writes = rt
+            }
+            OP_ORI | OP_ORIS | OP_XORI | OP_XORIS | OP_ANDI_DOT | OP_ANDIS_DOT | OP_EXTSB | OP_EXTSH | OP_CNTLZW | OP_RLWINM => {
+                if !(op == OP_ORI && rd(w) == ra(w) && uimm(w) == 0) { reads = rs; writes = rA }
+            }
+            OP_AND | OP_OR | OP_XOR | OP_NOR | OP_ANDC | OP_ORC | OP_NAND | OP_EQV => { reads = rs | rB; writes = rA }
+            OP_CMPI | OP_CMPLI => { reads = rA; writes = 1u64 << (32 + crfd(w)); compares = true }
+            OP_CMP | OP_CMPL => { reads = rA | rB; writes = 1u64 << (32 + crfd(w)); compares = true }
+            OP_BC => {
+                if rd(w) & 4 == 0 || lk(w) { return false } // (4: it doesn't count CTR down)
+                let to = branch_target(a, w)
+                if a == last {
+                    if to != start { return false }
+                } else if start <= to && to <= last {
+                    return false // (only ways out: what lies on another way isn't looked at)
+                }
+                if rd(w) & 16 == 0 { reads = 1u64 << (32 + ra(w) / 4) }
+            }
+            OP_B => if !(a == last && !lk(w) && branch_target(a, w) == start) { return false },
+            _ => return false,
+        }
+        if rc_of(w, op) && !compares { writes |= 1u64 << 32 }
+        read_first |= reads & ~written
+        written |= writes
+    }
+    loads && read_first & written == 0
+}

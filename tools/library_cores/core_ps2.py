@@ -90,7 +90,7 @@ CORE = {
     'build': build,
     'flags': FLAGS,
     'files': ('tools/build_game_dll.py', 'tools/code_stamp.py', 'tools/ps2/build_library.py', 'tools/ps2/ee_translate.py', 'tools/ps2/vu_translate.py',
-              *(f'tools/mips/{n}.py' for n in ('__init__', 'emit', 'flow', 'isa', 'r5900', 'semantics')),
+              *(f'tools/mips/{n}.py' for n in ('__init__', 'emit', 'flow', 'isa', 'r5900', 'semantics')), 'tools/blood_run.py', 'tools/blood_mips.py',
               *(f'runtime/ps2/{n}.cpp' for n in CALLED), 'runtime/ps2/kit/memory.cpp', 'runtime/cpu/game_dll_stack_probe.h',
               *(f'runtime/ps2/kit/{n}' for n in ('algorithm', 'cstdint', 'cstring', 'type_traits')),
               *(f'runtime/ps2/{n}' for n in ('ee_float.h', 'ee_float4.h', 'ee_interp.h', 'ee_isa.inc', 'ee_mips.h', 'ee_ops.h', 'ee_wide.h',

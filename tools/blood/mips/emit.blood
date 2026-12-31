@@ -1,0 +1,516 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Writes one function as C (tools/mips/emit.py, BlockWriter and FunctionWriter).
+namespace mips
+
+/// What every function's writer reads: the program, its functions, the options of emit.write.
+pub struct Job {
+    p: Prog,
+    /// the piece's name, in every symbol
+    name: str,
+    /// the clock is looked at where a jump that was taken lands, not at every block
+    check_taken: bool,
+    per_file: u64,
+    /// what a code file starts with; the tables' own beginning
+    head: str,
+    starts: Vec<u32>, first: Vec<u64>, blocks: Vec<Block>, tables: Vec<u32>,
+    /// the texts of the imports' libraries, as C strings, and their numbers
+    import_names: Vec<str>, import_numbers: Vec<u32>,
+}
+
+pub const NONE: u32 = 0xFFFF_FFFF
+
+/// The state while the lines of one function are written; what is about a block starts anew at each.
+pub struct W {
+    fn_first: u64, fn_end: u64,
+    /// blocks (numbers in the function) that code runs into without looking at the clock
+    fallen: Vec<bool>,
+    b: Block,
+    /// a load the current instruction must not see: its register (0: none) and its address
+    pending: u32, pending_pc: u32,
+    /// whatever comes next is the interpreter's
+    interpret_next: bool,
+    insn: Insn, slot: bool, left: u32,
+    aside: bool, new: u32, new_pc: u32,
+    /// the load that the instructions after it may overlap: its register or NONE, whether the next one
+    /// still can't, how many have
+    over: u32, over_new: bool, overlapped: u32, after_load: bool,
+    prefixes: Prefixes,
+}
+
+/// What comes after an instruction, when it isn't known here.
+const UNKNOWN: Insn = Insn { pc: NONE, word: 0, row: 0 }
+
+/// An address of the program at run time.
+pub fn Job.at(j: Job, addr: u32) -> str { if j.p.moves { "(${hx(addr)} + D)" } else { hx(addr) } }
+
+/// The value of register n, for reading.
+pub fn src(n: u32) -> str { if n != 0 { "R32($n)" } else { "0u" } }
+
+/// Writes register n now.
+pub fn W.put(mut w: W, n: u32, value: str, mut t: Lines) {
+    if n == 0 { return }
+    if w.pending == n { w.pending = 0 }     // this write comes after the load's: the load's value is lost
+    t.l("W32($n, $value);")
+}
+
+/// The immediate as the instruction uses it.
+pub fn Job.imm(j: Job, i: Insn) -> str {
+    let k = if j.p.rel_at.len() == 0 { NOWHERE } else { j.p.reloc(i.pc) }
+    let unsigned = i.is(R_UNSIGNED)
+    if k == NOWHERE { return hx(if unsigned { i.uimm() } else { i.imm() }) }
+    let there = j.at(j.p.rel_target[k])
+    if unsigned { "($there & 0xFFFFu)" } else { "MIPS_LO16($there)" }
+}
+
+/// LUI's value.
+pub fn Job.upper(j: Job, i: Insn) -> str {
+    let k = if j.p.rel_at.len() == 0 { NOWHERE } else { j.p.reloc(i.pc) }
+    if k == NOWHERE { hx(i.uimm() << 16) } else { "MIPS_HI16(${j.at(j.p.rel_target[k])})" }
+}
+
+/// A load's target, which may have to wait one instruction.
+pub fn W.load(mut w: W, i: Insn, value: str, mut t: Lines) {
+    let n = i.rt()
+    if n == 0 {
+        t.l("(void)($value);")
+        return
+    }
+    if w.pending == n { w.pending = 0 }
+    if w.aside {
+        w.new = n
+        w.new_pc = i.pc
+        t.l("ld_${hex8(i.pc)} = $value;")
+    } else {
+        t.l("W32($n, $value);")
+    }
+}
+
+/// The bytes LWL and LWR keep.
+pub fn W.old_target(w: W, i: Insn) -> str {
+    if w.pending != 0 && w.pending == i.rt() { "ld_${hex8(w.pending_pc)}" } else { src(i.rt()) }
+}
+
+fn W.landing(w: W) -> str {
+    if w.pending != 0 { "W32(${w.pending}, ld_${hex8(w.pending_pc)}); " } else { "" }
+}
+
+/// Raises an exception at this instruction and leaves. bad: the address it is about, if any
+pub fn W.trap(w: W, j: Job, code: str, bad: str, cop: u32) -> str {
+    let place = if bad.len() != 0 { "s->cop0[MIPS_C0_BADVADDR] = $bad; " } else { "" }
+    let back = if w.left != 0 { "MIPS_CYCLES(s, -${w.left}); " } else { "" }
+    "{ ${w.landing()}$place${back}mips_raise(s, $code, ${j.at(w.insn.pc)}, ${w.slot_number()}, $cop); return; }"
+}
+
+pub fn W.slot_number(w: W) -> u32 { if w.slot { 1 } else { 0 } }
+
+/// After an access that faulted: the console has set where to go on.
+pub fn W.leave_as_is(w: W) -> str { "{ ${w.landing()}MIPS_CYCLES(s, -${w.left}); return; }" }
+
+// ---------------------------------------------------------------- waits
+
+/// An instruction that a load before it may overlap: its address (or none, beyond a jump) and the registers it names.
+@derive(Copy)
+struct Ahead { here: bool, pc: u32, names: u32 }
+
+/// emit.FunctionWriter.may_overlap
+fn Job.may_overlap(j: Job, addr: u32, most: u64) -> Vec<Ahead> {
+    let out: Vec<Ahead> = []
+    let jump = NO_INSN
+    let a = addr
+    let n: u64 = 0
+    loop {
+        if n == most { return out }
+        let i = j.p.insn(a)
+        if !i.some() { return out }
+        out.push(Ahead { here: true, pc: a, names: i.reads() | i.writes() | i.delayed() })
+        if i.is(R_TIME) { return out }
+        if jump.some() { break }
+        if i.has_slot() { jump = i }
+        a += 4
+        n += 1
+    }
+    if !jump.has_target() || jump.is(R_LIKELY) { return out }
+    let to = jump.target()
+    let one = jump.flow() != FL_BRANCH || jump.goes_always()
+    if lift.has(j.p.imports, to) || (!one && lift.has(j.p.imports, a + 4)) { return out }
+    let left = most - out.len()
+    let first = j.may_overlap(to, left)
+    if one {
+        for x in first { out.push(Ahead { here: false, pc: 0, names: x.names }) }
+    } else {
+        let second = j.may_overlap(a + 4, left)
+        for k in 0..std.num.min(first.len(), second.len()) { out.push(Ahead { here: false, pc: 0, names: first[k].names | second[k].names }) }
+    }
+    out
+}
+
+fn W.overlap(mut w: W, j: Job, i: Insn, mut t: Lines) {
+    if i.pc % 16 == 0 && i.pc != w.b.start {
+        // another line of the instruction cache
+        w.overlap_done(mut t)
+        t.l("MIPS_CACHE_LINE${if w.over != NONE && w.over_new { "_AFTER_LOAD" } else { "" }}(s, ${j.at(i.pc)});")
+    }
+    if w.over == NONE { return }
+    let named = !w.over_new && ((i.reads() | i.writes() | i.delayed()) >> w.over) & 1 != 0
+    if !w.over_new { w.overlapped += 1 }
+    w.over_new = false
+    if named || i.is(R_TIME) { w.overlap_done(mut t) }
+    if named {
+        t.l("MIPS_OVERLAP_END(s);")
+        w.over = NONE
+    }
+}
+
+fn W.overlap_done(mut w: W, mut t: Lines) {
+    if w.overlapped != 0 {
+        t.l("MIPS_OVERLAP(s, ${w.overlapped});")
+        w.overlapped = 0
+    }
+}
+
+fn W.overlap_ahead(w: W, j: Job, addr: u32, mut t: Lines) {
+    if w.over == NONE { return }
+    let n: u32 = 0
+    let new = w.over_new
+    let before: Vec<u32> = []
+    let lines: Vec<u32> = []
+    for x in j.may_overlap(addr, 8) {
+        if !new && x.here && (x.pc == addr || x.pc % 16 == 0) {
+            before.push(n)
+            lines.push(x.pc)
+        }
+        if !new { n += 1 }
+        let named = !new && (x.names >> w.over) & 1 != 0
+        new = false
+        if named { break }
+    }
+    if n == 0 { return }
+    let count = "$n"
+    let k = lines.len()
+    while k != 0 {
+        k -= 1
+        count = "MIPS_IS_CACHED(s, ${j.at(lines[k])}) ? $count : ${before[k]}"
+    }
+    t.l("MIPS_OVERLAP_AHEAD(s, $count);")
+}
+
+fn W.overlap_left(w: W, mut t: Lines) {
+    if w.over != NONE { t.l("MIPS_OVERLAP_LEFT(s, ${w.over}, ${if w.over_new { 1u32 } else { 0u32 }});") }
+}
+
+// ---------------------------------------------------------------- one block
+
+/// Whether it matters that the load of the registers `loaded` lands only after i.
+fn sees_old(i: Insn, loaded: u32) -> bool { (i.reads() | i.delayed()) & loaded != 0 }
+
+fn W.run(mut w: W, j: Job, i: Insn, following: Insn, left: u32, slot: bool, mut t: Lines) fails { Unsure } {
+    w.insn = i
+    w.left = left
+    w.slot = slot
+    w.new = 0
+    if j.p.waits { w.overlap(j, i, mut t) }
+    let delayed = i.delayed()
+    w.aside = j.p.load_delay && delayed != 0 && (following.pc == NONE || sees_old(following, delayed))
+    if w.aside { t.l("uint32_t ld_${hex8(i.pc)};") }
+    match j.p.variant {
+        V_R5900 => ee_insn(j, w, i, mut t),
+        V_ALLEGREX => w.allegrex(j, i, mut t)?,
+        _ => w.meaning(j, i, mut t)?,
+    }
+    w.land(mut t)
+    w.pending = w.new
+    w.pending_pc = w.new_pc
+    if j.p.waits {
+        if delayed != 0 || (i.is(R_MEM) && !i.is(R_STORE)) {
+            w.over = i.rt()
+            w.over_new = true
+            w.overlapped = 0
+        }
+        w.after_load = delayed != 0
+    }
+}
+
+fn W.land(mut w: W, mut t: Lines) {
+    if w.pending != 0 {
+        t.l("W32(${w.pending}, ld_${hex8(w.pending_pc)});")
+        w.pending = 0
+    }
+}
+
+fn W.flag(w: W, mut t: Lines) { if w.interpret_next { t.l("MIPS_TO_INTERPRETER(s);") } }
+
+/// Writes the block's lines (BlockWriter.write).
+fn W.block(mut w: W, j: Job, mut t: Lines) fails { Unsure } {
+    let b = w.b
+    w.pending = 0
+    w.interpret_next = false
+    w.over = NONE
+    w.over_new = false
+    w.overlapped = 0
+    w.after_load = false
+    w.prefixes = Prefixes.new()
+    let after: u32 = 0      // what comes after the instruction costs
+    for n in 0..b.count { after += j.p.insn(b.start + n * 4).cost() }
+    let straight = if b.jumps() { b.count - 2 } else { b.count }
+    for n in 0..straight {
+        let i = j.p.insn(b.start + n * 4)
+        after -= i.cost()
+        let following = if n + 1 < b.count { j.p.insn(b.start + n * 4 + 4) } else { UNKNOWN }
+        if i.flow() == FL_TRAP { t.l("s->pc = ${j.at(i.pc + 4)};") }    // (a system call done natively goes on after it)
+        w.run(j, i, following, after, false, mut t)?
+    }
+    if j.p.variant == V_ALLEGREX { w.block_end(j, mut t)? }
+    if b.kind == FL_TRAP || b.kind == FL_ERET {
+        w.flag(mut t)
+        t.l("return;")
+        return
+    }
+    if !b.jumps() {
+        w.overlap_done(mut t)
+        w.go(j, b.next, true, mut t)
+        return
+    }
+    let jump = j.p.insn(b.end() - 8)
+    let slot = j.p.insn(b.end() - 4)
+    w.insn = jump
+    w.left = slot.cost()
+    w.slot = false
+    if j.p.waits {
+        w.overlap(j, jump, mut t)
+        w.after_load = false
+    }
+    let has_target = b.kind == FL_BRANCH || b.kind == FL_JUMP || b.kind == FL_CALL
+    if b.kind == FL_BRANCH {
+        t.l("const int taken = ${condition(j, w, jump)};")
+    } else if !has_target {
+        t.l("const uint32_t to = ${src(jump.rs())};")
+    }
+    let writes = jump.writes()
+    if writes != 0 {
+        let link: u32 = 0
+        while (writes >> link) & 1 == 0 { link += 1 }
+        w.put(link, j.at(jump.pc + 8), mut t)
+    }
+    w.land(mut t)
+    let slot_pc = ""
+    if slot.flow() == FL_TRAP {     // (so that a system call done natively knows where to go on)
+        let to = if has_target { j.at(b.target) } else { "to" }
+        if b.kind == FL_BRANCH && !jump.is(R_LIKELY) { to = "taken ? $to : ${j.at(b.end())}" }
+        slot_pc = "s->pc = $to;"
+    }
+    if jump.is(R_LIKELY) {
+        // the slot belongs to the taken side only
+        let on = Lines.inside()
+        w.go(j, b.end(), true, mut on)
+        let back = if j.p.slot_paid { "" } else { "MIPS_CYCLES(s, -${slot.cost()}); " }
+        t.l("if (!taken) { $back${on.text()} }")
+        if slot_pc.len() != 0 { t.l(slot_pc) }
+        w.run(j, slot, UNKNOWN, 0, true, mut t)?
+        ee_again(j, b, mut t)
+        w.go(j, b.target, false, mut t)
+        return
+    }
+    if slot_pc.len() != 0 { t.l(slot_pc) }
+    w.run(j, slot, UNKNOWN, 0, true, mut t)?
+    w.overlap_done(mut t)
+    match b.kind {
+        FL_BRANCH => {
+            t.l("if (taken) {")
+            ee_again(j, b, mut t)
+            w.go(j, b.target, false, mut t)
+            t.l("}")
+            w.go(j, b.end(), true, mut t)
+        }
+        FL_JUMP | FL_CALL => w.go(j, b.target, false, mut t),
+        _ => w.go_reg(j, mut t),
+    }
+}
+
+/// A block's number in the function being written, or NOWHERE.
+fn W.own(w: W, j: Job, addr: u32) -> u64 {
+    let lo = w.fn_first
+    let hi = w.fn_end
+    while lo < hi {
+        let mid = (lo + hi) / 2
+        if j.blocks[mid].start < addr { lo = mid + 1 } else { hi = mid }
+    }
+    if lo < w.fn_end && j.blocks[lo].start == addr { lo - w.fn_first } else { NOWHERE }
+}
+
+/// Leaves the block for a fixed address (BlockWriter._go). falls: not by a jump that was taken
+fn W.go(mut w: W, j: Job, addr: u32, falls: bool, mut t: Lines) {
+    let import = lift.lower_bound(j.p.imports, addr)
+    if import < j.p.imports.len() && j.p.imports[import] == addr {
+        w.import_call(j, import, mut t)
+        return
+    }
+    w.overlap_ahead(j, addr, mut t)
+    let there = j.p.insn(addr)
+    let landing = w.pending != 0
+    let late = if landing { "MIPS_LEAVE_PENDING(s, ${j.at(addr)}, ${w.pending}, ld_${hex8(w.pending_pc)});" } else { "" }
+    if landing && (!there.some() || sees_old(there, 1 << w.pending)) {
+        w.flag(mut t)
+        t.l(late)
+        return
+    }
+    if w.b.sync || w.interpret_next {
+        w.flag(mut t)
+        if landing { t.l(late) } else { leave_for(j, addr, mut t) }
+        return
+    }
+    let own = w.own(j, addr)
+    if own != NOWHERE {
+        if landing { t.l("W32(${w.pending}, ld_${hex8(w.pending_pc)});") }
+        if falls && j.check_taken && w.runs_past(j) {
+            w.fallen[own] = true
+            t.l("goto F_${hex8(addr)};")
+        } else {
+            t.l("goto L_${hex8(addr)};")
+        }
+        return
+    }
+    let index = lift.lower_bound(j.starts, addr)
+    if index == j.starts.len() || j.starts[index] != addr {
+        if landing { t.l(late) } else { leave_for(j, addr, mut t) }
+        return
+    }
+    let go = "MIPS_GO(s, ${j.at(addr)}, mips_base_${j.name} + $index, mips_${j.name}_${hex8(addr)});"
+    if landing {
+        // (what the function starts with is only known while memory holds its bytes)
+        t.l("if (s->code_ok[mips_base_${j.name} + $index] == 1) {")
+        t.l("W32(${w.pending}, ld_${hex8(w.pending_pc)});")
+        t.l(go)
+        t.l("}")
+        t.l(late)
+    } else {
+        t.l(go)
+    }
+}
+
+fn leave_for(j: Job, addr: u32, mut t: Lines) {
+    t.l("s->pc = ${j.at(addr)};")
+    t.l("return;")
+}
+
+/// Variant.runs_past: whether emit's check='taken' goes on without looking at the clock when this block's branch isn't taken.
+fn W.runs_past(w: W, j: Job) -> bool {
+    if j.p.variant != V_ALLEGREX || w.b.kind != FL_BRANCH { return true }
+    let i = j.p.insn(w.b.end() - 8)
+    match i.op() {
+        OP_BEQ | OP_BNE => i.rs() != i.rt(),
+        OP_BLEZ | OP_BGTZ | OP_BLTZ | OP_BGEZ | OP_BLTZAL | OP_BGEZAL => i.rs() != 0,
+        _ => false,
+    }
+}
+
+/// A call of the console's system (BlockWriter._import).
+fn W.import_call(w: W, j: Job, import: u64, mut t: Lines) {
+    if w.pending != 0 { t.l("W32(${w.pending}, ld_${hex8(w.pending_pc)});") }
+    w.flag(mut t)
+    t.l("s->pc = R32(31);")
+    t.l("MIPS_CYCLES(s, 2);")
+    t.l("MIPS_IMPORT(s, &mips_imports_${j.name}[$import]);")
+    let back = w.b.end()
+    if w.b.kind == FL_CALL && w.own(j, back) != NOWHERE && !w.b.sync && !w.interpret_next {
+        t.l("if (s->pc == ${j.at(back)}) goto L_${hex8(back)};")
+    }
+    t.l("return;")
+}
+
+fn W.go_reg(w: W, j: Job, mut t: Lines) {
+    if w.pending != 0 {
+        w.overlap_left(mut t)
+        w.flag(mut t)
+        t.l("MIPS_LEAVE_PENDING(s, to, ${w.pending}, ld_${hex8(w.pending_pc)});")
+        return
+    }
+    if !w.b.sync && !w.interpret_next && w.b.table_len != 0 {
+        let known: Vec<u32> = []
+        for a in j.tables[w.b.table..w.b.table + w.b.table_len] { if w.own(j, a) != NOWHERE { known.push(a) } }
+        known.sort()
+        if known.len() != 0 {
+            t.l("switch (to${if j.p.moves { " - D" } else { "" }}) {")
+            for k in 0..known.len() {
+                if k != 0 && known[k] == known[k - 1] { continue }
+                let on = Lines.inside()
+                w.overlap_ahead(j, known[k], mut on)
+                on.l("goto L_${hex8(known[k])};")
+                t.l("case ${hx(known[k])}: ${on.text()}")
+            }
+            t.l("default: break;")
+            t.l("}")
+        }
+    }
+    w.overlap_left(mut t)
+    w.flag(mut t)
+    t.l("s->pc = to;")
+    t.l("return;")
+}
+
+fn condition(j: Job, w: W, i: Insn) -> str {
+    match j.p.variant {
+        V_R5900 => ee_condition(w, i),
+        V_ALLEGREX => allegrex_condition(i),
+        _ => fill(CONDITION[i.op().to_u64()], src(i.rs()), src(i.rt()), ""),
+    }
+}
+
+// ---------------------------------------------------------------- one function
+
+fn Job.entry(j: Job, start: u32, returns: bool, mut out: std.bytes.Bytes) {
+    out.push_str("    case ${hx(start)}: ")
+    let named = if returns { j.may_overlap(start, 8) } else { [] }
+    if named.len() != 0 {
+        out.push_str("if (over) { static const uint32_t named[] = { ")
+        let here: u32 = 0
+        for k in 0..named.len() {
+            if k != 0 { out.push_str(", ") }
+            out.push_str(hx(named[k].names))
+            if named[k].here { here += 1 }
+        }
+        out.push_str(" }; MIPS_OVERLAP_HERE(s, over, ${j.at(start)}, named, $here, ${named.len()}); } ")
+    }
+    out.push_str("goto L_${hex8(start)};\n")
+}
+
+/// The function's text (FunctionWriter.text), with the empty line that joins it to the next one.
+pub fn write_function(j: Job, n: u64) -> std.bytes.Bytes fails { Unsure } {
+    let first = j.first[n]
+    let end = j.first[n + 1]
+    let start = j.starts[n]
+    let w = W {
+        fn_first: first, fn_end: end, fallen: Vec.filled(end - first, false), b: j.blocks[first], pending: 0, pending_pc: 0,
+        interpret_next: false, insn: NO_INSN, slot: false, left: 0, aside: false, new: 0, new_pc: 0,
+        over: NONE, over_new: false, overlapped: 0, after_load: false, prefixes: Prefixes.new(),
+    }
+    let t = Lines.new()
+    let ends: Vec<u64> = [0]
+    for k in first..end {
+        w.b = j.blocks[k]
+        w.block(j, mut t)?
+        ends.push(t.out.len())
+    }
+    let out = std.bytes.Bytes.with_capacity(t.out.len() + (end - first) * 200 + 512)
+    out.push_str("void mips_${j.name}_${hex8(start)}(MipsState* s)\n{\n")
+    if j.p.moves { out.push_str("    const uint32_t D = s->code_move[mips_number_${j.name}];\n") }
+    if j.p.waits { out.push_str("    const uint32_t over = MIPS_OVERLAP_TAKE(s);\n    (void)over;\n") }
+    out.push_str("    switch (s->pc${if j.p.moves { " - D" } else { "" }})\n    {\n")
+    let returns: Vec<u32> = [start]
+    for k in first..end { if j.blocks[k].kind == FL_CALL || j.blocks[k].kind == FL_CALL_REG { returns.push(j.blocks[k].end()) } }
+    returns.sort()
+    for k in first..end { j.entry(j.blocks[k].start, j.p.waits && lift.has(returns, j.blocks[k].start), mut out) }
+    out.push_str("    default: return; /* (never: the tables hold only the addresses above) */\n    }\n")
+    for k in first..end {
+        let b = j.blocks[k]
+        out.push_str("L_${hex8(b.start)}:\n    MIPS_CHECK(s, ${j.at(b.start)});\n")
+        if w.fallen[k - first] { out.push_str("F_${hex8(b.start)}:\n") }
+        if j.p.waits { out.push_str("    MIPS_CACHE_LINE(s, ${j.at(b.start)});\n") }
+        let cost: u32 = 0
+        for m in 0..b.count { cost += j.p.insn(b.start + m * 4).cost() }
+        out.push_str("    MIPS_CYCLES(s, $cost);\n    {\n")
+        out.push_bytes(t.out.view_of()[ends[k - first]..ends[k - first + 1]])
+        out.push_str("    }\n")
+    }
+    out.push_str("}\n")
+    out
+}

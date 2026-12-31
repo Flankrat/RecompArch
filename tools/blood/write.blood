@@ -1,0 +1,53 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// The C++ text of one function, line by line, and the small pieces every line is made of.
+namespace lift
+
+/// Collects an entry's lines: joined by newlines, each with a tab per level. In `flat` mode (a switch's
+/// cases) they are joined by spaces instead.
+pub struct Text { out: std.bytes.Bytes, level: u64, started: bool, flat: bool }
+
+pub fn Text.new() -> Text { Text { out: std.bytes.Bytes.with_capacity(16384), level: 1, started: false, flat: false } }
+
+/// One line.
+pub fn Text.l(mut t: Text, s: str) {
+    if t.started { t.out.push_byte(if t.flat { ' ' } else { '\n' }) }
+    t.started = true
+    for _ in 0..t.level { t.out.push_byte('\t') }
+    t.out.push_str(s)
+}
+
+/// Opens a block: the line, and what follows one level deeper.
+pub fn Text.open(mut t: Text, s: str) { t.l(s); t.level += 1 }
+pub fn Text.close(mut t: Text) { t.level -= 1; t.l("}") }
+
+const HEX: [u8; 16] = b"0123456789ABCDEF"
+
+/// Upper-case hexadecimal digits without leading zeros.
+pub fn digits(v: u32) -> str {
+    let s = ""
+    let shift: u32 = 28
+    while shift > 0 && v >> shift == 0 { shift -= 4 }
+    loop {
+        s.push_byte(HEX[((v >> shift) & 15).to_u64()])
+        if shift == 0 { break }
+        shift -= 4
+    }
+    s
+}
+
+/// A number the way the releases' merge reads it: 0x1Fu.
+pub fn hx(v: u32) -> str { "0x${digits(v)}u" }
+/// A general register.
+pub fn r(n: u32) -> str { "ctx.r[$n]" }
+
+/// A code address as the game sees it: a relocatable module's own ones move by where it was loaded.
+pub fn Unit.game_address(u: Unit, a: u32) -> str {
+    if u.relocated && a >= u.canon_lo && a < u.canon_hi { "(${hx(a)} + g_ppcModDelta[${u.reloc_index}])" } else { hx(a) }
+}
+
+/// A text of the job file.
+pub fn text_of(d: [u8], s: Span) -> str fails { Unsure } {
+    try { std.bytes.to_str(d[s.at..s.at + s.len])? } catch { std.Malformed { .. } => fail Unsure { at: 0 } }
+}
+
+pub fn Fn.label(f: Fn, a: u32) -> str { "loc_${digits(a.wrapping_sub(f.start))}" }
