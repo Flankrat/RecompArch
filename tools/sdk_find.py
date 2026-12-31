@@ -340,7 +340,9 @@ class Game:
 
     def words(self, start):
         f = self.funcs[self.index[start]]
-        return [self.dol.read32(a) for a in range(f['start'], f['end'], 4)]
+        # (in one go; a function that runs out of its section word by word, None for what isn't there)
+        whole = self.dol.words_at(f['start'], (f['end'] - f['start'] + 3) // 4)
+        return list(whole) if whole is not None else [self.dol.read32(a) for a in range(f['start'], f['end'], 4)]
 
     def key(self, start):
         """The function's code with what differs between games masked out (norm), as a hash:

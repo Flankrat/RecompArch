@@ -100,8 +100,7 @@ def _words(dol):
     for s in dol.text:
         if s.embedded or s.container:
             continue
-        for i in range(s.size // 4):
-            words[s.addr + i * 4] = struct.unpack_from('>I', s.data, i * 4)[0]
+        words.update(zip(range(s.addr, s.addr + s.size, 4), struct.unpack_from(f'>{s.size // 4}I', s.data)))
     return words
 
 

@@ -181,8 +181,7 @@ def analyse(dol, funcs, discovered, return_points=()):
     for s in dol.text:
         if s.embedded or s.container:
             continue
-        for i in range(s.size // 4):
-            words[s.addr + i * 4] = struct.unpack_from('>I', s.data, i * 4)[0]
+        words.update(zip(range(s.addr, s.addr + s.size, 4), struct.unpack_from(f'>{s.size // 4}I', s.data)))
         secs.append((f'text{s.index}', s.addr, s.size // 4))
     r = _scan(secs, words, funcs)
     func_starts = {f[0] for f in funcs}
@@ -207,7 +206,7 @@ def analyse_module(folder, entries=(), prefix=''):
     img = open(os.path.join(folder, prefix + 'image.bin'), 'rb').read()
     begin = info['text']
     n = len(img) // 4
-    words = {begin + i * 4: struct.unpack_from('>I', img, i * 4)[0] for i in range(n)}
+    words = dict(zip(range(begin, begin + 4 * n, 4), struct.unpack_from(f'>{n}I', img)))
     funcs = load_functions(os.path.join(folder, prefix + 'functions.json'))
     r = _scan([(info.get('name', os.path.basename(folder)), begin, n)], words, funcs,
               data=set(info.get('masked', [])))
