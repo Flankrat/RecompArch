@@ -5,7 +5,6 @@ it runs."""
 import os
 import random
 import re
-import shutil
 import subprocess
 import sys
 import tempfile
@@ -19,6 +18,9 @@ import recomp                                   # noqa: E402
 import region_map                               # noqa: E402
 from dol import Section                         # noqa: E402
 from regions import Executable                  # noqa: E402
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from cxx_compiler import find_cxx                # noqa: E402
 
 BASE = 0x80004000
 
@@ -108,7 +110,7 @@ class SharedProgramsTest(unittest.TestCase):
         self.assertEqual(len(g.deltas), recomp.MOST_DELTAS)
 
 
-CLANG = shutil.which('clang++')
+CXX = find_cxx()
 RUNTIME = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), 'runtime')
 # The program's side: it runs every function of every program from the same registers and prints what they end with. A computed call
 # makes another program the current one, as the runtime does while a loader brings it in, runs one of its functions, and comes back.
@@ -247,7 +249,7 @@ class Discs:
                 depth[0] -= 1
 
 
-@unittest.skipUnless(CLANG, 'no clang++')
+@unittest.skipUnless(CXX, 'no C++ compiler')
 class RunTest(unittest.TestCase):
     def files(self, disc, folder):
         rels = [release(p, k, f'p{k}', other=k > 0) for k, p in enumerate(disc.programs)]
@@ -273,7 +275,7 @@ class RunTest(unittest.TestCase):
                 with open(os.path.join(folder, 'sources.txt'), encoding='utf-8') as f:
                     sources = [os.path.join(folder, *n.split('/')) for n in [*f.read().split(), 'main.cpp']]
                 exe = os.path.join(folder, 'run.exe')
-                made = subprocess.run([CLANG, '-std=c++20', '-O1', '-w', *(['-DCONTINUATIONS'] if any(line.startswith('from') for line in disc.expected()) else []), '-I', folder, '-I', os.path.join(RUNTIME, 'cpu'), '-I', RUNTIME, *sources, '-o', exe],
+                made = subprocess.run([*CXX, '-std=c++20', '-O1', '-w', *(['-DCONTINUATIONS'] if any(line.startswith('from') for line in disc.expected()) else []), '-I', folder, '-I', os.path.join(RUNTIME, 'cpu'), '-I', RUNTIME, *sources, '-o', exe],
                                       capture_output=True, text=True)
                 self.assertEqual(made.returncode, 0, made.stderr[-3000:])
                 ran = subprocess.run([exe], capture_output=True, text=True, timeout=60)
