@@ -69,12 +69,12 @@ class NamesStayOutOfCodeTest(unittest.TestCase):
         # paired, so named with its ns), and a module function's (with the module's C name)
         named = {'name': 'OSReport', 'sym': 'memcpy', 'sig': 'VISetBlack \tvi.a vi.o'}
         reference = types.SimpleNamespace(
-            region=types.SimpleNamespace(ns='rsbe'), names={},
+            region=types.SimpleNamespace(ns='rsbe'), names={}, kinds={},
             funcs=[dict(named, start=0x80003100, end=0x80003140)],
             mods=[types.SimpleNamespace(cname='sora_melee', idx=1,
                                         funcs=[dict(named, start=0x80701000, end=0x80701010)])])
         program = types.SimpleNamespace(
-            region=recomp.Executable(types.SimpleNamespace(game_id='RSBE01', name='Brawl', ns='rsbe'), 'zlj_f'),
+            region=recomp.Executable(types.SimpleNamespace(game_id='RSBE01', name='Brawl', ns='rsbe'), 'zlj_f'), kinds={},
             names={}, funcs=[dict(named, start=0x80004000, end=0x80004040)], mods=[])
         gen = recomp.Generator([reference, program])
         gen.pair()

@@ -1,0 +1,362 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// A Game Boy Advance cartridge from its bytes to its C files, all in one go (tools/gameboy/gba_recomp.py find_code and
+// recompile, tools/arm/emit_blocks.py Code). Why things are done so is told there.
+namespace arm
+
+const CARTRIDGE: i64 = 0x0800_0000
+
+/// Places in the cartridge, a bit each.
+struct Places { words: Vec<u64>, count: u64 }
+
+fn Places.new(size: u64) -> Places { Places { words: Vec.filled(size / 64 + 1, 0), count: 0 } }
+@inline
+fn Places.has(p: Places, i: u64) -> bool { i >> 6 < p.words.len() && p.words[i >> 6] >> (i & 63) & 1 != 0 }
+@inline
+fn Places.add(mut p: Places, i: u64) {
+    p.words[i >> 6] |= 1u64 << (i & 63)
+    p.count += 1
+}
+
+/// Everything found so far: emit_blocks.Code.
+struct Cartridge {
+    rom: Image, end: i64,
+    /// by address: ARM's in words, Thumb's in halfwords
+    arm: Places, thumb: Places,
+    /// size of a page, and which of them hold known code or are named by it (what _where_code_is() goes by)
+    around: i64, pages: Vec<bool>,
+}
+
+@inline
+fn place_of(a: i64, thumb: bool) -> u64 { (a - CARTRIDGE).to_u64() >> (if thumb { 1u64 } else { 2u64 }) }
+
+@inline
+fn Cartridge.inside(c: Cartridge, a: i64) -> bool { a >= CARTRIDGE && a < c.end }
+
+@inline
+fn Cartridge.has(c: Cartridge, a: i64, thumb: bool) -> bool {
+    c.inside(a) && a & (if thumb { 1i64 } else { 3i64 }) == 0 && (if thumb { c.thumb.has(place_of(a, true)) } else { c.arm.has(place_of(a, false)) })
+}
+
+/// Code.at: a half of a Thumb BL is an instruction of its own.
+fn Cartridge.at(c: Cartridge, a: i64, thumb: bool) -> Insn {
+    if a & (if thumb { 1i64 } else { 3i64 }) != 0 { return NOTHING }
+    let word = c.rom.read(a, if thumb { 2 } else { 4 }, ANY)
+    if word < 0 { NOTHING } else { single(word.to_u32(), thumb, A_THUMB) }
+}
+
+/// isa.decode
+fn single(word: u32, thumb: bool, arch: u32) -> Insn { finished(if thumb { decode_half(word & 0xFFFF, arch) } else { decode_word(word, arch) }) }
+
+/// Code._add
+fn Cartridge.add(mut c: Cartridge, a: i64, thumb: bool) -> Insn {
+    let i = c.at(a, thumb)
+    if i.none() { return i }
+    if thumb { c.thumb.add(place_of(a, true)) } else { c.arm.add(place_of(a, false)) }
+    if c.rom.read(a, if thumb { 2 } else { 4 }, ANY) != 0 { c.see(a) }      // (a word of zeros counts as no code)
+    i
+}
+
+fn Cartridge.see(mut c: Cartridge, a: i64) { c.pages[(a / c.around - CARTRIDGE / c.around).to_u64()] = true }
+
+fn Cartridge.take(mut c: Cartridge, s: Search) {
+    for n in 0..s.funcs.keys.len() {
+        if !s.funcs.live[n] { continue }
+        let f: view Func = s.funcs.vals[n]
+        for k in 0..f.code.len() {
+            let a = f.at.keys[k]
+            if !c.has(a, f.thumb) { let _ = c.add(a, f.thumb) }
+            if f.thumb && f.code[k].size == 4 && !c.has(a + 2, true) { let _ = c.add(a + 2, true) }
+        }
+    }
+}
+
+/// Code.target of an instruction that stands there: a key, or -1.
+fn Cartridge.target(c: Cartridge, i: Insn, a: i64, thumb: bool) -> i64 {
+    if i.op != OP_BL_SUFFIX { return target_of(i, a, thumb) }
+    if !c.has(a - 2, true) { return -1 }
+    call_target(c.at(a - 2, true), i, a)
+}
+
+/// Where the two halves of a Thumb BL lead: a key, or -1.
+fn call_target(before: Insn, i: Insn, a: i64) -> i64 { if before.op != OP_BL_PREFIX { -1 } else { key(a + 2 + before.imm + i.imm & 0xFFFF_FFFF, true) } }
+
+@inline
+fn goes_on(i: Insn) -> bool { i.cond != ALWAYS || i.flow == FL_NONE || i.flow == FL_EXCEPTION }
+
+/// Code.follow
+fn Cartridge.follow(mut c: Cartridge, move places: Vec<i64>) {
+    let todo = move places
+    while todo.try_pop() is .Some(k) {
+        let a = at_of(k)
+        let thumb = thumb_of(k)
+        if c.has(a, thumb) { continue }
+        let i = c.add(a, thumb)
+        if i.none() { continue }
+        let to = c.target(i, a, thumb)
+        if i.op == OP_BL_PREFIX && c.has(a + 2, true) { to = c.target(c.at(a + 2, true), a + 2, true) }
+        if to >= 0 { todo.push(to) }
+        if goes_on(i) || i.calls() { todo.push(key(a + i.size.to_i64(), thumb)) }
+    }
+}
+
+/// Whether an instruction that saves the return address stands there (_begins, and what _pointed_to asks for).
+fn Cartridge.begins(c: Cartridge, a: i64, thumb: bool) -> bool {
+    if thumb { return c.rom.read(a + 1, 1, ANY) == 0xB5 }
+    c.rom.read(a + 2, 2, ANY) == 0xE92D && c.rom.read(a + 1, 1, ANY) & 0x40 != 0
+}
+
+/// _pointed_to
+fn Cartridge.pointed_to(c: Cartridge, mut entries: Set<i64>) {
+    let at = CARTRIDGE
+    while at + 4 <= c.end {
+        let w = c.rom.read(at, 4, ANY)
+        at += 4
+        if w < CARTRIDGE || w >= c.end - 4 { continue }
+        let thumb = w & 1 != 0
+        if (thumb || w & 3 == 0) && c.begins(w & ~1i64, thumb) { entries.insert(key(w & ~1i64, thumb)); () }
+    }
+}
+
+/// _where_code_is, as the image the finder gets.
+fn Cartridge.parts(c: Cartridge) -> Image {
+    let m = Image { segs: [], bytes: [], patched: Set.new(), written: Set.new() }
+    let from: i64 = 0
+    let behind: i64 = 0
+    for n in 0..c.pages.len() + 1 {
+        let first: i64 = 0
+        if n < c.pages.len() {
+            if !c.pages[n] { continue }
+            let page = CARTRIDGE / c.around + n.to_i64()
+            first = std.num.max(CARTRIDGE, (page - 1) * c.around)
+            let last = std.num.min(c.end, (page + 2) * c.around)
+            if behind != 0 && first <= behind { behind = last; continue }
+            if behind == 0 { from = first; behind = last; continue }
+            m.put(c.rom, from, behind)
+            from = first
+            behind = last
+        } else if behind != 0 { m.put(c.rom, from, behind) }
+    }
+    m
+}
+
+fn Image.put(mut m: Image, rom: Image, first: i64, end: i64) {
+    m.segs.push(Seg { addr: first, end, from: m.bytes.len().to_i64(), code: true, constant: true })          // (nothing writes to a cartridge)
+    let bytes: [u8] = rom.bytes
+    m.bytes.push_bytes(bytes[(first - CARTRIDGE).to_u64()..(end - CARTRIDGE).to_u64()])
+}
+
+/// find_code, without what the running game missed.
+fn Cartridge.find(mut c: Cartridge, most_rounds: u64) fails { Refuse } {
+    let start = key(CARTRIDGE, false)
+    if c.end - CARTRIDGE <= 8 * c.around {
+        let m = Image { segs: [], bytes: [], patched: Set.new(), written: Set.new() }
+        m.put(c.rom, CARTRIDGE, c.end)
+        c.take(discover(move m, A_THUMB, Asked { entries: [start], hints: [], pointers: true, gaps: true })?)
+        return
+    }
+    let entries: Set<i64> = Set.new()
+    let named: Set<i64> = Set.new()
+    entries.insert(start)
+    c.pointed_to(mut entries)
+    for k in entries.items_view() { c.see(at_of(k)) }
+    let between = false
+    let asked: u64 = 0
+    let rounds: u64 = 0
+    loop {
+        let known = entries.len() + named.len()
+        let still = asked == known                  // (nothing new leads out of the parts)
+        if (between && still) || rounds == most_rounds + 4 { return }
+        between = between || still || rounds >= most_rounds
+        asked = known
+        rounds += 1
+        let sorted: Vec<i64> = []
+        for k in entries.items_view() { sorted.push(k) }
+        sorted.sort()
+        let s = discover(c.parts(), A_THUMB, Asked { entries: sorted, hints: [], pointers: true, gaps: between })?
+        c.take(s)
+        for n in 0..s.funcs.keys.len() {
+            if !s.funcs.live[n] { continue }
+            let f: view Func = s.funcs.vals[n]
+            for to in f.leaves_to() {
+                let a = at_of(to)
+                if !c.inside(a) || s.fi.m.is_code(a) || c.rom.read(a, if thumb_of(to) { 2 } else { 4 }, ANY) <= 0 { continue }
+                // (between functions there are pictures, too: only what looks like a function leads on)
+                if (!between || c.begins(a, thumb_of(to))) && entries.insert(to) { c.see(a) }
+            }
+            if between { continue }
+            for l in f.literals.keys {
+                let w = c.rom.read(l, 4, ANY)
+                if w & 1 != 0 && w > 0 && c.inside(w) && !s.fi.m.is_code(w) && named.insert(w) { c.see(w) }
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------- groups
+
+fn root_of(mut parent: Vec<u32>, n: u32) -> u32 {
+    let a = n
+    while parent[a.to_u64()] != a {
+        let up = parent[parent[a.to_u64()].to_u64()]
+        parent[a.to_u64()] = up
+        a = up
+    }
+    a
+}
+
+/// Puts instruction number n into one group with the one at `a`, if that is known. The lowest number stands for a group.
+fn Cartridge.join(c: Cartridge, before: Vec<u32>, n: u64, a: i64, thumb: bool, mut parent: Vec<u32>) {
+    if !c.has(a, thumb) { return }
+    let places: view Places = if thumb { c.thumb } else { c.arm }
+    let p = place_of(a, thumb)
+    let at = before[p >> 6] + (places.words[p >> 6] & (1u64 << (p & 63)) - 1).popcount().to_u32()
+    let x = root_of(mut parent, at)
+    let y = root_of(mut parent, n.to_u32())
+    if x < y { parent[y.to_u64()] = x } else { parent[x.to_u64()] = y }
+}
+
+/// The groups of one state (Code.groups), each cut into pieces of at most `limit` instructions.
+fn Cartridge.groups(c: Cartridge, thumb: bool, limit: u64, mut out: Vec<Group>) {
+    let places: view Places = if thumb { c.thumb } else { c.arm }
+    let count = places.count
+    let before = Vec.with_capacity<u32>(places.words.len())     // (how many lie below each word of bits)
+    let all = Vec.with_capacity<i64>(count)
+    let shift: i64 = if thumb { 1 } else { 2 }
+    for n in 0..places.words.len() {
+        before.push(all.len().to_u32())
+        let w = places.words[n]
+        while w != 0 {
+            all.push(CARTRIDGE + ((n * 64 + w.trailing_zeros()).to_i64() << shift))
+            w &= w - 1
+        }
+    }
+    let code = Vec.with_capacity<Insn>(count)
+    let parent = Vec.with_capacity<u32>(count)
+    for n in 0..count { parent.push(n.to_u32()); code.push(c.at(all[n], thumb)) }
+    for n in 0..count {
+        let i = code[n]
+        if goes_on(i) || i.calls() { c.join(before, n, all[n] + i.size.to_i64(), thumb, mut parent) }
+        if i.flow == FL_JUMP {
+            let to = c.target(i, all[n], thumb)
+            if to >= 0 && thumb_of(to) == thumb { c.join(before, n, at_of(to), thumb, mut parent) }
+        }
+    }
+    let open: Vec<u32> = Vec.filled(count, NOWHERE)      // the piece each group's next instruction goes into
+    for n in 0..count {
+        let r = root_of(mut parent, n.to_u32()).to_u64()
+        if open[r] == NOWHERE || out[open[r].to_u64()].at.len() >= limit {
+            open[r] = out.len().to_u32()
+            out.push(Group { name: "", thumb, at: [], code: [] })
+        }
+        let g = open[r].to_u64()
+        out[g].at.push(all[n])
+        out[g].code.push(code[n])
+    }
+}
+
+// ---------------------------------------------------------------- the files
+
+/// A group's C function and what the console finds it by.
+fn Blocks.entry_text(b: Blocks, g: u64) -> std.bytes.Bytes fails { Refuse } {
+    let out = b.text(g)?
+    let group: view Group = b.groups[g]
+    let n: view str = group.name
+    out.push_str("static const uint32_t ${n}_at[] = { ")
+    for k in 0..group.at.len() {
+        out.push_str(if k == 0 { "0x" } else { ", 0x" })
+        push_hex(mut out, (group.at[k] - CARTRIDGE).to_u64())
+    }
+    out.push_str(" };\nconst RetroFunc ${n}_entry = { (RetroFn)$n, ${n}_at, ${if group.thumb { "s_thumb" } else { "0" }}, ${group.at.len()} };\n\n")
+    out
+}
+
+/// Job: "ARG1", 1 every instruction, find_code's AROUND and MOST_ROUNDS, the most instructions of a function and of a file, the
+/// ROM's CRC, the text at the head of every file, the name, the ROM, the missed places' addresses and states.
+/// Result: "ARH1", how many ARM and Thumb instructions, the number of files, for each its name and its text, the groups' lengths * 2
+/// (+ 1: Thumb), the addresses of all of them.
+pub fn cartridge_job(d: [u8]) -> std.bytes.Bytes needs { std.tasks.Tasks } fails { lift.BadJob, Refuse } {
+    let r = lift.Reader { at: 0 }
+    if r.u32(d)? != 0x3147_5241 { fail lift.BadJob { at: 0 } }
+    let every = r.u32(d)? != 0
+    let around = r.u32(d)?.to_i64()
+    let most_rounds = r.u32(d)?.to_u64()
+    let limit = r.u32(d)?.to_u64()
+    let per_file = r.u32(d)?.to_u64()
+    let crc = r.u32(d)?
+    let given = job_text(d, r.blob(d)?)?
+    let name = job_text(d, r.blob(d)?)?
+    let rom = r.blob(d)?
+    let addresses = wide_list(d, mut r)?
+    let states = r.list(d)?
+    if r.at != d.len() || rom.len == 0 || rom.len > 0x200_0000 || rom.at + rom.len > d.len() || limit == 0 || states.len() != addresses.len()
+        || around < 0x400 || around > 0x100_0000 || most_rounds > 100 { fail lift.BadJob { at: r.at } }
+    let end = CARTRIDGE + rom.len.to_i64()
+    let c = Cartridge {
+        rom: Image { segs: [Seg { addr: CARTRIDGE, end, from: 0, code: true, constant: true }], bytes: d[rom.at..rom.at + rom.len].to_vec(), patched: Set.new(), written: Set.new() },
+        end, arm: Places.new(rom.len / 4 + 1), thumb: Places.new(rom.len / 2 + 1), around, pages: Vec.filled(rom.len / around.to_u64() + 2, false),
+    }
+    c.find(most_rounds)?
+    let missed: Vec<i64> = []
+    for n in 0..addresses.len() { missed.push(key(addresses[n], states[n] != 0)) }
+    c.follow(move missed)
+
+    let groups: Vec<Group> = []
+    c.groups(false, limit, mut groups)
+    c.groups(true, limit, mut groups)
+    groups.sort_by { a, b => key(a.at[0], a.thumb).cmp(key(b.at[0], b.thumb)) }
+    let b = Blocks { arch: A_THUMB, groups: move groups, places: Map.new() }
+    let numbers: Vec<u64> = []
+    for g in 0..b.groups.len() {
+        numbers.push(g)
+        b.groups[g].name = "${name}_f_${plain8(b.groups[g].at[0])}${if b.groups[g].thumb { "t" } else { "" }}"
+        for k in 0..b.groups[g].at.len() { b.places.insert(key(b.groups[g].at[k], b.groups[g].thumb), g << 32 | k) }
+    }
+    let texts = std.tasks.par_map_dynamic(numbers, 16) { g => try b.entry_text(g) }
+
+    let head = if every { "#define GBA_EVERY\n$given" } else { given }
+    let total: u64 = 4096
+    for t in texts { if t is .Ok(text) { total += text.len() + 512 } }
+    let out = std.bytes.Bytes.with_capacity(total)
+    out.push_u32_le(0x3148_5241)
+    out.push_u32_le(c.arm.count.to_u32())
+    out.push_u32_le(c.thumb.count.to_u32())
+    out.push_u32_le(0)
+    let text = std.bytes.Bytes.new()
+    text.push_str(head)
+    for g in b.groups { text.push_str("ARM_FUNCTION(${g.name});\n") }
+    put_file(mut out, "${name}_code.h", text.view_of())
+    let files: u32 = 0
+    let size: u64 = 0
+    let longest: u64 = 1
+    text.clear()
+    for g in 0..b.groups.len() {
+        match texts[g] {
+            .Ok(t) => text.push_bytes(t.view_of())
+            .Err(e) => fail Refuse { at: e.at }
+        }
+        size += b.groups[g].at.len()
+        longest = std.num.max(longest, b.groups[g].at.len())
+        if size >= per_file || g + 1 == b.groups.len() {
+            let whole = std.bytes.Bytes.with_capacity(text.len() + 512)
+            whole.push_str("$head#include \"${name}_code.h\"\n\nstatic const uint8_t s_thumb[$longest] = { [0 ... ${longest - 1}] = 1 };\n\n")
+            whole.push_bytes(text.view_of())
+            put_file(mut out, "${name}_$files.c", whole.view_of())
+            files += 1
+            text.clear()
+            size = 0
+            longest = 1
+        }
+    }
+    text.push_str(head)
+    for g in b.groups { text.push_str("extern const RetroFunc ${g.name}_entry;\n") }
+    text.push_str("\nstatic const RetroFunc* const s_funcs[] = { ")
+    for g in 0..b.groups.len() { text.push_str("${if g == 0 { "" } else { ", " }}&${b.groups[g].name}_entry") }
+    if b.groups.len() == 0 { text.push_str("0") }
+    text.push_str(" };\nconst GbaGame* gba_$name(void)\n{\n    static const GbaGame g = { GBA_ABI, ${rom.len}, 0x${plain8(crc.to_i64())}, ${b.groups.len()}, s_funcs, ${c.arm.count + c.thumb.count} };\n    return &g;\n}\n")
+    put_file(mut out, "${name}_index.c", text.view_of())
+    out.put_u32_le(12, files + 2)
+    out.push_u32_le(b.groups.len().to_u32())
+    for g in b.groups { out.push_u32_le((g.at.len() << 1 | (if g.thumb { 1u64 } else { 0u64 })).to_u32()) }
+    for g in b.groups { for a in g.at { out.push_u32_le(a.to_u32()) } }
+    out
+}

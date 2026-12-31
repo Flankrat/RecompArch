@@ -47,7 +47,8 @@ ANDROID_TARGET = 'aarch64-unknown-linux-android28'
 # (tools/blood_run.py)
 REFERENCES = ('analyze.py', 'blood_*.py', 'cafe_recomp.py', 'code_shape.py', 'coverage.py', 'dol.py', 'native_layers.py', 'nds_recomp.py', 'ppc.py',
               'ppc_isa.py', 'recomp.py',
-              'saturn_sh2.py', 'sdk_find.py', 'sdk_libs.py', 'arm/*.py', 'dreamcast/program.py', 'mips/*.py', 'ps3/ppu*.py', 'superh/*.py',
+              'saturn_sh2.py', 'sdk_find.py', 'sdk_libs.py', 'arm/*.py', 'dreamcast/program.py', 'gameboy/gba_recomp.py',
+              'mips/*.py', 'ps3/ppu*.py', 'superh/*.py',
               '../runtime/ps3/ppu/ppu_isa.inc')     # (the table that ps3/ppu_isa.py reads)
 MADE_FOR = os.path.join(SOURCE, 'made_for.blood')     # (written here for every build, not kept in the repository)
 
