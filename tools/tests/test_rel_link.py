@@ -79,6 +79,25 @@ class RelLinkTest(unittest.TestCase):
         self.assertEqual(self.word(0x10), 0x48000001 | (0x0C & 0x03FFFFFC))            # +0x10 -> +0x1C
         self.assertEqual(self.word(0x14), self.addr + 4)
 
+    def test_every_type(self):
+        S, P, high, low = 0x8123C678, 0x80004000, 0x48000003, 0x40820003
+        for types, before, after in (
+                ((1,), 0, S), ((2,), high, 0x4923C67B), ((10,), high, high | S - P & 0x03FFFFFC), ((7, 8, 9), low, 0x4082C67B),
+                ((11, 12, 13), low, 0x40828000 | S - P & 0x7FFC | 3), ((201,), low, low)):
+            for kind in types:
+                data = bytearray(struct.pack('>2I', 1, before))
+                rel_link.apply_reloc([0, 8, True, data], 4, kind, S, P)
+                self.assertEqual(data.hex(), struct.pack('>2I', 1, after).hex(), kind)
+        for kind, target, half in ((3, S, 0xC678), (4, S, 0xC678), (5, S, 0x8123), (6, S, 0x8124), (6, S - 0x8000, 0x8123)):
+            data = bytearray(4)
+            rel_link.apply_reloc([0, 4, True, data], 2, kind, target, P)
+            self.assertEqual(data, struct.pack('>2H', 0, half), kind)
+        for kind, pos in ((1, 5), (1, -1), (4, 7), (10, 6), (14, 0), (0, 0)):
+            with self.assertRaises(ValueError):
+                rel_link.apply_reloc([0, 8, True, bytearray(8)], pos, kind, S, P)
+        with self.assertRaises(ValueError):
+            rel_link.apply_reloc([0, 8, False, None], 0, 1, S, P)
+
     def test_other_module_refused(self):
         rel = bytearray(make_rel())
         struct.pack_into('>I', rel, 0x58, 7)   # import from module 7, which isn't loaded

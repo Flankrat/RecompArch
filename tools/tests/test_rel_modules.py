@@ -7,6 +7,7 @@ the same wherever the game links the module.
 """
 import json
 import os
+import random
 import struct
 import sys
 import unittest
@@ -64,6 +65,24 @@ class RelModulesTest(unittest.TestCase):
             begin, _, img = linked.code_range()
             moved = [a - self.begin + begin for a in self.masked]
             self.assertEqual(rel_modules.masked_hash(img, begin, moved), want, f'at {base:08x}')
+
+    def test_branches_out_that_no_relocation_fills_in(self):
+        begin = 0x81000100
+        for seed in range(20):
+            rng = random.Random(seed)
+            words = [rng.choice((0x48000000, 0x48000000, 0x40820000, 0x4C000000)) | rng.randrange(1 << 26) & rng.choice((~0, 0x7F)) & ~2
+                     | 2 * (rng.random() < .2) for _ in range(40)]
+            m = rel_link.LinkedModule(5, [(1, begin, 160, True, bytearray(struct.pack('>40I', *words))), (2, begin + 160, 64, False, None)])
+            masked, want = {begin + 4 * k for k in range(0, 40, 7)}, {}
+            for k, w in enumerate(words):
+                at = begin + 4 * k
+                distance = (w & 0x01FFFFFC) - (w & 0x02000000)
+                if w >> 26 == 18 and not w & 2 and at not in masked and not begin <= (at + distance) % (1 << 32) < begin + 160:
+                    want[at] = 'rel24'
+            got = {}
+            rel_modules.unrelocated_branches(m, masked, got)
+            self.assertEqual(got, want)
+            self.assertTrue(want)
 
     def test_branch_into_another_module(self):
         rel = bytearray(make_rel())

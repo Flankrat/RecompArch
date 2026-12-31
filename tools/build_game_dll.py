@@ -170,16 +170,16 @@ def run_linker(cmd, linker, out):
     return subprocess.run([*cmd, *output], executable=os.path.abspath(linker), cwd=folder, capture_output=True, text=True)
 
 
-def find_llvm(given):
-    """The folder with clang and lld: --llvm, $RECOMP_LLVM, the copy shipped next to the
-    program (tools/llvm/bin), in a source checkout the pinned LLVM's developer copy (the one the
-    program itself is built with: tools/fetch_toolchain.py --developer), Visual Studio's LLVM,
-    or PATH."""
-    cands = [given, os.environ.get('RECOMP_LLVM'), os.path.join(REPO, 'tools', 'llvm', 'bin')]
+def _llvm_folders(given):
+    """find_llvm's folders in its order, each worked out only when the ones before it have no clang: asking
+    Visual Studio's installer or loading the downloader takes a good part of what a small compile does."""
+    yield given
+    yield os.environ.get('RECOMP_LLVM')
+    yield os.path.join(REPO, 'tools', 'llvm', 'bin')
     try:
         import fetch_toolchain
-        cands.append(os.path.join(fetch_toolchain.developer_dir(fetch_toolchain.default_cache(),
-                                                                fetch_toolchain.host_platform()), 'bin'))
+        yield os.path.join(fetch_toolchain.developer_dir(fetch_toolchain.default_cache(),
+                                                         fetch_toolchain.host_platform()), 'bin')
     except (ImportError, AttributeError):
         pass   # an older kit without it
     if os.name == 'nt':
@@ -188,12 +188,19 @@ def find_llvm(given):
             vs = subprocess.run([vswhere, '-latest', '-products', '*', '-property', 'installationPath'],
                                 capture_output=True, text=True).stdout.strip()
             if vs:
-                cands.append(os.path.join(vs, 'VC', 'Tools', 'Llvm', 'x64', 'bin'))
+                yield os.path.join(vs, 'VC', 'Tools', 'Llvm', 'x64', 'bin')
     clang = shutil.which('clang++') or shutil.which('clang')
     if clang:
-        cands.append(os.path.dirname(clang))
-    for d in filter(None, cands):
-        if any(os.path.exists(os.path.join(d, exe(c))) for c in ('clang++', 'clang')):
+        yield os.path.dirname(clang)
+
+
+def find_llvm(given):
+    """The folder with clang and lld: --llvm, $RECOMP_LLVM, the copy shipped next to the
+    program (tools/llvm/bin), in a source checkout the pinned LLVM's developer copy (the one the
+    program itself is built with: tools/fetch_toolchain.py --developer), Visual Studio's LLVM,
+    or PATH."""
+    for d in _llvm_folders(given):
+        if d and any(os.path.exists(os.path.join(d, exe(c))) for c in ('clang++', 'clang')):
             return d
     sys.exit('build_game_dll: clang not found (pass --llvm <folder with clang and lld>)')
 

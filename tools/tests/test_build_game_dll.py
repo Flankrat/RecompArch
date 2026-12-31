@@ -460,5 +460,23 @@ class CompilerCrashedTest(unittest.TestCase):
         self.assertTrue(b.compiler_crashed(-1073741819, ''))     # the same, as a signed exit code
         self.assertTrue(b.compiler_crashed(-11, ''))             # Linux: SIGSEGV
 
+class FindLlvm(unittest.TestCase):
+    """The clang folder: the first that has one, and what takes long is only asked when nothing before it has."""
+    def test_order(self):
+        with tempfile.TemporaryDirectory() as root:
+            folders = [os.path.join(root, n) for n in ('given', 'variable', 'path')]
+            for f in folders:
+                os.makedirs(f)
+                open(os.path.join(f, b.exe('clang')), 'w').close()
+            given, variable, path = folders
+            with mock.patch.object(b, 'REPO', root), mock.patch.dict(os.environ, {'RECOMP_LLVM': variable}), \
+                    mock.patch.object(b.shutil, 'which', return_value=os.path.join(path, 'clang')) as which, \
+                    mock.patch.object(b.subprocess, 'run', side_effect=AssertionError('asked')):
+                self.assertEqual(b.find_llvm(given), given)
+                self.assertEqual(b.find_llvm(None), variable)
+                self.assertEqual(b.find_llvm(root), variable)     # (no clang in the one given)
+                which.assert_not_called()
+
+
 if __name__ == '__main__':
     unittest.main()

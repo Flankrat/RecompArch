@@ -201,7 +201,8 @@ def generate(release, addr, module=None, image=None):
     sys.path.insert(0, TOOLS)
     import recomp
     from regions import by_id
-    rel = recomp.Release(by_id(release))
+    # (only the module the address is in: the others can be a hundred, each a few files)
+    rel = recomp.Release(by_id(release), modules={module} if module and not image else ())
     rel.names = CallNames({m.idx: m.reloc_k for m in rel.mods if hasattr(m, 'reloc_k')})
     unit = ImageUnit(rel, image[0], image[1], addr) if image else code_unit(rel, release, addr, module)
     f = next((f for f in unit.funcs if f['start'] <= addr < f['end']), None)
@@ -276,14 +277,17 @@ def build(src, out, gen, target, llvm_dir):
     flags = b.COMMON + b.TARGET[target] + ['-DPPC_HOT_DLL', '-I' + cpu, '-I' + runtime, '-I' + gen]
     if os.environ.get('RECOMP_CLANG_RESOURCE_DIR'):
         flags += ['-resource-dir', os.environ['RECOMP_CLANG_RESOURCE_DIR']]
-    objs = []
+    # (both at the same time: the game waits for the piece)
+    jobs = []
     for s, extra in ((src, []), (os.path.join(cpu, 'hot_dll_support.cpp'), ['-fno-builtin'])):
         obj = out + '.' + os.path.basename(s) + '.o'
-        r = subprocess.run([*clang_cmd, *flags, *extra, '-c', s, '-o', obj], executable=clang,
-                           capture_output=True, text=True)
-        if r.returncode:
-            raise RuntimeError(f'{os.path.basename(s)} did not compile:\n{r.stderr[:3000]}')
-        objs.append(obj)
+        jobs.append((s, obj, subprocess.Popen([*clang_cmd, *flags, *extra, '-c', s, '-o', obj], executable=clang,
+                                              stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)))
+    said = [(s, run.communicate()[0], run.returncode) for s, _, run in jobs]
+    for s, text, code in said:
+        if code:
+            raise RuntimeError(f'{os.path.basename(s)} did not compile:\n{text[:3000]}')
+    objs = [obj for _, obj, _ in jobs]
     tmp = out + '.tmp'
     cmd, linker = b.link_command(llvm, target, tmp, [os.path.abspath(o) for o in objs])
     r = b.run_linker(cmd, linker, tmp)
