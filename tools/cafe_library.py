@@ -29,7 +29,7 @@ import cafe_recomp                                      # noqa: E402
 import rpx                                              # noqa: E402
 
 # every file of ours the library depends on (the stamp, and what a build kit has to hold)
-FILES = (*(f'tools/{name}.py' for name in ('cafe_library', 'cafe_recomp', 'rpx', 'recomp', 'build_game_dll', 'code_stamp', 'analyze', 'dol',
+FILES = (*(f'tools/{name}.py' for name in ('cafe_library', 'cafe_recomp', 'blood_find', 'blood_lift', 'blood_run', 'rpx', 'recomp', 'build_game_dll', 'code_stamp', 'analyze', 'dol',
                                            'fetch_toolchain', 'game_addrs', 'game_config', 'pool', 'ppc', 'ppc_isa', 'recipes', 'region_map',
                                            'regions', 'rso', 'tgc')),
          *(f'runtime/cpu/{name}' for name in ('ppc_espresso.h', 'ppc_context.h', 'interp/FloatRules.h', 'cpu_fma3.h', 'game_dll_support.cpp',

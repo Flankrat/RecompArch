@@ -11,6 +11,7 @@ import glob
 import io
 import os
 import random
+import re
 import stat
 import subprocess
 import sys
@@ -27,6 +28,7 @@ import analyze                                          # noqa: E402
 import blood_find                                       # noqa: E402
 import blood_run                                        # noqa: E402
 import build_lifter                                     # noqa: E402
+import build_rom_code                                   # noqa: E402
 import fetch_toolchain                                  # noqa: E402
 from dol import Section                                 # noqa: E402
 from rso import Image                                   # noqa: E402
@@ -113,6 +115,17 @@ class FallbackTest(unittest.TestCase):
         with mock.patch.object(blood_run, 'program', return_value='made up'), mock.patch.object(blood_find, 'find', return_value=wrong):
             with self.assertRaises(SystemExit):
                 self.functions(RECOMP_BLOOD='check')
+
+    def test_every_consoles_list_of_files_names_the_bridges_it_needs(self):
+        # (a player's kit holds what the lists name: a bridge left out stops the build there)
+        for core, entry in build_rom_code.CORES.items():
+            files = set(entry['files'])
+            for name in sorted(files):
+                if name.endswith('.py'):
+                    with open(os.path.join(ROOT, *name.split('/')), encoding='utf-8') as f:
+                        needs = re.findall(r'^ *import (blood_\w+)', f.read(), re.M)
+                    with self.subTest(core=core, file=name):
+                        self.assertLessEqual({f'tools/{n}.py' for n in needs}, files)
 
 
 if __name__ == '__main__':
