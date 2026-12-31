@@ -3487,6 +3487,8 @@ class Generator:
             made = set()
             for k, a in members:
                 rel = self.rels[k]
+                if isinstance(a, tuple):
+                    continue   # (a module's function: return points are main.dol's)
                 if rel.overrides.get(a) or rel.hooks.get(a):
                     continue   # (the runtime's own or a mod's version: no continuation of it)
                 for rp in sorted(getattr(rel, 'return_points', ())):
