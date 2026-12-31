@@ -98,13 +98,41 @@ class Maker:
         else:                           # forever
             self.words += [imm(4, 0, 0, -rng.randint(1, 3)), NOP]
 
+    def way(self, x, at, n, out):
+        """One of two ways to a switch: the index comes from somewhere, and is compared, or cut to size, or not."""
+        rng, words = self.rng, self.words
+        y = rng.choice((6, 7, 16))
+        words += rng.choice(([], [reg(0x25, y, 0, x)], [imm(9, y, x, -1)], [imm(12, y, x, rng.choice((3, 7)))], [imm(15, 0, x, 0x8010), imm(0x23, x, x, 64)],
+                             [imm(15, 0, x, 0x8010), imm(0x23, x, x, 64)], [imm(0x23, SP, x, 16)], [imm(0x23, 4, x, 8)]))
+        if rng.random() < 0.8:
+            words.append(imm(11, x, at, n + rng.choice((0, 0, 0, 1, -1))))
+            out.append((len(words), 4, at, 0))
+            words += [NOP, NOP]
+
     def switch(self):
         rng = self.rng
         x, y, at, t = rng.sample((2, 3, 4, 5, 6, 8, 9), 4)
+        if rng.random() < 0.3:
+            x = rng.choice((16, 17, 28, 30))
         n = rng.choice((3, 4, 5, 8, 9))
         out, words = [], self.words
         how = rng.random()
-        if how < 0.5:
+        if rng.random() < 0.3:          # two ways with an index each
+            w = len(words)
+            words += [NOP, NOP]
+            self.way(x, at, n, out)
+            over = len(words)
+            words += [NOP, NOP]
+            words[w] = imm(rng.choice((4, 5)), 4, 0, len(words) - w - 1)
+            self.way(x, at, n, out)
+            words[over] = imm(4, 0, 0, len(words) - over - 1)
+            how = rng.choice((how, 1)) if out else how
+        if how == 1:
+            pass
+        elif how < 0.03:                # (a bound that says nothing)
+            words.append(imm(11, x, at, rng.choice((0, -1, -n, 0x8000))))
+            out.append((len(words), 4, at, 0))
+        elif how < 0.5:
             words.append(imm(11, x, at, n))                 # sltiu at, x, n; beq at, zero, default
             out.append((len(words), rng.choice((4, 4, 0x14)), at, 0))
         elif how < 0.65:
@@ -118,10 +146,15 @@ class Maker:
             out.append((len(words), 5, at, 0))
         else:
             words.append(imm(12, x, x, rng.choice((3, 7))))
-        if out:
+        if out and out[-1][0] == len(words):
             words += [NOP, rng.choice((NOP, reg(0, 0, x, t, 2), self.op()))]
         if rng.random() < 0.25:         # over the stack
-            words += [imm(0x2B, SP, x, 16), *([self.op()] * rng.randint(0, 2)), imm(0x23, SP, x, 16)]
+            words += [imm(0x2B, SP, x, 16), *([self.op()] * rng.randint(0, 2)), imm(rng.choice((0x23, 0x23, 0x27)), SP, x, 16)]
+        if rng.random() < 0.1:
+            self.call()
+        if rng.random() < 0.08:         # (shifted there and back)
+            by = rng.choice((2, 4))
+            words += [reg(0x38, 0, x, x, by), reg(0x3A, 0, x, x, by)]
         if rng.random() < 0.15:
             words += [reg(0x3C, 0, x, x), reg(0x3E, 0, x, x)]       # (the upper half cleared)
         if rng.random() < 0.1:
@@ -224,6 +257,11 @@ class Maker:
 
     def make(self, elsewhere):
         rng = self.rng
+        if rng.random() < 0.3:          # start code: the stack, and off
+            self.starts.append(0)
+            self.words += [imm(15, 0, SP, 0x8040), imm(9, SP, SP, rng.choice((0, -16)))][:rng.randint(1, 2)]
+            self.calls.append((len(self.words), 2, None))
+            self.words += [NOP, NOP]
         for _ in range(rng.choice((1, 2, 4, 8, 20))):
             self.function()
         endless = len(self.words)

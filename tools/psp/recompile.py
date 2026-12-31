@@ -113,6 +113,7 @@ def save(files, out_dir):
 
 FILES = (*(f'tools/psp/{n}.py' for n in ('prx', 'pbp', 'program', 'recompile')),
          *(f'tools/mips/{n}.py' for n in ('__init__', 'isa', 'semantics', 'flow', 'emit', 'allegrex', 'vfpu')),
+         'tools/blood_run.py', 'tools/blood_mips.py',
          *(f'runtime/mips/mips_{n}.h' for n in ('state', 'ops')),
          *(f'runtime/psp/{n}.h' for n in ('psp_cpu', 'allegrex_ops', 'fpu_ops', 'vfpu_ops', 'vfpu_math')))
 

@@ -23,5 +23,6 @@ CORE = {
     'flags': ('-I' + os.path.join(ROOT, 'runtime', 'n64'), '-I' + os.path.join(ROOT, 'runtime', 'n64', 'library')),
     'files': (*(f'tools/n64/{n}.py' for n in ('recompile', 'n64_rom', 'homebrew')),
               *(f'tools/mips/{n}.py' for n in ('__init__', 'isa', 'flow', 'semantics', 'emit', 'vr4300', 'n64_code', 'n64_finder', 'n64_emit')),
+              'tools/blood_run.py', 'tools/blood_mips.py',
               *(f'runtime/n64/{n}.h' for n in ('n64_library', 'vr4300_run', 'vr4300_ops', 'library/string'))),
 }
