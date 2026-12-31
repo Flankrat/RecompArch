@@ -1,9 +1,14 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """tools/recomp.py: the programs of one disc share the functions that have the same code but for addresses, and nothing else. Made-up
-programs; what a shared function says for each of them is what its own function said."""
+programs; what a shared function says for each of them is what its own function said, also when another program takes over while
+it runs."""
 import os
+import random
 import re
+import shutil
+import subprocess
 import sys
+import tempfile
 import types
 import unittest
 from unittest import mock
@@ -101,6 +106,145 @@ class SharedProgramsTest(unittest.TestCase):
         g.deltas = {(k,): k for k in range(recomp.MOST_DELTAS)}
         self.assertIsNone(g.merge_literals([(0, BASE), (1, BASE)], ['f(0x80100010u)', 'f(0x80200010u)']))
         self.assertEqual(len(g.deltas), recomp.MOST_DELTAS)
+
+
+CLANG = shutil.which('clang++')
+RUNTIME = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), 'runtime')
+# The program's side: it runs every function of every program from the same registers and prints what they end with. A computed call
+# makes another program the current one, as the runtime does while a loader brings it in, runs one of its functions, and comes back.
+MAIN = """
+#include <stdio.h>
+#include <string.h>
+#include "ppc_recomp.h"
+extern "C" const PPCRegionCode* const g_ppcGameCodes[];
+#undef g_ppcRelease
+#undef g_ppcDelta
+PPCGuestVars g_ppcGuest;
+PPCHwAccess g_ppcHw;
+static uint32_t s_release, s_delta[PPC_MAX_DELTAS];
+static int s_depth;
+static void Use(const PPCRegionCode* c) { s_release = c->release; memcpy(s_delta, c->deltas, 4 * c->deltaCount); }
+extern "C" void ppc_call_indirect(PPCContext& __restrict ctx, uint8_t* __restrict base, uint32_t addr)
+{
+    int n = 0;
+    while (g_ppcGameCodes[n]) n++;
+    const PPCRegionCode* c = g_ppcGameCodes[addr % n];
+    Use(c);
+    if (s_depth++ < 2) c->funcs[addr / 16 % 3].host(ctx, base);
+    s_depth--;
+}
+int main()
+{
+    static PPCContext ctx;
+    g_ppcGuest.g_ppcRelease = &s_release;
+    g_ppcGuest.g_ppcDelta = s_delta;
+    for (int k = 0; g_ppcGameCodes[k]; k++)
+        for (const PPCFuncMapping* f = g_ppcGameCodes[k]->funcs; f->host; f++)
+        {
+            memset(&ctx, 0, sizeof(ctx));
+            Use(g_ppcGameCodes[k]);
+            f->host(ctx, nullptr);
+            printf("%d %08X %08X %08X\\n", k, f->guest, ctx.r[3], ctx.r[4]);
+        }
+}
+"""
+
+
+class Discs:
+    """A made-up disc: programs with some of the same functions at other addresses and in another order."""
+
+    def __init__(self, seed):
+        rng = random.Random(seed)
+        kinds = [[(rng.choice(('address', 'mix', 'call', 'computed', 'own')), rng.randrange(1 << 16), rng.random()) for _ in range(rng.randrange(1, 9))]
+                 for _ in range(12)]
+        self.programs, self.does = [], []       # does: {start: [(what, value)]} with calls as starts
+        for k in range(rng.choice((2, 3, 5))):
+            has = [i for i in range(len(kinds)) if i < 3 or rng.random() < .7]
+            rng.shuffle(has)
+            data = 0x80100000 + 0x10000 * rng.randrange(100)
+            p = Program([function(data + 16 * i, 40 * i, 10 + i) for i in has])
+            at = {i: s for i, (s, _) in zip(has, p.funcs)}
+            does = {}
+            for i in has:
+                steps = does[at[i]] = []
+                for what, value, chance in kinds[i]:
+                    if what == 'call':
+                        below = [j for j in sorted(has) if j < i]
+                        steps.append((what, at[below[value % len(below)]]) if below else ('mix', value))
+                    elif what == 'computed':
+                        steps.append((what, value))
+                    elif what == 'own':         # (only some of the programs have it)
+                        steps.append(('mix', value) if (value + k) % 3 else ('nothing', 0))
+                    else:
+                        steps.append((what, data + value))
+            self.programs.append(p)
+            self.does.append(does)
+
+    def bodies(self, k, names):
+        """The C++ of program k's functions, as FuncGen gives it."""
+        lines = {'address': 'ctx.r[3] += 0x{:08X}u;', 'mix': 'ctx.r[4] = ctx.r[4] * 5u + (ctx.r[3] ^ 0x{:08X}u);',
+                 'computed': 'PPC_CALL_INDIRECT(0x{:08X}u);'}
+        return {start: recomp.Body(None, frozenset(), ['\tPPC_COUNT_CALL(0x0u);', *(
+            '' if what == 'nothing' else '\t' + (f'{names[value]}(ctx, base);' if what == 'call' else lines[what].format(value))
+            for what, value in steps), '']) for start, steps in self.does[k].items()}
+
+    def expected(self):
+        out = []
+        for k, p in enumerate(self.programs):
+            for start, _ in p.funcs:
+                regs = [0, 0]
+                self.run(k, start, regs, [0])
+                out.append(f'{k} {start:08X} {regs[0]:08X} {regs[1]:08X}')
+        return out
+
+    def run(self, k, start, regs, depth):
+        for what, value in self.does[k][start]:
+            if what == 'address':
+                regs[0] = regs[0] + value & 0xFFFFFFFF
+            elif what == 'mix':
+                regs[1] = regs[1] * 5 + (regs[0] ^ value) & 0xFFFFFFFF
+            elif what == 'call':
+                self.run(k, value, regs, depth)
+            elif what == 'computed':
+                other = value % len(self.programs)
+                depth[0] += 1
+                if depth[0] <= 2:
+                    self.run(other, self.programs[other].funcs[value // 16 % 3][0], regs, depth)
+                depth[0] -= 1
+
+
+@unittest.skipUnless(CLANG, 'no clang++')
+class RunTest(unittest.TestCase):
+    def files(self, disc, folder):
+        rels = [release(p, k, f'p{k}', other=k > 0) for k, p in enumerate(disc.programs)]
+        for r in rels:
+            r.region.name = r.region.ns
+            r.__dict__.update(overrides={}, hooks={}, hook_files=[], return_points=set(), addrs=[], dol_patch=None, options=[], presets=[],
+                              restores=[], code_mods='', patch_text='', switched={}, staged_info=dict, funcs=[{**f, 'name': ''} for f in r.funcs])
+        g = recomp.Generator(rels)
+        g.pair()
+        with mock.patch.object(recomp, 'REGIONS', [r.region for r in rels]), mock.patch('builtins.print'):
+            g.write([disc.bodies(k, r.names) for k, r in enumerate(rels)], folder, 200)
+        return g
+
+    def test_each_program_goes_on_as_itself(self):
+        shared = 0
+        for seed in range(6):
+            disc = Discs(seed)
+            with self.subTest(seed=seed), tempfile.TemporaryDirectory() as folder:
+                g = self.files(disc, folder)
+                shared += g.stats['shared']
+                with open(os.path.join(folder, 'main.cpp'), 'w', encoding='utf-8') as f:
+                    f.write(MAIN)
+                with open(os.path.join(folder, 'sources.txt'), encoding='utf-8') as f:
+                    sources = [os.path.join(folder, *n.split('/')) for n in [*f.read().split(), 'main.cpp']]
+                exe = os.path.join(folder, 'run.exe')
+                made = subprocess.run([CLANG, '-std=c++20', '-O1', '-w', '-I', folder, '-I', os.path.join(RUNTIME, 'cpu'), '-I', RUNTIME, *sources, '-o', exe],
+                                      capture_output=True, text=True)
+                self.assertEqual(made.returncode, 0, made.stderr[-3000:])
+                ran = subprocess.run([exe], capture_output=True, text=True, timeout=60)
+                self.assertEqual(ran.stdout.split('\n')[:-1], disc.expected())
+        self.assertGreater(shared, 20)
 
 
 if __name__ == '__main__':
