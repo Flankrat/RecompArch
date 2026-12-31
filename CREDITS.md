@@ -122,6 +122,7 @@ under GPL-2.0-or-later is `a3b07d8c2cdc81e1ceabe6cf4939b2944eef6fbe`, of that da
   | `tools/mips/vfpu.py` | `Core/MIPS/InterpreterVFPU.cpp`, `MIPSVFPUUtils.cpp` (register numbering), `MIPSTables.cpp` (encodings) | adapted: writes C at build time; which registers and prefixes each vector instruction uses |
   | `tools/blood/mips/vector.blood` | the same | the same as `tools/mips/vfpu.py`, which it translates into Blood |
   | `tools/mips/allegrex.py` | `Core/MIPS/MIPSTables.cpp`, `MIPSCodeUtils.h` (`AllegrexBitOp`), `Interpreter.cpp` | follows: which words mean which instruction, what each does in odd cases (division by zero, control registers), how many cycles it costs, after which branches the clock is looked at |
+  | `tools/blood/mips/allegrex.blood`, `tables.blood` | the same | the same: what the Python file has from there, translated into Blood |
   | `runtime/psp/fpu_ops.h`, `allegrex_ops.h` | `docs/cpu-equivalence.md`, `Core/MIPS/Interpreter.cpp` | reference only: the float unit's rules for NaNs, rounding and tiny numbers, and what a division by zero leaves behind |
   | `tools/psp/prx.py` | `Core/ELF/ElfReader.cpp` (`LoadInto`, `LoadRelocations`, `LoadRelocations2`), `Core/HLE/sceKernelModule.cpp` (the import and export tables) | ported to Python; it also writes down every relocated place |
   | `tools/psp/pbp.py` | `Core/ELF/PBPReader.h` | reference only: the order of a package's parts |
@@ -246,7 +247,9 @@ under GPL-2.0-or-later is `a3b07d8c2cdc81e1ceabe6cf4939b2944eef6fbe`, of that da
   | `runtime/nds/nds_platform.cpp` | `Platform.h` | written new to its declarations |
   | `runtime/nds/melonds/NDSCart/BTSerialPeer.*`, `CarNavi.*`, `CartRetailNavi.*`, the timer for a cartridge in `NDSCart.*`, `tools/nds_test/navi_test.cpp` | the fork [Flankrat/melonDS](https://github.com/Flankrat/melonDS), branch `kuruma-de-ds` (commit 57516c68, GPL-3.0-or-later): the same names in `src/NDSCart/`, `tests/kuruma/main.cpp` | taken as they are, but for two map colours in place of twenty (the test without its patches): the Bluetooth chip in Kuruma de DS's cartridge and the car navigation unit it talks to. The fork builds on Davey-Hughes's keyboard for Typing Adventure (melonDS pull request 2755), and thanks windwakr, kynex7510 (PTSM) and shonumi, whose published findings about these cartridges showed what the chip is asked |
   | `tools/arm/v5te.py` (BKPT raises the undefined instruction exception; LDRD into its own base register keeps the loaded value) | `ARM_InstrTable.h`, `ARMInterpreter_LoadStore.cpp` (`A_LDRD`) (commit 068ef39) | follows: these two behaviours, in code of RecompArch's own |
+  | `tools/blood/arm/emit_ext.blood`, `decode_arm.blood` | the same | the same: what the Python file has from there, translated into Blood |
   | `tools/arm/semantics.py` (LDM with writeback and its base register in the list, on ARMv5TE: the moved address stays if the base is the only register or not the last one) | `ARMInterpreter_LoadStore.cpp` (`A_LDM`) (commit 068ef39) | follows: this one behaviour, in code of RecompArch's own |
+  | `tools/blood/arm/semantics.blood` | the same | the same: what the Python file has from there, translated into Blood |
 
   In that folder with licences of their own: **FreeBIOS** by Gilead Kutnick (BSD-2-Clause,
   `freebios/drastic_bios_readme.txt`), the free replacement of the console's system calls, with its
@@ -263,6 +266,7 @@ under GPL-2.0-or-later is `a3b07d8c2cdc81e1ceabe6cf4939b2944eef6fbe`, of that da
   |---|---|---|
   | `tools/rpx.py` | `Cafe/OS/RPL/rpl.cpp`, `rpl_structs.h`, `Cafe/HW/MMU/MMU.h` | the layout of `.rpx` / `.rpl` files, the order of the linking steps, the memory areas, the names of the system libraries; written new |
   | `runtime/cpu/ppc_espresso.h`, `tools/cafe_recomp.py` | `Cafe/HW/Espresso/Interpreter/PPCInterpreterLoadStore.hpp`, `PPCInterpreterInternal.h` | what a reservation (`lwarx` / `stwcx.`) means between cores, the numbers of the user-mode registers; written new |
+  | `tools/blood/espresso.blood` | the same | the same: what the Python file has from there, translated into Blood |
   | `runtime/cafe/common/` | `Common/betype.h`, `MemPtr.h`, `StackAllocator.h`, `CafeStaticVar.h`, `.cpp`, `Cafe/OS/common/OSUtil.h`, `OSCommon.h` (variable argument lists), `Cafe/HW/Espresso/PPCCallback.h` | ported: big-endian values and addresses in guest memory, calls between the game and the system's functions |
   | `runtime/cafe/coreinit/` | `Cafe/OS/libs/coreinit/coreinit_Alarm`, `_Atomic`, `_Coroutine`, `_DynLoad`, `_FG`, `_FS`, `_GHS`, `_Init`, `_IPCBuf`, `_LockedCache`, `_MEM`, `_MEM_BlockHeap`, `_MEM_ExpHeap`, `_MEM_FrmHeap`, `_MEM_UnitHeap`, `_Memory`, `_MessageQueue`, `_Misc`, `_MPQueue`, `_OSScreen` (without Cemu's font), `_Scheduler.h`, `_Spinlock`, `_Synchronization`, `_SysHeap`, `_SystemInfo`, `_Thread`, `_ThreadQueue`, `_Time` | ported: the console's threads, locks, alarms, clocks, memory heaps, C library helpers, text output and start of a program as games see them |
   | `runtime/cafe/cafe_threads.cpp` | the other half of `coreinit_Thread.cpp`, `coreinit_Scheduler.cpp` | written new (which thread runs when, host threads, fibers); a thread's time share and its small variation have Cemu's numbers |
@@ -294,6 +298,7 @@ under GPL-2.0-or-later is `a3b07d8c2cdc81e1ceabe6cf4939b2944eef6fbe`, of that da
   | `runtime/saturn/machine.inc` | the start, saving and stopping code of `ss.cpp` | rewritten without files and settings |
   | `runtime/saturn/disc.cpp` | `cdrom/CDInterface.cpp` (three small definitions), `cdrom/CDAccess_Image.cpp` (`MakeSubPQ`: the packing of the Q channel's bits, the count down to a track's start), `ss.cpp` (`CalcGameID`: how the game number is trimmed); the interface in `cdrom/CDInterface.h`, `CDUtility.h` (from `src`) | those parts adapted, the file header says where they are; the rest written new: a disc in the form its CD block reads, and how its lists of games are asked |
   | `tools/saturn_sh2.py`, `runtime/saturn/sh2_code.h`, `sh2_run.inc` | `sh7095.h`, `sh7095.inc`, `sh7095_ops.inc` and the run loop of `ss.cpp` | adapted: the SH-2's clock rules, `MAC.L`/`MAC.W` and the pipeline's state, for compiled code that runs beside Mednafen's interpreter |
+  | `tools/blood/superh/saturn.blood` | the same | the same: `tools/saturn_sh2.py`'s clock rules, translated into Blood; keeps the notice |
 
 - **[Yabause](https://github.com/Yabause/yabause)** by Theo Berkau, Guillaume Duhamel and others, as kept in
   **[Kronos](https://github.com/FCare/Kronos)** by FCare and others (GPL-2.0-or-later): `runtime/saturn/bios.cpp`, our
@@ -313,6 +318,7 @@ under GPL-2.0-or-later is `a3b07d8c2cdc81e1ceabe6cf4939b2944eef6fbe`, of that da
   | `runtime/ps2/ee_float.h` | `pcsx2/PS2Float.cpp` by [GitHubProUser67](https://github.com/GitHubProUser67), from pull request [12001](https://github.com/PCSX2/pcsx2/pull/12001) (commit 81fe6c9a; offered to PCSX2, not merged as of December 22, 2026) | adapted (the console's exact floating point: multiplier, divider, square root, overflow rules), rewritten as plain functions; `tools/ps2_test/fpu_pcsx2.inc` holds results worked out with the original |
   | `runtime/ps2/ee_ops.h` | `pcsx2/MMI.cpp`, `R5900OpcodeImpl.cpp`, `FPU.cpp` (commit af289635) | follows (what each instruction does; its undocumented results are marked in the file), rewritten |
   | `tools/mips/r5900.py`, `runtime/ps2/ee_isa.inc` | `pcsx2/R5900OpcodeTables.cpp` (commit af289635) | follows (which instructions exist, and their names) |
+  | `tools/blood/mips/tables.blood` | the same | the same: what the Python file has from there, translated into Blood |
   | `runtime/ps2/vu_ops.h`, `vu_isa.inc` | `pcsx2/VUops.cpp`, `VUflags.cpp`, `x86/microVU_Lower.inl`, `x86/microVU_Misc.h` (commit af289635) | follows (what each vector unit instruction does and which bits name it; the steps and coefficients of the elementary functions, with corrections from recorded results), rewritten |
   | `runtime/ps2/vu.h`, `vu.cpp`, `ee_vu.cpp` | `pcsx2/VUops.cpp`, `VU0microInterp.cpp`, `VU0.cpp` (commit af289635) | follows (how long results take, what waits for what), rewritten |
   | `tools/ps2/vu_find.py` | `pcsx2/Vif_Codes.cpp` (commit af289635) | follows (what the bits of the order MPG mean) |
@@ -627,6 +633,7 @@ its source at that commit is at https://github.com/mgba-emu/mgba/tree/0b40863f64
 |---|---|---|
 | `runtime/gameboy/gba_exec.c` | `src/arm/arm.c` (`ARMRunLoop`, `ARMStep`, `ThumbStep`) | takes the loop's place; its `interpret()` is adapted from the other two and stays available under the MPL-2.0 too |
 | `runtime/gameboy/gba_abi.h`, `tools/arm/emit_blocks.py` | `src/arm/isa-arm.c`, `isa-thumb.c` | what an instruction costs, and when the costs are read, follows them; the code is our own |
+| `tools/blood/arm/blocks.blood` | the same | the same: what the Python file has from there, translated into Blood |
 | `runtime/gameboy/gba_console.c` | `src/gba/core.c` (`_GBACoreRunFrame`), and its public interfaces | how one picture is run; the rest is our own, on mGBA's library as it is |
 
 The hub plays Advance games through `runtime/gameboy/gba_family.cpp` (RecompArch's own, on the family kit of `runtime/retro/`). No file of the console is

@@ -195,13 +195,20 @@ def scan(dol, funcs, stores_only=False, skip_shared=False):
     then loaded wherever a register is read), then every access through a lis-made address or
     one loaded from such a global."""
     accesses = _accesses(dol, funcs)
-    if accesses is not None:
-        out = {}
-        for start, address, store in accesses:
-            block = block_of(address)
-            if block and (store or not stores_only) and not (skip_shared and (address & ~1) in SHARED_REGS):
-                out.setdefault(block, set()).add(start)
-        return out
+    if accesses is None:
+        return _python_scan(dol, funcs, stores_only, skip_shared)
+    out = {}
+    for start, address, store in accesses:
+        block = block_of(address)
+        if block and (store or not stores_only) and not (skip_shared and (address & ~1) in SHARED_REGS):
+            out.setdefault(block, set()).add(start)
+    if blood_run.checking() and out != _python_scan(dol, funcs, stores_only, skip_shared):
+        sys.exit('tools/native_layers.py: Blood and Python find different hardware accesses (RECOMP_BLOOD=check)')
+    return out
+
+
+def _python_scan(dol, funcs, stores_only, skip_shared):
+    """scan() in Python."""
     words = _words(dol)
     ptrs = {}
     for f in funcs:

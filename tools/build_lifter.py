@@ -24,11 +24,14 @@ import shutil
 import subprocess
 import sys
 import tarfile
+import tempfile
 import zipfile
 
+import blood_run
 import fetch_toolchain
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+ROOT = os.path.dirname(HERE)
 SOURCE = os.path.join(HERE, 'blood')
 BLOOD_VERSION = '0.0.28'
 _RELEASE = f'https://github.com/anomalyco/blood/releases/download/v{BLOOD_VERSION}/blood-{BLOOD_VERSION}-'
@@ -40,6 +43,11 @@ ARCHIVES = {   # the system it runs on: (url, SHA-256)
 LICENCES = {'blood-LICENSE.txt': 'LICENSE', 'blood-THIRD-PARTY-NOTICES.txt': 'THIRD-PARTY-NOTICES.md',
             'blood-UNICODE-LICENSE.txt': 'UNICODE-LICENSE.txt'}
 ANDROID_TARGET = 'aarch64-unknown-linux-android28'
+# the Python files whose work the program does, or that say what it works on. It holds their hashes and isn't used once one changed
+# (tools/blood_run.py)
+REFERENCES = ('analyze.py', 'blood_*.py', 'cafe_recomp.py', 'code_shape.py', 'dol.py', 'native_layers.py', 'ppc.py', 'ppc_isa.py', 'recomp.py',
+              'saturn_sh2.py', 'sdk_find.py', 'sdk_libs.py', 'arm/*.py', 'dreamcast/program.py', 'mips/*.py', 'ps3/ppu*.py', 'superh/*.py')
+MADE_FOR = os.path.join(SOURCE, 'made_for.blood')     # (written here for every build, not kept in the repository)
 
 
 def read(path):
@@ -77,12 +85,18 @@ def compiler(cache):
 
 
 def sources():
-    return sorted(glob.glob(os.path.join(SOURCE, '**', '*.blood'), recursive=True))
+    return sorted(p for p in glob.glob(os.path.join(SOURCE, '**', '*.blood'), recursive=True) if p != MADE_FOR)
+
+
+def made_for():
+    """The hashes of the Python files, as the program holds them and tools/blood_run.py reads them."""
+    names = sorted({os.path.relpath(p, HERE).replace(os.sep, '/') for pattern in REFERENCES for p in glob.glob(os.path.join(HERE, *pattern.split('/')))})
+    return ' '.join(f'{blood_run.text_hash(os.path.join(HERE, *n.split("/")))}:{n}' for n in names)
 
 
 def stamp(platform):
-    """What a program was made of: the compiler, the system it is for and every source."""
-    h = hashlib.sha256(f'{ARCHIVES[fetch_toolchain.host_platform()][1]} {platform}'.encode())
+    """What a program was made of: the compiler, the system it is for, every source and the Python files it does the work of."""
+    h = hashlib.sha256(f'{ARCHIVES[fetch_toolchain.host_platform()][1]} {platform} {made_for()}'.encode())
     for path in sources():
         with open(path, 'rb') as f:
             h.update(os.path.relpath(path, SOURCE).replace(os.sep, '/').encode() + b'\0' + f.read().replace(b'\r\n', b'\n') + b'\0')
@@ -105,8 +119,11 @@ def build(platform, out, cache, ndk=None):
     folder = compiler(cache)
     program = os.path.join(folder, 'bin', 'blood.exe') if host == 'windows' else os.path.join(folder, 'blood')
     env = dict(os.environ, BLOOD_TOOLCHAIN='local', BLOOD_CPU='generic')   # (generic: it runs on every processor the program does)
+    kept = os.path.join(os.path.abspath(cache), 'blood-cache')
+    if kept.startswith(ROOT + os.sep):      # (Blood refuses one inside the folder with the sources)
+        kept = os.path.join(tempfile.gettempdir(), f'recomparch-blood-cache-{os.getuid() if hasattr(os, "getuid") else "own"}')
     for name, sub in (('BLOOD_CACHE_DIR', 'store'), ('BLOOD_PKG_CACHE', 'packages')):
-        env[name] = os.path.join(os.path.abspath(cache), 'blood-cache', sub)
+        env[name] = os.path.join(kept, sub)
         os.makedirs(env[name], mode=0o700, exist_ok=True)
     if host != 'windows':
         env['BLOOD_STD_STORE'] = os.path.join(folder, 'std-store')
@@ -120,7 +137,10 @@ def build(platform, out, cache, ndk=None):
     env['PATH'] = os.pathsep.join([*(t for t in tools if os.path.isdir(t)), folder, env['PATH']])
     os.makedirs(os.path.dirname(os.path.abspath(out)), exist_ok=True)
     target = ['--target', ANDROID_TARGET] if platform == 'android' else []
-    made = os.path.abspath(out) + ('.part.exe' if platform == 'windows' else '.part')
+    made = f'{os.path.abspath(out)}.{os.getpid()}.part' + ('.exe' if platform == 'windows' else '')
+    with open(MADE_FOR, 'w', encoding='utf-8', newline='\n') as f:
+        f.write('// SPDX-License-Identifier: GPL-3.0-or-later\n// Made by tools/build_lifter.py for every build: the Python files the program does the work of\n'
+                f'namespace lift\n\nconst MADE_FOR: str = "{blood_run.MADE_FOR.decode()}{made_for()}{blood_run.MADE_FOR_END.decode()}"\n')
     run = subprocess.run([program, 'build', 'lift.main', '--release', *target, '-o', made], cwd=SOURCE, env=env)
     if run.returncode or not os.path.isfile(made):
         sys.exit('build_lifter: Blood could not build tools/blood (above)')

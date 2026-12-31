@@ -54,15 +54,19 @@ def _said(job):
     import contextlib
     import io
     fn, item = job
-    out = io.StringIO()
+    out, stopped = io.StringIO(), None
     with contextlib.redirect_stdout(out):
-        fn(item)
-    return out.getvalue()
+        try:
+            fn(item)
+        except SystemExit as e:     # (it would end the worker, and the others would wait for its answer for ever)
+            stopped = (e.code,)
+    return out.getvalue(), stopped
 
 
 def each(fn, items):
     """fn(item) for independent items (the programs of one disc: Call of Duty 2 has one for every level), several at a time.
-    What each prints comes out whole and in the items' order. fn: a function of a module, for its files, not its result."""
+    What each prints comes out whole and in the items' order. fn: a function of a module, for its files, not its result.
+    (On Windows the workers read the running script again: it needs its `if __name__ == '__main__'`.)"""
     import os
     items = list(items)
     # (each reads a whole program: a worker for every two processors, and no more than eight, for the memory)
@@ -72,8 +76,10 @@ def each(fn, items):
             fn(item)
         return
     with process_pool(n) as p:
-        for text in p.imap(_said, [(fn, item) for item in items]):
+        for text, stopped in p.imap(_said, [(fn, item) for item in items]):
             print(text, end='', flush=True)
+            if stopped is not None:
+                sys.exit(*stopped)
 
 
 if __name__ == '__main__':

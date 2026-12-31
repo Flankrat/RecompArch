@@ -12,6 +12,7 @@ import io
 import os
 import random
 import re
+import shutil
 import stat
 import subprocess
 import sys
@@ -65,6 +66,59 @@ class LifterTest(unittest.TestCase):
                     self.assertEqual([f.to_json() for f in analyze.functions_of(small_program(), (), log)], want)
                     find.assert_called_once()
         self.assertEqual(lines, want_lines)
+
+    def test_a_program_made_for_other_python_files_is_not_used(self):
+        with tempfile.TemporaryDirectory() as folder:
+            kit = os.path.join(folder, 'tools')
+            os.makedirs(os.path.join(kit, 'mips'))
+            for name in ('blood_run.py', 'mips/semantics.py'):
+                shutil.copyfile(os.path.join(TOOLS, *name.split('/')), os.path.join(kit, *name.split('/')))
+            path = os.path.join(kit, 'mips', 'semantics.py')
+
+            def used(**environment):
+                return subprocess.run([sys.executable, os.path.join(kit, 'blood_run.py')], capture_output=True, text=True,
+                                      env={**os.environ, 'RECOMP_BLOOD': '1', 'RECOMP_BLOOD_EXE': PROGRAM, **environment})
+            self.assertIn(f'program: {PROGRAM}', used().stdout)
+            with open(path, 'rb') as f:
+                text = f.read()
+            with open(path, 'wb') as f:
+                f.write(text.replace(b'\n', b'\r\n'))
+            self.assertIn(f'program: {PROGRAM}', used().stdout)
+            with open(path, 'ab') as f:
+                f.write(b'# changed\n')
+            self.assertIn('program: None', used().stdout)
+            self.assertIn('tools/mips/semantics.py changed since it was made', used().stderr)
+            self.assertNotEqual(used(RECOMP_BLOOD='check').returncode, 0)
+
+    def test_a_result_that_was_cut_off_is_noticed(self):
+        with mock.patch.dict(os.environ, RECOMP_BLOOD='1', RECOMP_BLOOD_EXE=PROGRAM):
+            dol, funcs = small_program(), [{'start': 0x80003100, 'end': 0x80003110}]
+            made = {}
+            real = open
+
+            def opened(path, *mode):
+                f = real(path, *mode)
+                if os.path.basename(str(path)) == 'result.bin':
+                    data = f.read()
+                    made['size'] = len(data)
+                    return io.BytesIO(data[:len(data) - made['cut']])
+                return f
+            job = blood_run.Job()
+            job.u32(0x31534C52, 1, dol.sections[0].addr)
+            job.blob(dol.sections[0].data)
+            job.list([funcs[0]['start']])
+            job.list([funcs[0]['end']])
+            with mock.patch.object(blood_run, 'open', opened, create=True), contextlib.redirect_stderr(io.StringIO()) as said:
+                made['cut'] = 0
+                self.assertIsNotNone(blood_run.start('hwscan', job.data()))
+                for made['cut'] in (1, 4, 12, 13, made['size']):
+                    self.assertIsNone(blood_run.start('hwscan', job.data()), made['cut'])
+            self.assertIn('a result that was cut off', said.getvalue())
+
+    def test_no_room_for_the_job(self):
+        with mock.patch.dict(os.environ, RECOMP_BLOOD='1', RECOMP_BLOOD_EXE=PROGRAM), contextlib.redirect_stderr(io.StringIO()):
+            with mock.patch.object(tempfile, 'TemporaryDirectory', side_effect=OSError(28, 'No space left on device')):
+                self.assertIsNone(blood_run.start('hwscan', b''))
 
     def test_damaged_jobs_are_refused(self):
         rng = random.Random(1)

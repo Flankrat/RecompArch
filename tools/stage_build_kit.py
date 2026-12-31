@@ -534,6 +534,9 @@ def stage_lifter(dest, platform, cache):
     (Not in the kit's list of files: it writes what the scripts write, so it changes no stamp.) Android: the
     program itself goes into the app's native library folder (tools/package_android.sh)."""
     if os.environ.get('RECOMP_WITHOUT_BLOOD') == '1':
+        for name in ('recomparch-lift', 'recomparch-lift.exe'):     # (left from an earlier run)
+            if os.path.isfile(os.path.join(dest, 'tools', 'blood', name)):
+                os.remove(os.path.join(dest, 'tools', 'blood', name))
         print('Warning: without the fast lifter (RECOMP_WITHOUT_BLOOD): the Python ones do all the work', file=sys.stderr)
         return
     if platform != 'android':

@@ -134,7 +134,7 @@ def test_order(rng):
     for _ in range(o.rounds):
         base, step = rng.choice((0, 0x100000, 0x8000000, -200)), rng.choice((1, 4, 4, 1024))
         numbers = list(dict.fromkeys(base + step * rng.randrange(rng.choice((10, 300, 100000))) for _ in range(rng.choice((3, 6, 20, 80, 500, 9000)))))
-        if rng.random() < .3:
+        if rng.random() < .3 and -1 not in numbers:
             numbers.append(-1)
         want = set()
         for n in numbers:

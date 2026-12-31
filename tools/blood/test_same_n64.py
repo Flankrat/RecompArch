@@ -244,6 +244,8 @@ class Maker:
         self.starts.append(len(self.words))
         self.frame = rng.choice((0, 0, 24, 32, 40, 72))
         if self.frame:
+            if rng.random() < 0.2:      # (the frame comes after some others: the finder looks at the first eight)
+                self.words += [reg(0x25, 4, 0, 2)] * rng.randint(5, 9)
             self.words += [imm(rng.choice((9, 9, 0x19)), SP, SP, -self.frame), imm(0x2B, SP, RA, self.frame - 4)]
         for _ in range(rng.choice((0, 1, 1, 2, 3, 6))):
             self.part()

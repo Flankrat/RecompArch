@@ -86,6 +86,7 @@ pub fn lift_job(d: [u8]) -> std.bytes.Bytes needs { std.tasks.Tasks } fails { Ba
 
 pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
     let args = std.os.args()
+    if args.len() == 1 && args[0] == "made-for" { std.sys.Stdio.eprintln(MADE_FOR); return 0 }
     if args.len() != 3 {
         std.sys.Stdio.eprintln("usage: recomparch-lift COMMAND JOB RESULT   (started by tools/blood_*.py)")
         return 2
@@ -113,6 +114,11 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
                 }
             }
         }
+        // (an end mark and the length, so that a result that was cut off is noticed: tools/blood_run.py)
+        let size = out.len()
+        out.push_u32_le(0x444E4C52) // "RLND"
+        out.push_u32_le((size & 0xFFFF_FFFF).to_u32())
+        out.push_u32_le((size >> 32).to_u32())
         std.sys.Fs.write(args[2], out.into_vec())?
         0
     } catch {

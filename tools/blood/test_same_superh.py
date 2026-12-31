@@ -295,7 +295,12 @@ class Maker:
         if plus is not None:
             other = 6 if target != 6 else 5
             self.words(0xE000 | other << 8 | plus & 0xFF)
-            self.words(0x300C | target << 8 | other << 4 if rng.random() < .6 else 0x300C | other << 8 | target << 4)
+            if rng.random() < .6:
+                self.words(0x300C | target << 8 | other << 4)
+            else:
+                self.words(0x300C | other << 8 | target << 4)
+                if rng.random() < .7:                   # (the sum is what is jumped to)
+                    target = other
             if rng.random() < .5:                       # (shifted after the sum: no table any more)
                 self.words(0x4000 | target << 8 if rng.random() < .5 else 0x300C | target << 8 | target << 4)
         self.some(0, 0, 0, 1)

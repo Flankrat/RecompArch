@@ -5,6 +5,8 @@ A lifter turns a game's machine code into C++. RecompArch's are written in Pytho
 faster and writes **exactly the same C++, byte for byte**.
 
 The Python lifters stay. They say what is right, and they do the work when the program is missing, fails, or hands a function back.
+The program holds the hashes of the Python files it was made for: once one of them changed, it isn't used until it is built again. Its
+results end with their length, so one that was cut off is never taken.
 
 | Lifter | Python (the reference) | Blood | Bridge |
 |---|---|---|---|
@@ -22,7 +24,8 @@ enough that it makes no difference.
 ## Switches
 
 - `RECOMP_BLOOD=0`: Python does everything.
-- `RECOMP_BLOOD=check`: everything is done both ways, and the build stops at the first difference.
+- `RECOMP_BLOOD=check`: everything is done both ways, and the build stops at the first difference, or when there is
+  no program.
 - `RECOMP_BLOOD_EXE=<file>`: another program.
 
 ## Building it
@@ -34,7 +37,8 @@ package has it (`tools/stage_build_kit.py`; `RECOMP_WITHOUT_BLOOD=1` leaves it o
 
 1. Change the Python lifter first, with its tests. Until the Blood one follows, `tools/tests/test_blood_lifters.py` fails.
 2. Make the same change in `tools/blood/`. Tables made from the Python ones are made again: `python tools/blood/gen_tables.py --help`.
-3. `python tools/build_lifter.py --test` compares both on made-up programs. If it can't notice a mistake in the new part, add a case to
+3. For a mistake that is mended in `tools/blood/` alone, raise `REVISION` in `tools/blood_run.py`: then games saved before are built again.
+4. `python tools/build_lifter.py --test` compares both on made-up programs. If it can't notice a mistake in the new part, add a case to
    the `test_same*.py` concerned that does.
 
 ## A newer Blood

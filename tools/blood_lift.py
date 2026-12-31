@@ -127,6 +127,8 @@ def hardware_accesses(dol, funcs):
         return None
     job = _Job()
     code = [s for s in dol.text if not (s.embedded or s.container)]
+    if any(a.addr < b.addr + b.size and b.addr < a.addr + a.size for i, a in enumerate(code) for b in code[:i]):
+        return None     # (where two overlap, Python reads the last)
     job.u32(0x31534C52, len(code))
     for s in code:
         job.u32(s.addr)
