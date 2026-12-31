@@ -122,21 +122,19 @@ def _scan(sections, words, funcs, data=frozenset()):
     data (a module's data between its code sections), never unaccounted."""
     starts = [f[0] for f in funcs]
 
-    def func_at(a):
-        i = bisect.bisect_right(starts, a) - 1
-        if i >= 0 and funcs[i][0] <= a < funcs[i][1]:
-            return funcs[i]
-        return None
-
+    illegal = {}   # word -> whether it is no instruction: most words come again and again
     r = {'sections': [], 'unaccounted': [], 'not_code': 0, 'switch_tables': 0, 'tail_calls': 0,
          'dynamic_jumps': [], 'bctrl_calls': 0, 'pipe_stores': 0, 'pipe_functions': set()}
     pipe_regs = {}   # register -> address of the "lis rX,0xCC01" that set it (in this function)
     for name, addr, n in sections:
         sec = {'name': name, 'addr': addr, 'words': n, 'in_functions': 0, 'padding': 0, 'unaccounted': 0}
+        at = bisect.bisect_right(starts, addr) - 1   # the last function that starts at or before a
         for i in range(n):
             a = addr + i * 4
             w = words[a]
-            f = func_at(a)
+            while at + 1 < len(starts) and starts[at + 1] <= a:
+                at += 1
+            f = funcs[at] if at >= 0 and a < funcs[at][1] else None
             if f is None:
                 if w == 0 or a in data:
                     sec['padding'] += 1
@@ -154,7 +152,9 @@ def _scan(sections, words, funcs, data=frozenset()):
                 # stw/stwu/stb/stbu/sth/sthu/stfs/stfsu/stfd/stfdu at -0x8000(rX): the pipe
                 r['pipe_stores'] += 1
                 r['pipe_functions'].add(f[0])
-            if decode(w).op == 'illegal':
+            if w not in illegal:
+                illegal[w] = decode(w).op == 'illegal'
+            if illegal[w]:
                 r['not_code'] += 1
             if w == BCTR:
                 if a in f[2]:
