@@ -9,6 +9,7 @@
 #ifndef PPC_GAME_DLL
 #error "built into a game's library only (tools/build_game_dll.py), with PPC_GAME_DLL"
 #endif
+#define PPC_ACCESS_HERE   // (its functions for accesses that aren't plain memory are in this file)
 #include "ppc_context.h"
 #include "game_dll_stack_probe.h"   // (__chkstk: functions with frames over a page call it)
 
