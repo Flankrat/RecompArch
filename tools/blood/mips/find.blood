@@ -1,0 +1,449 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Finds the functions of a program (tools/mips/flow.py Program.find, whose names these functions have).
+namespace mips
+
+/// Straight code and how it ends (flow.Block). `kind` is the FL_... of its jump, trap or eret, else FL_NONE.
+@derive(Copy)
+pub struct Block { start: u32, count: u32, kind: u8, sync: bool, next: u32, target: u32, table: u64, table_len: u64 }
+
+@inline
+pub fn Block.end(b: Block) -> u32 { b.start + b.count * 4 }
+/// flow.py's kind 'next' or 'trap', 'eret': no jump and delay slot at its end.
+@inline
+pub fn Block.jumps(b: Block) -> bool { b.kind >= FL_BRANCH && b.kind <= FL_CALL_REG }
+
+struct Finder {
+    p: Prog,
+    blocks: Vec<Block>,
+    /// the targets of all jump tables; a block has a run of them
+    tables: Vec<u32>,
+    /// per word: its block's number + 1, once somebody asked
+    block_at: Vec<u32>,
+    /// per word: the last walk that came by
+    stamp: Vec<u32>, walk: u32,
+    /// function start -> addresses in it that only data leads to
+    inside: Map<u32, Vec<u32>>,
+    /// per word, what `sound` said: 0 not asked, 1 no, 2 yes
+    judged: Vec<u8>,
+}
+
+const LIMIT: u64 = 20000
+
+/// The block at word k (address a); there is an instruction there.
+fn Finder.block(mut f: Finder, k: u64, a: u32) -> Block {
+    if f.block_at[k] != 0 { return f.blocks[(f.block_at[k] - 1).to_u64()] }
+    let b = f.read_block(a, 0)
+    f.blocks.push(b)
+    f.block_at[k] = f.blocks.len().to_u32()
+    b
+}
+
+/// flow.Program._block; `stop`: where another block begins, or 0.
+fn Finder.read_block(mut f: Finder, start: u32, stop: u32) -> Block {
+    let b = Block { start, count: 0, kind: FL_NONE, sync: false, next: start, target: 0, table: 0, table_len: 0 }
+    let a = start
+    loop {
+        let i = f.p.insn(a)
+        if !i.some() || (b.count != 0 && a == stop) || b.count.to_u64() >= f.p.max_block { break }
+        let flow = i.flow()
+        if i.has_slot() {
+            let slot = f.p.insn(a + 4)
+            if !slot.some() || slot.has_slot() { break }   // the interpreter's
+            b.count += 2
+            b.kind = flow
+            if i.has_target() { b.target = i.target() }
+            b.sync = slot.flow() == FL_SYNC
+            if flow == FL_JUMP_REG {
+                b.table = f.tables.len()
+                f.jump_table(a, i.rs())
+                b.table_len = f.tables.len() - b.table
+            }
+            return b
+        }
+        b.count += 1
+        a += 4
+        if flow == FL_TRAP || flow == FL_ERET {
+            b.kind = flow
+            b.next = a
+            return b
+        }
+        if flow == FL_SYNC {
+            b.sync = true
+            break
+        }
+    }
+    b.next = a
+    b
+}
+
+/// Puts the targets of `jr reg` at `jr` into Finder.tables, when the code before it reads them from a table.
+fn Finder.jump_table(mut f: Finder, jr: u32, reg: u32) {
+    if reg == 31 { return }
+    let load = NO_INSN
+    let want: u32 = 0
+    let sum: u32 = 0
+    let base: u32 = 0
+    let found = false
+    let first: u32 = if jr > 96 { jr - 96 } else { 0 }
+    let a = jr
+    while a >= first + 4 {
+        a -= 4
+        let i = f.p.insn(a)
+        if !i.some() { break }
+        let op = i.op()
+        if !load.some() {
+            if ((i.delayed() | i.writes()) >> reg) & 1 != 0 {
+                if op != OP_LW { return }
+                load = i
+                want = 1 << i.rs()
+            }
+            continue
+        }
+        if i.writes() & want == 0 { continue }
+        if op == OP_LUI {
+            base = (i.uimm() << 16).wrapping_add(sum).wrapping_add(load.imm())
+            found = true
+            break
+        }
+        if op == OP_ADDIU {
+            want = want & ~(1u32 << i.rt()) | 1u32 << i.rs()
+            sum = sum.wrapping_add(i.imm())
+        } else if op == OP_ADDU {           // base + index, either way round: follow both
+            want = want & ~(1u32 << i.rd()) | 1u32 << i.rs() | 1u32 << i.rt()
+        } else if op == OP_SLL {            // that one is the index
+            want = want & ~(1u32 << i.rd())
+        } else {
+            return
+        }
+    }
+    if !found || base & 3 != 0 { return }
+    for n in 0..1024u32 {
+        if base > 0xFFFF_FFFF - n * 4 { break }
+        let k = f.p.at(base + n * 4)
+        if k == NOWHERE { break }
+        let t = f.p.words[k]
+        let far = if t > jr { t - jr } else { jr - t }
+        if far > 0x20000 || !f.p.insn(t).some() { break }
+        f.tables.push(t)
+    }
+}
+
+/// Calls `f` with the addresses the block goes to inside its function (flow.Program.successors), in its order.
+fn Finder.successors(f: Finder, b: Block, mut out: Vec<u32>) {
+    let from = out.len()
+    match b.kind {
+        FL_BRANCH => {
+            out.push(b.target)
+            if !f.p.insn(b.end() - 8).goes_always() { out.push(b.end()) }
+        }
+        FL_JUMP => out.push(b.target),
+        FL_JUMP_REG => { for n in b.table..b.table + b.table_len { out.push(f.tables[n]) } }
+        FL_TRAP => { if f.p.insn(b.end() - 4).op() == OP_SYSCALL { out.push(b.end()) } }
+        FL_ERET => {}
+        _ => out.push(b.end()),
+    }
+    let kept = from
+    for n in from..out.len() {
+        let a = out[n]
+        if f.p.is_code(a) {
+            out[kept] = a
+            kept += 1
+        }
+    }
+    out.truncate(kept)
+}
+
+/// The blocks reached from start without following calls. (Each with the word it starts at.)
+fn Finder.reach(mut f: Finder, start: u32, mut out: Vec<Block>) fails { Unsure } {
+    out.clear()
+    f.walk += 1
+    let todo: Vec<u32> = [start]
+    let guided = false
+    if f.inside.get_view(start) is .Some(more) {
+        for a in more { todo.push(a) }
+        guided = true
+    }
+    while todo.len() != 0 {
+        if out.len() >= LIMIT {
+            // (which blocks are left out hangs on the order of a Python set then)
+            if guided { fail Unsure { at: start } }
+            break
+        }
+        let a = todo[todo.len() - 1]
+        todo.truncate(todo.len() - 1)
+        let k = f.p.at(a)
+        if k == NOWHERE || f.stamp[k] == f.walk || f.p.rows[k] == 0 { continue }
+        f.stamp[k] = f.walk
+        let b = f.block(k, a)
+        out.push(b)
+        f.successors(b, mut todo)
+    }
+}
+
+/// Addresses of functions the block builds with lui + addiu / ori (flow.Program._code_pointers).
+fn Finder.code_pointers(mut f: Finder, b: Block, mut out: Vec<u32>) {
+    let known: u32 = 0
+    let hi: [u32; 32] = [0; 32]
+    for n in 0..b.count {
+        let i = f.p.insn(b.start + n * 4)
+        let op = i.op()
+        if op == OP_LUI {
+            hi[i.rt().to_u64()] = i.uimm() << 16
+            known |= 1 << i.rt()
+            continue
+        }
+        if known == 0 { continue }
+        if (op == OP_ADDIU || op == OP_ORI) && (known >> i.rs()) & 1 != 0 {
+            let up = hi[i.rs().to_u64()]
+            let a = if op == OP_ADDIU { up.wrapping_add(i.imm()) } else { up | i.uimm() }
+            if f.looks_like_start(a) { out.push(a) }
+        }
+        known &= ~(i.writes() | i.delayed())
+    }
+}
+
+fn Finder.is_padding(f: Finder, a: u32) -> bool {
+    for n in 0..4u32 {
+        let k = f.p.at(a + n * 4)
+        if k == NOWHERE || f.p.words[k] != 0 { return false }
+    }
+    true
+}
+
+fn makes_room(w: u32) -> bool { w >> 16 == 0x27BD && w & 0x8000 != 0 }
+
+fn Finder.looks_like_start(mut f: Finder, a: u32) -> bool {
+    let k = f.p.at(a)
+    if k == NOWHERE || f.p.rows[k] == 0 || f.is_padding(a) { return false }
+    if !makes_room(f.p.words[k]) {
+        let back = a.wrapping_sub(4)
+        loop {
+            let j = f.p.at(back)
+            if j == NOWHERE || f.p.words[j] != 0 { break }
+            back = back.wrapping_sub(4)
+        }
+        let i = f.p.insn(back)
+        let before = f.p.insn(back.wrapping_sub(4))
+        if !(i.some() && i.goes_always()) && !(before.some() && before.goes_always()) { return false }
+    }
+    f.sound(a)
+}
+
+fn Finder.sound(mut f: Finder, start: u32) -> bool {
+    let k = f.p.at(start)
+    if k == NOWHERE { return true }     // (nothing is reached, so nothing is wrong)
+    if f.judged[k] == 0 { f.judged[k] = if f.reads_as_code(start) { 2 } else { 1 } }
+    f.judged[k] == 2
+}
+
+/// A `jr` or `jalr` no compiler writes (flow.has_stray_bits).
+fn has_stray_bits(i: Insn) -> bool {
+    let op = i.op()
+    (op == OP_JR && (i.rs() == 0 || i.word & 0x001F_FFC0 != 0)) || (op == OP_JALR && (i.rs() == 0 || i.word & 0x001F_07C0 != 0))
+}
+
+fn Finder.reads_as_code(mut f: Finder, start: u32) -> bool {
+    if f.is_padding(start) { return false }
+    f.walk += 1
+    let seen: u64 = 0
+    let todo: Vec<u32> = [start]
+    let before: Vec<u32> = [0]      // instructions since the last jump
+    let next: Vec<u32> = []
+    while todo.len() != 0 && seen < 64 {
+        let a = todo[todo.len() - 1]
+        let run = before[todo.len() - 1]
+        todo.truncate(todo.len() - 1)
+        before.truncate(todo.len())
+        let k = f.p.at(a)
+        if k == NOWHERE || f.stamp[k] == f.walk || f.p.rows[k] == 0 { continue }
+        f.stamp[k] = f.walk
+        seen += 1
+        let b = f.block(k, a)
+        if b.count == 0 || (b.jumps() && has_stray_bits(f.p.insn(b.end() - 8))) { return false }
+        run += b.count
+        if b.kind != FL_NONE {
+            run = 0
+        } else if run >= 1024 || (!b.sync && !f.p.insn(b.next).some()) {
+            return false
+        }
+        if (b.kind == FL_BRANCH || b.kind == FL_JUMP || b.kind == FL_CALL) && !f.p.is_code(b.target) { return false }
+        next.clear()
+        f.successors(b, mut next)
+        for x in next {
+            todo.push(x)
+            before.push(run)
+        }
+    }
+    true
+}
+
+/// A set of word addresses of the program.
+struct Starts { is: Vec<bool>, list: Vec<u32> }
+
+fn Finder.add(f: Finder, mut s: Starts, a: u32) {
+    let k = f.p.at(a)
+    if k != NOWHERE && !s.is[k] {
+        s.is[k] = true
+        s.list.push(a)
+    }
+}
+
+/// flow.Program._scan: new starts into `found`, known functions that got larger into `grown`.
+fn Finder.scan(mut f: Finder, starts: Vec<u32>, mut found: Vec<u32>, mut grown: Vec<u32>) fails { Unsure } {
+    let covered = Vec.filled<bool>(f.p.words.len(), false)
+    let open_ended = Vec.filled<bool>(starts.len(), false)
+    let blocks: Vec<Block> = []
+    for n in 0..starts.len() {
+        let s = starts[n]
+        let after: u64 = if n + 1 < starts.len() { starts[n + 1].to_u64() } else { 0x1_0000_0000 }
+        f.reach(s, mut blocks)?
+        for b in blocks {
+            // (a block can run on from one piece into the next)
+            for m in 0..b.count { covered[f.p.at(b.start + m * 4)] = true }
+            if s <= b.start && b.start.to_u64() < after && b.kind == FL_JUMP_REG && b.table_len == 0 && f.p.insn(b.end() - 8).rs() != 31 {
+                open_ended[n] = true
+            }
+        }
+    }
+    let words: Vec<u32> = []
+    for j in 0..f.p.pieces.len() {
+        let q = f.p.pieces[j]
+        for n in 0..q.count {
+            if covered[q.first + n] { continue }
+            let a = q.base + (n * 4).to_u32()
+            let w = f.p.words[q.first + n]
+            if makes_room(w) && f.looks_like_start(a) {
+                found.push(a)
+            } else {
+                let k = f.p.at(w)
+                if k != NOWHERE && !covered[k] { words.push(w) }
+            }
+        }
+    }
+    if found.len() != 0 { return }
+    words.sort()
+    let last: Option<u32> = .None
+    for w in words {
+        if last is .Some(v) && v == w { continue }
+        last = .Some(w)
+        let k = lift.lower_bound(starts, w + 1)
+        if k != 0 && open_ended[k - 1] {
+            let s = starts[k - 1]
+            let known = if f.inside.get_view(s) is .Some(have) { have.contains(w) } else { false }
+            if !known && f.sound(w) {
+                let have: Vec<u32> = f.inside.remove(s) ?? []
+                have.push(w)
+                f.inside.insert(s, have)
+                if grown.len() == 0 || grown[grown.len() - 1] != s { grown.push(s) }
+            }
+        } else if f.looks_like_start(w) {
+            found.push(w)
+        }
+    }
+}
+
+/// The result: functions in address order, their blocks in address order.
+pub struct Found { starts: Vec<u32>, first: Vec<u64>, blocks: Vec<Block>, tables: Vec<u32> }
+
+fn Finder.build(mut f: Finder, starts: Vec<u32>) -> Found {
+    let is_start = Vec.filled<bool>(f.p.words.len(), false)
+    for a in starts {
+        let k = f.p.at(a)
+        if k != NOWHERE { is_start[k] = true }
+    }
+    let owner = Vec.filled<u32>(f.p.words.len(), 0)     // (the function's number + 1)
+    let todo: Vec<u32> = []
+    for n in 0..starts.len() {
+        todo.clear()
+        todo.push(starts[n])
+        if f.inside.get_view(starts[n]) is .Some(more) { for a in more { todo.push(a) } }
+        while todo.len() != 0 {
+            let a = todo[todo.len() - 1]
+            todo.truncate(todo.len() - 1)
+            let k = f.p.at(a)
+            if k == NOWHERE || owner[k] != 0 || (a != starts[n] && is_start[k]) || f.p.rows[k] == 0 { continue }
+            owner[k] = (n + 1).to_u32()
+            let b = f.block(k, a)
+            f.successors(b, mut todo)
+        }
+    }
+    // the blocks by address, cut where another begins, then dealt out to their functions
+    let order: Vec<(u32, u64)> = []
+    for q in f.p.pieces {
+        for n in 0..q.count { if owner[q.first + n] != 0 { order.push((q.base + (n * 4).to_u32(), q.first + n)) } }
+    }
+    let blocks: Vec<Block> = []
+    let of: Vec<u64> = []
+    let counts = Vec.filled<u64>(starts.len(), 0)
+    for n in 0..order.len() {
+        let (a, k) = order[n]
+        let b = f.block(k, a)
+        if n + 1 < order.len() && order[n + 1].0 < b.end() { b = f.read_block(a, order[n + 1].0) }
+        if b.count == 0 { continue }
+        let who = (owner[k] - 1).to_u64()
+        blocks.push(b)
+        of.push(who)
+        counts[who] += 1
+    }
+    let out = Found { starts: [], first: [0], blocks: Vec.with_capacity(blocks.len()), tables: [] }
+    let place = Vec.filled<u64>(starts.len(), 0)
+    let sum: u64 = 0
+    for n in 0..starts.len() {
+        place[n] = sum
+        sum += counts[n]
+        if counts[n] != 0 {
+            out.starts.push(starts[n])
+            out.first.push(sum)
+        }
+    }
+    let by = Vec.filled<u64>(blocks.len(), 0)
+    for n in 0..blocks.len() {
+        by[place[of[n]]] = n
+        place[of[n]] += 1
+    }
+    for n in by { out.blocks.push(blocks[n]) }
+    out.tables = std.mem.take(mut f.tables)
+    out
+}
+
+/// flow.Program.find
+pub fn find(move p: Prog, entries: Vec<u32>, scan: bool) -> Found fails { Unsure } {
+    let n = p.words.len()
+    let f = Finder { p: move p, blocks: [], tables: [], block_at: Vec.filled(n, 0), stamp: Vec.filled(n, 0), walk: 0,
+                     inside: Map.new(), judged: Vec.filled(n, 0) }
+    let starts = Starts { is: Vec.filled(n, false), list: [] }
+    for a in entries { f.add(mut starts, a) }
+    let next: u64 = 0       // starts.list from here on hasn't been looked at
+    let blocks: Vec<Block> = []
+    let pointers: Vec<u32> = []
+    loop {
+        while next < starts.list.len() {
+            let start = starts.list[next]
+            next += 1
+            f.look(start, mut starts, mut blocks, mut pointers)?
+        }
+        if !scan { break }
+        let sorted = starts.list.clone()
+        sorted.sort()
+        let found: Vec<u32> = []
+        let grown: Vec<u32> = []
+        f.scan(sorted, mut found, mut grown)?
+        for a in found { f.add(mut starts, a) }
+        if grown.len() == 0 && next == starts.list.len() { break }
+        // (what the new parts of known functions call and point at)
+        for a in grown { f.look(a, mut starts, mut blocks, mut pointers)? }
+    }
+    starts.list.sort()
+    f.build(starts.list)
+}
+
+/// Adds what the function at start calls and points at.
+fn Finder.look(mut f: Finder, start: u32, mut starts: Starts, mut blocks: Vec<Block>, mut pointers: Vec<u32>) fails { Unsure } {
+    f.reach(start, mut blocks)?
+    for b in blocks {
+        if b.kind == FL_CALL { f.add(mut starts, b.target) }
+        pointers.clear()
+        f.code_pointers(b, mut pointers)
+        for a in pointers { f.add(mut starts, a) }
+    }
+}

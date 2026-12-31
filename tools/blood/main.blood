@@ -86,13 +86,20 @@ pub fn lift_job(d: [u8]) -> std.bytes.Bytes needs { std.tasks.Tasks } fails { Ba
 
 pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
     let args = std.os.args()
-    if args.len() != 3 || (args[0] != "lift" && args[0] != "hwscan") {
-        std.sys.Stdio.eprintln("usage: recomparch-lift lift|hwscan JOB RESULT   (started by tools/blood_lift.py)")
+    if args.len() != 3 || (args[0] != "lift" && args[0] != "hwscan" && args[0] != "mips-find" && args[0] != "mips-write") {
+        std.sys.Stdio.eprintln("usage: recomparch-lift lift|hwscan|mips-find|mips-write JOB RESULT   (started by tools/blood_*.py)")
         return 2
     }
     try {
         let job = std.sys.Fs.read(args[1])?
-        let out = provide { std.tasks.PoolTasks } { if args[0] == "lift" { lift_job(job)? } else { scan_program(job)? } }
+        let out = provide { std.tasks.PoolTasks } {
+            match args[0] {
+                "lift" => lift_job(job)?,
+                "hwscan" => scan_program(job)?,
+                "mips-find" => mips.find_job(job)?,
+                _ => mips.write_job(job)?,
+            }
+        }
         std.sys.Fs.write(args[2], out.into_vec())?
         0
     } catch {

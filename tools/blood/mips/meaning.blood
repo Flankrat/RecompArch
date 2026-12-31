@@ -1,0 +1,228 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// What each instruction does, as C: MIPS I (tools/mips/semantics.py) and the PlayStation 2's (r5900.py).
+namespace mips
+
+fn address(j: Job, i: Insn) -> str {
+    let offset = j.imm(i)
+    if offset == "0x0u" { "const uint32_t a = ${src(i.rs())};" } else { "const uint32_t a = ${src(i.rs())} + $offset;" }
+}
+
+/// An access of `size` bytes at an address that isn't a multiple raises an exception.
+fn W.aligned(w: W, j: Job, i: Insn, store: bool, mut t: Lines) {
+    let size = ROW_MEM[i.row].to_u32()
+    let op = i.op()
+    if size == 1 || op == OP_LWL || op == OP_LWR || op == OP_SWL || op == OP_SWR { return }
+    t.l("if (MIPS_ALIGN_CHECK && (a & ${size - 1}) != 0) ${w.trap(j, if store { "MIPS_EXC_ADES" } else { "MIPS_EXC_ADEL" }, "a", 0)}")
+}
+
+/// A memory access where accesses can fault: say where before, look after.
+fn W.around(w: W, j: Job, line: str, mut t: Lines) {
+    t.l("MIPS_AT(s, ${j.at(w.insn.pc)}, ${w.slot_number()});")
+    t.l(line)
+    t.l("if (MIPS_FAULTED(s)) ${w.leave_as_is()}")
+}
+
+/// A load that doesn't follow another one directly takes a little longer.
+fn W.alone(w: W, j: Job, mut t: Lines) { if j.p.waits && !w.after_load { t.l("MIPS_LOAD_ALONE(s, a);") } }
+
+/// semantics.emit
+fn W.meaning(mut w: W, j: Job, i: Insn, mut t: Lines) fails { Unsure } {
+    let op = i.op()
+    let k = op.to_u64()
+    let s = src(i.rs())
+    let r = src(i.rt())
+    let left = w.left
+    match MEANING[k] {
+        K_SHIFT => {
+            w.put(i.rd(), if i.sa() != 0 { fill(TEXT[k], "", r, "${i.sa()}") } else { r }, mut t)
+            return
+        }
+        K_THREE => {
+            w.put(i.rd(), fill(TEXT[k], s, r, ""), mut t)
+            return
+        }
+        K_FULL => {
+            let three = i.is(R_THREE)
+            w.put(if three { i.rd() } else { i.rt() }, fill(TEXT[k], s, r, if three { "" } else { j.imm(i) }), mut t)
+            return
+        }
+        K_LOAD => {
+            t.l("{")
+            t.l(address(j, i))
+            w.aligned(j, i, false, mut t)
+            w.alone(j, mut t)
+            w.around(j, "const uint32_t v = ${TEXT[k]}(s, a, $left);", mut t)
+            w.load(i, "v", mut t)
+            t.l("}")
+            return
+        }
+        K_STORE => {
+            t.l("{")
+            t.l(address(j, i))
+            w.aligned(j, i, true, mut t)
+            w.around(j, "${TEXT[k]}(s, a, $r${if j.p.whole_stores { "" } else { STORE_CUT[k] }}, $left);", mut t)
+            t.l("}")
+            return
+        }
+        _ => {}
+    }
+    match op {
+        OP_SLLV | OP_SRLV | OP_SRAV => {
+            let form = TEXT[(if op == OP_SLLV { OP_SLL } else if op == OP_SRLV { OP_SRL } else { OP_SRA }).to_u64()]
+            w.put(i.rd(), fill(form, "", r, "($s & 31)"), mut t)
+        }
+        OP_ADDIU => w.put(i.rt(), "$s + ${j.imm(i)}", mut t),
+        OP_LUI => w.put(i.rt(), j.upper(i), mut t),
+        OP_ADD | OP_SUB | OP_ADDI => {
+            let other = if op == OP_ADDI { j.imm(i) } else { r }
+            let check = if op == OP_SUB { "mips_sub_overflows" } else { "mips_add_overflows" }
+            t.l("if ($check($s, $other)) ${w.trap(j, "MIPS_EXC_OV", "", 0)}")
+            w.put(if op == OP_ADDI { i.rt() } else { i.rd() }, "$s ${if op == OP_SUB { "-" } else { "+" }} $other", mut t)
+        }
+        OP_MFHI | OP_MFLO => {
+            if j.p.waits { t.l("MIPS_HILO_WAIT(s, $left);") }
+            w.put(i.rd(), if op == OP_MFHI { "MIPS_HI" } else { "MIPS_LO" }, mut t)
+        }
+        OP_MTHI => t.l("MIPS_HI = $s;"),
+        OP_MTLO => t.l("MIPS_LO = $s;"),
+        OP_MULT | OP_MULTU => {
+            let signed = op == OP_MULT
+            if j.p.waits { t.l("MIPS_${if signed { "MULT" } else { "MULTU" }}_BUSY(s, $s, $left);") }
+            let wide = if signed { "(int64_t)(int32_t)$s * (int32_t)$r" } else { "(uint64_t)$s * $r" }
+            t.l("{ const uint64_t p = (uint64_t)($wide); MIPS_LO = MIPS_SX32(p); MIPS_HI = MIPS_SX32(p >> 32); }")
+        }
+        OP_DIV | OP_DIVU => {
+            if j.p.waits { t.l("MIPS_DIV_BUSY(s, $left);") }
+            t.l("{ uint32_t hi, lo; mips_${OP_NAME[k]}($s, $r, &hi, &lo); MIPS_HI = MIPS_SX32(hi); MIPS_LO = MIPS_SX32(lo); }")
+        }
+        OP_LWL | OP_LWR => {
+            let old = w.old_target(i)
+            t.l("{")
+            t.l(address(j, i))
+            w.alone(j, mut t)
+            w.around(j, "const uint32_t m = MIPS_LD32(s, a & ~3u, $left);", mut t)
+            w.load(i, "mips_${OP_NAME[k]}($old, m, a)", mut t)
+            t.l("}")
+        }
+        OP_SWL | OP_SWR => {
+            t.l("{")
+            t.l(address(j, i))
+            w.around(j, "MIPS_${if op == OP_SWL { "SWL" } else { "SWR" }}(s, a, $r, $left);", mut t)
+            t.l("}")
+        }
+        OP_SYSCALL => t.l(w.trap(j, "MIPS_EXC_SYS", "", 0)),
+        OP_BREAK => t.l(w.trap(j, "MIPS_EXC_BP", "", 0)),
+        _ => w.coprocessor(j, i, s, r, mut t)?,
+    }
+}
+
+fn W.coprocessor(mut w: W, j: Job, i: Insn, s: str, r: str, mut t: Lines) fails { Unsure } {
+    let cop = ROW_COP[i.row].to_u32()
+    if cop == 255 { fail Unsure { at: i.pc } }
+    let left = w.left
+    let d = i.rd()
+    t.l("if (!mips_cop_usable(s, $cop)) ${w.trap(j, "MIPS_EXC_CPU", "", cop)}")
+    match i.op() {
+        OP_MFC0 => w.load(i, "MIPS_COP0_READ(s, $d)", mut t),
+        OP_MTC0 => t.l("MIPS_COP0_WRITE(s, $d, $r);"),
+        OP_RFE => t.l("mips_rfe(s);"),
+        OP_MFC2 => w.load(i, "MIPS_COP2_READ(s, $d, $left)", mut t),
+        OP_CFC2 => w.load(i, "MIPS_COP2_CTRL_READ(s, $d, $left)", mut t),
+        OP_MTC2 => t.l("MIPS_COP2_WRITE(s, $d, $r, $left);"),
+        OP_CTC2 => t.l("MIPS_COP2_CTRL_WRITE(s, $d, $r, $left);"),
+        OP_COP2 => t.l("MIPS_COP2_OP(s, ${hx(i.word)}, $left);"),
+        OP_LWC2 => {
+            t.l("{")
+            t.l(address(j, i))
+            w.aligned(j, i, false, mut t)
+            if j.p.waits { t.l("MIPS_COP2_WAIT(s, $left);") }
+            w.alone(j, mut t)
+            t.l("MIPS_COP2_WRITE(s, ${i.rt()}, ${if j.p.waits { "MIPS_LD32_COP2" } else { "MIPS_LD32" }}(s, a, $left), $left);")
+            t.l("}")
+        }
+        OP_SWC2 => {
+            t.l("{")
+            t.l(address(j, i))
+            w.aligned(j, i, true, mut t)
+            t.l("MIPS_ST32(s, a, MIPS_COP2_READ(s, ${i.rt()}, $left), $left);")
+            t.l("}")
+        }
+        _ => fail Unsure { at: i.pc },
+    }
+}
+
+// ---------------------------------------------------------------- the PlayStation 2's processor
+
+fn ee_call(i: Insn) -> str { "ee::op_${OP_NAME[i.op().to_u64()]}(*s, 0x${hex8(i.word)}u)" }
+
+/// Whether a block that jumps back to its own start only waits (r5900.waits).
+fn ee_waits(j: Job, b: Block) -> bool {
+    if b.kind != FL_BRANCH || b.target != b.start { return false }
+    let written: u32 = 0
+    let loads = false
+    for n in 0..b.count {
+        let i = j.p.insn(b.start + n * 4)
+        if !i.is(R_WAITING) { return false }
+        written |= i.writes() | i.delayed()
+        loads = loads || i.is(R_MEM)
+    }
+    let done: u32 = 1
+    for n in 0..b.count {
+        let i = j.p.insn(b.start + n * 4)
+        if i.reads() & written & ~done != 0 { return false }
+        done |= i.writes() | i.delayed()
+    }
+    loads
+}
+
+/// Before a branch back to its own block's start: rounds that would only wait are counted, not run.
+fn ee_again(j: Job, b: Block, mut t: Lines) {
+    if j.p.variant == V_R5900 && ee_waits(j, b) { t.l("EeWait(*s, ${b.count});") }
+}
+
+fn first_access(j: Job, b: Block) -> u32 {
+    for n in 0..b.count { if j.p.insn(b.start + n * 4).is(R_MEM) { return b.start + n * 4 } }
+    NONE
+}
+
+/// r5900.emit
+fn ee_insn(j: Job, w: W, i: Insn, mut t: Lines) {
+    let call = ee_call(i)
+    let before = if w.left != 0 { "MIPS_CYCLES(s, -${w.left}); " } else { "" }
+    let after = if w.left != 0 { " MIPS_CYCLES(s, ${w.left});" } else { "" }
+    let traps = i.is(R_TRAPS)
+    if i.op() == OP_MFC0 || (i.is(R_MEM) && !traps) {
+        let steady = i.is(R_MEM) && ee_waits(j, w.b) && first_access(j, w.b) == i.pc
+        t.l("${if steady { "s->steady = INT64_MAX; " } else { "" }}$before$call;$after")
+        return
+    }
+    if i.flow() == FL_TRAP || i.flow() == FL_ERET {     // (the writer has set where a trap goes on)
+        t.l("$before$call; return;")
+        return
+    }
+    if !traps {
+        t.l("$call;")
+        return
+    }
+    t.l("{ const uint32_t next = ${ee_goes_on(j, w, i)}; s->pc = next; $before$call;")
+    t.l("  if (s->pc != next || s->limit == 0) return;$after }")
+}
+
+/// The address the program goes on at after an instruction (r5900._goes_on).
+fn ee_goes_on(j: Job, w: W, i: Insn) -> str {
+    if !w.slot { return hx(i.pc + 4) }
+    let jump = j.p.insn(w.b.end() - 8)
+    if w.b.kind == FL_JUMP_REG || w.b.kind == FL_CALL_REG { return "to" }
+    if w.b.kind != FL_BRANCH || jump.is(R_LIKELY) { return hx(w.b.target) }
+    "(taken ? ${hx(w.b.target)} : ${hx(w.b.end())})"
+}
+
+/// r5900._condition
+fn ee_condition(w: W, i: Insn) -> str {
+    let top = i.word >> 26
+    if top == 0x10 || top == 0x12 {
+        "EeOnTime<ee::op_${OP_NAME[i.op().to_u64()]}>(*s, 0x${hex8(i.word)}u, ${w.left})"
+    } else {
+        ee_call(i)
+    }
+}

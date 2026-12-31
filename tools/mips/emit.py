@@ -20,7 +20,7 @@ s->pend_reg / pend_val and the dispatcher sorts it out.
 """
 import bisect
 
-from .flow import RELOC_FIELD, goes_always
+from .flow import RELOC_FIELD, _blood, goes_always
 from .semantics import hexu
 
 RELOC_LETTER = {'hi': 'h', 'lo': 'l', '16': 'l', '26': 'j', '32': 'w'}
@@ -445,9 +445,21 @@ def write(prog, name='main', bus='mips_bus.h', per_file=400, check='block', suff
     untaken branch runs on, as in emulators that count time at jumps). `suffix`: '.cpp' for a console
     whose own macros are C++."""
     assert check in ('block', 'taken'), check
-    fw = FunctionWriter(prog, name, check)
     head = f'/* made by tools/mips/emit.py: do not edit */\n#include "{bus}"\n#include "mips_ops.h"\n'
     head += ''.join(f'#include "{h}"\n' for h in prog.variant.headers)
+    blood = _blood()
+    texts = blood and blood.write(prog, name, head, per_file, check, _string)
+    if texts is None:
+        return _write(prog, name, head, per_file, check, suffix)
+    files = dict(zip([f'{name}_functions.h', *(f'{name}_code_{n}{suffix}' for n in range(len(texts) - 2)), f'{name}_table{suffix}'], texts))
+    if blood.blood_run.checking():
+        blood.same_files(_write(prog, name, head, per_file, check, suffix), files)
+    return files
+
+
+def _write(prog, name, head, per_file, check, suffix):
+    """write(), in Python."""
+    fw = FunctionWriter(prog, name, check)
     decls = [f'extern uint32_t {fw.base};', f'extern uint32_t mips_number_{name};',
              f'extern const MipsImport mips_imports_{name}[];', f'extern const MipsPiece mips_piece_{name};'] + [f'void {fw.fn_name(f.start)}(MipsState* s);' for f in prog.functions]
     files = {f'{name}_functions.h': '#pragma once\n' + '\n'.join(decls) + '\n'}
