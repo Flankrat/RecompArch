@@ -26,7 +26,9 @@ import sys
 TOOLS = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if TOOLS not in sys.path:
     sys.path.insert(0, TOOLS)
-from superh import cgen, flow, isa   # noqa: E402
+import blood_run                        # noqa: E402
+import blood_superh                     # noqa: E402  (the slow part in Blood; falls back to what is here)
+from superh import cgen, flow, isa      # noqa: E402
 
 BASE = 0x8C010000
 HEAD = '// Made by tools/dreamcast/program.py from the player\'s own copy. Not for passing on.\n'
@@ -105,6 +107,15 @@ def functions(image, entries):
 
 def _all(image, entries):
     entries = {a for a in entries if image.base <= a < image.end and not a & 1}
+    made = blood_superh.find(image, [(image.base, image.data)], entries) if type(image) is Image else None
+    if made is None:
+        return _search(image, entries)
+    if blood_run.checking():
+        blood_superh.same_functions(_search(image, set(entries)), made)
+    return made
+
+
+def _search(image, entries):
     found = flow.find(image, entries)
     while True:
         more = set(flow.pointers(image, image.base, image.end, found)) - set(found)
@@ -117,9 +128,8 @@ def _all(image, entries):
             return found
 
 
-def emit(image, found, library=False):
-    """{file name: text}"""
-    kind = 'c' if library else 'cpp'
+def _parts(image, found):
+    """[(how many functions, their text and table)], one for each file"""
     parts, size = [[]], 0
     for start, f in sorted(found.items()):
         if size >= PART_BYTES:
@@ -127,13 +137,23 @@ def emit(image, found, library=False):
             size = 0
         parts[-1].append((f, f'f_{start:08X}', image.bytes(f.first, f.end)))
         size += f.end - f.first
+    return [(len(pieces), ''.join(cgen.emit_function(f, name, cost='exact') + '\n' for f, name, _ in pieces) +
+             cgen.emit_table(pieces, f'dc_pieces_{i:03}')) for i, pieces in enumerate(parts)]
+
+
+def emit(image, found, library=False):
+    """{file name: text}"""
+    kind = 'c' if library else 'cpp'
+    parts = blood_superh.dreamcast(image, found, PART_BYTES) if type(image) is Image else None
+    if parts is None:
+        parts = _parts(image, found)
+    elif blood_run.checking():
+        blood_superh.same_texts([f'{n}\n{text}' for n, text in _parts(image, found)], [f'{n}\n{text}' for n, text in parts], 'part')
     files = {}
-    for i, pieces in enumerate(parts):
-        text = [HEAD, '#include "dreamcast/dc_program.h"\n\n']
-        text += [cgen.emit_function(f, name, cost='exact') + '\n' for f, name, _ in pieces]
-        text += [cgen.emit_table(pieces, f'dc_pieces_{i:03}'), f'extern const DcProgramPart dc_part_{i:03};\n',
-                 # (C wants a number here, not a constant variable)
-                 f'const DcProgramPart dc_part_{i:03} = {{dc_pieces_{i:03}, {len(pieces) if library else f"dc_pieces_{i:03}_count"}}};\n']
+    for i, (count, text) in enumerate(parts):
+        text = [HEAD, '#include "dreamcast/dc_program.h"\n\n', text, f'extern const DcProgramPart dc_part_{i:03};\n',
+                # (C wants a number here, not a constant variable)
+                f'const DcProgramPart dc_part_{i:03} = {{dc_pieces_{i:03}, {count if library else f"dc_pieces_{i:03}_count"}}};\n']
         files[f'part_{i:03}.{kind}'] = ''.join(text)
     names = [f'dc_part_{i:03}' for i in range(len(parts))]
     listed = ''.join(f'extern const DcProgramPart {n};\n' for n in names) + ('static ' if library else '')
@@ -222,7 +242,8 @@ CORE = {
     'declare': '',
     'flags': ('-DDC_GAME_LIBRARY', '-I' + os.path.join(_RUNTIME, 'dreamcast', 'kit'), '-ffp-contract=off', '-fno-rounding-math',
               '-fno-math-errno', '-fsigned-char'),
-    'files': ('tools/dreamcast/program.py', *(f'tools/superh/{n}.py' for n in ('__init__', 'isa', 'flow', 'cgen')),
+    'files': ('tools/dreamcast/program.py', 'tools/blood_run.py', 'tools/blood_superh.py',
+              *(f'tools/superh/{n}.py' for n in ('__init__', 'isa', 'flow', 'cgen')),
               *(f'runtime/dreamcast/{n}.h' for n in ('dc_program', 'dc_bus', 'kit/string', 'kit/math')),
               'runtime/superh/sh_state.h', 'runtime/superh/sh_fpu.h'),
 }
