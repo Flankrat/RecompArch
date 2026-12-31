@@ -1041,7 +1041,7 @@ def functions_of(dol, seeds=(), log=None):
         reference = find_functions(dol, seeds, reference_lines.append)[1]
         if [f.to_json() for f in reference] != [f.to_json() for f in functions] or log and reference_lines != lines:
             raise SystemExit('tools/analyze.py: Blood and Python find different functions (RECOMP_BLOOD=check)')
-    for line in lines:
+    for line in lines if log else ():
         log(line)
     return functions
 

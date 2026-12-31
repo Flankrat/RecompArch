@@ -54,6 +54,16 @@ class LifterTest(unittest.TestCase):
                 run = subprocess.run([sys.executable, script, ROOT, PROGRAM, '--rounds', '30', '--seed', '77'], capture_output=True, text=True)
                 self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
 
+    def test_finding_functions_with_and_without_progress_lines(self):
+        want_lines, lines = [], []
+        want = [f.to_json() for f in analyze.find_functions(small_program(), (), want_lines.append)[1]]
+        with mock.patch.dict(os.environ, RECOMP_BLOOD='check', RECOMP_BLOOD_EXE=PROGRAM), mock.patch.object(blood_find, 'SMALLEST', 0):
+            for log in (None, lines.append):
+                with mock.patch.object(blood_find, 'find', wraps=blood_find.find) as find:
+                    self.assertEqual([f.to_json() for f in analyze.functions_of(small_program(), (), log)], want)
+                    find.assert_called_once()
+        self.assertEqual(lines, want_lines)
+
     def test_damaged_jobs_are_refused(self):
         rng = random.Random(1)
         with tempfile.TemporaryDirectory() as folder:
