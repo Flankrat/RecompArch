@@ -81,6 +81,8 @@ def piece(rng, at, thumb, targets):
         out += arm_programs.code_of(rng, isa.V4T, ROM + at + len(out), rng.choice((16, 40, 100, 300)) & ~3, thumb)
     elif kind < .75:
         out += arm_programs.every_kind(rng, isa.V4T, rng.choice((20, 200)), thumb)
+    if rng.random() < .3:                               # a call of the system or a coprocessor's word, and more behind it
+        out += struct.pack('<2H', rng.choice((0xDF05, 0xDF00)), 0x2001) if thumb else struct.pack('<2I', rng.choice((0xEF050000, 0xEE000010)), 0xE3A00001)
     out += struct.pack('<2H', 0xBD00, 0x4770) if thumb else struct.pack('<2I', 0xE8BD8010, 0xE12FFF1E)
     return arm_programs.spoil(rng, out, rng.choice((0, 0, 0, 1, 3)))
 
@@ -109,13 +111,15 @@ def cartridge(rng, around):
         code = piece(rng, at, thumb, targets)
         rom[at:at + len(code)] = code[:size - at]
     if rng.random() < .4:                               # one leads to the next, far away, and nothing else names it
-        thumb, at, way = rng.random() < .7, 0, rng.random()
+        # (from the start, or from a place nobody names either, so that only what lies between functions leads there)
+        thumb, at, way, saves = rng.random() < .7, rng.choice((0, 0, 0, rng.randrange(size) & ~3)), rng.random(), rng.choice((0, .3, 1, 1))
+        first = at
         while True:
             to = at + rng.randrange(3, 6) * around & ~3
             if to > size - 16:
                 break
-            state = at != 0 and thumb
-            save = rng.random() < .3 and (b'\0\xb5' if state else struct.pack('<I', 0xE92D4000)) or b''
+            state = (at != 0 or first != 0) and thumb
+            save = rng.random() < saves and (b'\0\xb5' if state else struct.pack('<I', 0xE92D4000)) or b''
             if state and way < .5:
                 code = save + bl(at + len(save), to, True) + b'\x70\x47'
             elif state:
@@ -145,6 +149,15 @@ def cartridge(rng, around):
         rom[4 * n:4 * n + 4] = struct.pack('<I', 0xE12FFF1E)
     missed = [(rng.choice((rng.choice(targets)[0], rng.randrange(size), rng.choice(edge), rng.randrange(3 * size))) + rng.choice((0, 0, 2, 1)), rng.random() < .7)
               for _ in range(rng.choice((0, 0, 1, 5, 30)))]
+    halves = [at for at in range(2, size - 1, 2) if rom[at + 1] >> 3 == 31 and rom[at - 1] >> 3 == 30]
+    for at in rng.sample(halves, min(len(halves), rng.choice((0, 2, 6)))):      # one half of a call and the other, in any order
+        missed += rng.choice(([(at, True)], [(at, True), (at - 2, True)], [(at - 2, True), (at, True)]))
+    if rng.random() < .3:                               # calls nobody knows yet, reached from their second half
+        for _ in range(8):
+            at, to = rng.randrange(1, size // 2) * 2, rng.randrange(size // 2) * 2
+            if at + 6 < size:
+                rom[at:at + 4] = bl(at, to, True)
+                missed += rng.choice(([(at + 2, True)], [(at, True), (at + 2, True)]))
     return rom[:size] if rng.random() < .5 else bytes(rom[:size]), [(max(0, a), t) for a, t in missed]
 
 
@@ -212,7 +225,7 @@ def test_cartridges(rng):
         seed = rng.getrandbits(48)
         own = random.Random(seed)
         around = own.choice((0x400, 0x400, 0x800, 0xC00))
-        with mock.patch.multiple(gba_recomp, AROUND=around, MOST_ROUNDS=own.choice((0, 1, 3, 12, 12, 12))):
+        with mock.patch.multiple(gba_recomp, AROUND=around, MOST_ROUNDS=own.choice((0, 0, 1, 3, 12, 12, 12))):
             rom, missed = cartridge(own, around)
             both(rom, missed, some_options(own), f'cartridge {seed}', own.choice(('game', 'x', 'Game_2')))
     for path in o.rom:
@@ -226,8 +239,42 @@ def test_cartridges(rng):
 PLAIN = {'max_function': 1500, 'per_file': 6000, 'every': False}
 
 
+def far_apart():
+    """Cartridges of which only certain rounds of find_code find all: (what it is, bytes)"""
+    size, around = 0x8000, 0x400
+    empty = struct.pack('<I', 0xE12FFF1E) + b'\xff' * (size - 4)
+    put = lambda rom, at, code: rom[:at] + code + rom[at + len(code):]
+    for back in range(2, 10, 2):                        # a function in the last bytes, named by a word
+        for tail in (0, 1, 2, 3):
+            rom = empty[:size - 4 + tail]
+            at = len(rom) - back & ~1
+            yield f'the last {back} bytes and {tail}', put(put(rom, at, b'\x10\xb5\x70\x47'[:len(rom) - at]), 0x4000, struct.pack('<I', ROM + at + 1))
+            at &= ~3
+            yield f'the last {back} bytes and {tail}, ARM', put(put(rom, at, struct.pack('<2I', 0xE92D4010, 0xE12FFF1E)[:len(rom) - at]), 0x4000, struct.pack('<I', ROM + at))
+    thumb = struct.pack('<4I', 0xE59F0000, 0xE12FFF10, ROM + 0x101, 0)              # (ldr r0, [pc]; bx r0: there is Thumb code, too)
+    empty = put(put(empty, 0, thumb), 0x100, b'\x70\x47')
+    empty = put(empty, 0x300, b'\0\xb5' + bl(0x302, 0x340, True) + b'\0\xbd')      # (nobody names it; it leads to the second chain)
+    for first, named in ((0x1000, True), (0x340, False)):   # each calls the next one; the first is named, or only a neighbour of known code
+        for plain in (99, 0, 1, 2, 3, 4):                   # (this one doesn't begin as most functions do)
+            rom, at, n = empty, first, 0
+            if named:
+                rom = put(rom, 0x4800, struct.pack('<I', ROM + at + 1))
+            while at < size - 0x40:
+                to, save = at + 4 * around, b'\x01\x20' if n == plain else b'\0\xb5'
+                rom = put(rom, at, save + (bl(at + 2, to, True) if to < size else b'') + b'\0\xbd')
+                at, n = to, n + 1
+            yield f'a chain, {"named" if named else "a neighbour"}, {plain}', rom
+
+
 def test_edges(rng):
     sys.stderr = open(os.devnull, 'w')
+    traps = struct.pack('<I', 0xE12FFF1E) * 16 + struct.pack('<6I', 0xE3A00001, 0xEE000010, 0xE3A00001, 0xEF050000, 0xE3A00001, 0xE12FFF1E) + struct.pack(
+        '<6H', 0x2001, 0xDE05, 0x2001, 0xDF05, 0x2001, 0x4770)       # (what is behind a coprocessor's word is in the same group)
+    both(traps, [(0x40, False), (0x58, True)], PLAIN, 'traps')
+    for label, rom in far_apart():
+        for rounds in (0, 1, 2, 12):
+            with mock.patch.multiple(gba_recomp, AROUND=0x400, MOST_ROUNDS=rounds):
+                both(rom, [], PLAIN, f'{label}, {rounds} rounds')
     for size in (*range(1, 10), 0xC0):
         for data in (bytes(size), rng.randbytes(size), (struct.pack('<I', 0xE12FFF1E) * 48)[:size]):
             both(data, [(0, True), (size - 1, False), (4, False), (0x7FFFFFFF, True), (0x7FFFFFFC, False)], PLAIN, f'{size} bytes {data[:16].hex()}')
@@ -291,6 +338,13 @@ def test_damaged(rng):
         own = random.Random(f'{seed} {rng.random()}')
         rom, missed = cartridge(own, 0x400)
         jobs.append(blood_gba._job(rom, 'game', gba_recomp.HEAD, missed, 100, 300, False, 0x400, 12))
+    for changed in ({'max_function': 0}, {'around': 0x3FF}, {'around': 1}, {'around': 0x1000001}, {'rounds': 101}):
+        parts = {'max_function': 100, 'per_file': 300, 'every': False, 'around': 0x400, 'rounds': 12, **changed}
+        most = parts['max_function']
+        job = bytearray(blood_gba._job(rom, 'game', gba_recomp.HEAD, missed, **{**parts, 'max_function': most or 1}))
+        job[16:20] = most.to_bytes(4, 'little')
+        if start('arm-gba', bytes(job)) is not None:
+            stop(f'answered: {changed}')
     answered = 0
     for k in range(o.rounds):
         data = rng.choice(jobs)
