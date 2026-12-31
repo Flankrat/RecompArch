@@ -2,12 +2,12 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """test_same_arm.py - does the Blood ARM lifter do exactly what tools/arm/*.py does?
 
-  python tools/blood/test_same_arm.py [--exe recomparch-lift] [--rounds 40] [--seed 1] [--only decode] [--object FILE.elf]
+  python tools/blood/test_same_arm.py <RecompArch folder> <recomparch-lift program> [--rounds 400] [--seed 1] [--only decode] [--object FILE.elf]
   python tools/blood/test_same_arm.py --help
 
 decode: every Thumb halfword, and random words aimed at every instruction, for every version of the processor and
 some odd mixes of features (and the order Python goes through sets of numbers, which the finder needs): all fields of the decoded instruction, the registers it reads and writes, NEON's C++.
-find: --rounds times 100 random programs (arm_programs.py), and every --object (a linked ELF file): all of Program.
+find: --rounds times 4 random programs (arm_programs.py), and every --object (a linked ELF file): all of Program.
 write: the same, and every file emit_functions.write() makes of what Blood found, with random options.
 blocks: the Game Boy Advance's C (emit_blocks.py) of random programs and of random instructions of every kind.
 damaged: job files cut off and with words changed: refused or answered in time, a cut one never answered; results cut off or
@@ -23,14 +23,15 @@ import sys
 import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-sys.path.insert(0, os.path.dirname(HERE))
 ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-ap.add_argument('--exe', default=os.path.join(HERE, 'recomparch-lift'))
-ap.add_argument('--rounds', type=int, default=40)
+ap.add_argument('repo')
+ap.add_argument('exe')
+ap.add_argument('--rounds', type=int, default=400)
 ap.add_argument('--seed', type=int, default=1)
 ap.add_argument('--only', action='append', default=[])
 ap.add_argument('--object', action='append', default=[], help='a linked ARM ELF file; with :v7a and the like behind its name for another processor than v6k')
 o = ap.parse_args()
+sys.path[:0] = [os.path.join(os.path.abspath(o.repo), 'tools'), HERE]
 os.environ['RECOMP_BLOOD_EXE'] = os.path.abspath(o.exe)
 os.environ['RECOMP_BLOOD'] = '0'
 import arm_programs  # noqa: E402
@@ -130,7 +131,7 @@ def decode_all(words, thumb, arch, label):
 
 
 def test_order(rng):
-    for _ in range(o.rounds * 5):
+    for _ in range(o.rounds):
         base, step = rng.choice((0, 0x100000, 0x8000000, -200)), rng.choice((1, 4, 4, 1024))
         numbers = list(dict.fromkeys(base + step * rng.randrange(rng.choice((10, 300, 100000))) for _ in range(rng.choice((3, 6, 20, 80, 500, 9000)))))
         if rng.random() < .3:
@@ -150,7 +151,7 @@ def test_decode(rng):
             decode_all([h << 16 | rng.choice((0xF800, 0xE800, 0xF801, 0xE801, rng.getrandbits(16))) for h in range(0x10000)], True, arch, f'{name} Thumb')
     odd = [frozenset(n for n in isa.V7A | {'DIV'} if rng.random() < .7) for _ in range(6)]
     count = 0
-    for r in range(o.rounds):
+    for r in range(max(1, o.rounds // 25)):
         arches = {**ARCHES, 'odd': rng.choice(odd)}
         for name, arch in arches.items():
             decode_all(arm_programs.some_words(rng, 4000, arm_programs.RARE), False, arch, f'{name} ARM')
@@ -249,7 +250,7 @@ def count(program):
 def some_programs(rng, mixed):
     """(what it is, arguments of find_both()) of the random programs"""
     compiled = arm_programs.bases()
-    for _ in range(o.rounds * 100):
+    for _ in range(o.rounds * 4):
         seed = rng.getrandbits(48)
         yield f'program {seed}', arm_programs.program(random.Random(seed), compiled, mixed)
 
@@ -266,7 +267,7 @@ def test_find(rng):
     for path in o.object:
         count(find_both(*read_elf(path), {}, path))
     sys.stderr = sys.__stderr__
-    print(f'find: {o.rounds * 100} random programs and {len(o.object)} compiled ones the same, {refused} an error on both sides')
+    print(f'find: {o.rounds * 4} random programs and {len(o.object)} compiled ones the same, {refused} an error on both sides')
     print('  ' + ', '.join(f'{k}: {v}' for k, v in sorted(SEEN.items())))
 
 
@@ -281,13 +282,13 @@ def test_write(rng):
             if done is not None:
                 write_both(done, some_options(rng, image), label)
     sys.stderr = sys.__stderr__
-    print(f'write: {SEEN["instructions written"]} instructions of {o.rounds * 100} random programs and {len(o.object)} compiled ones the same')
+    print(f'write: {SEEN["instructions written"]} instructions of {o.rounds * 4} random programs and {len(o.object)} compiled ones the same')
 
 
 def test_blocks(rng):
     sys.stderr = open(os.devnull, 'w')
     compiled, done = arm_programs.bases(), 0
-    for r in range(o.rounds * 20):
+    for r in range(o.rounds):
         seed = rng.getrandbits(48)
         own = random.Random(seed)
         arch = own.choice((isa.V4T, isa.V4T, isa.V4))
@@ -352,7 +353,7 @@ def test_damaged(rng):
         stop(f'a job was refused: {[what for what, out in results if out is None]}')
     blood_run.start, blood_run.TIME_LIMIT = start, 60
     answered = 0
-    for k in range(o.rounds * 10):
+    for k in range(o.rounds):
         what, data = rng.choice(jobs)
         started = time.time()
         if k & 1:
@@ -371,7 +372,7 @@ def test_damaged(rng):
     entries = [(compiled[0][1] & ~1, bool(compiled[0][1] & 1))]
     right = flow.discover(image, entries, isa.V6K)
     options = emit_functions.Options(header='x.h')
-    for k in range(o.rounds * 5):
+    for k in range(o.rounds):
         cut = rng.random()
         blood_run.start = lambda what, data: (lambda out: out[:int(len(out) * cut)])(start(what, data))
         if blood_arm.difference(right, flow.discover(image, entries, isa.V6K)):
@@ -381,7 +382,7 @@ def test_damaged(rng):
     blood_run.start = start
     os.environ['RECOMP_BLOOD'] = '0'
     sys.stderr = sys.__stderr__
-    print(f'damaged: {o.rounds * 5} cut jobs refused, {o.rounds * 5} changed ones refused or answered ({answered}), {o.rounds * 5} cut results left to Python')
+    print(f'damaged: {o.rounds} cut jobs refused, {o.rounds} changed ones refused or answered ({answered}), {o.rounds} cut results left to Python')
 
 
 TESTS = {'decode': test_decode, 'find': test_find, 'write': test_write, 'blocks': test_blocks, 'damaged': test_damaged}

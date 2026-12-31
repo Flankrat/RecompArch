@@ -358,7 +358,7 @@ def compare_scan(rng, u, what):
     image.text = image.sections
     funcs = [{'start': 0x81000000 + 4 * k, 'end': 0x81000000 + 4 * min(k + n, 3010)} for k, n in ((k, rng.randrange(80)) for k in range(0, 3000, 40))]
     got = blood_lift.hardware_accesses(image, funcs)
-    table, ptrs, want = native_layers._words(image), {}, []
+    table, ptrs, want = native_layers._read_words(image), {}, []
     for f in funcs:
         native_layers._walk(table, f, {}, lambda b, st, a: None, lambda k, v: ptrs.__setitem__(k, v))
     for f in funcs:

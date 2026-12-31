@@ -10,6 +10,7 @@ from unittest import mock
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..'))
 import sdk_libs   # noqa: E402
+from dol import Section   # noqa: E402
 from code_shape import CALL, CodeShape, runs   # noqa: E402
 
 
@@ -34,7 +35,14 @@ def fake_game(funcs):
     def words_at(a, n):   # (None outside them, as tools/dol.py Dol's)
         ws = [mem.get(a + 4 * i) for i in range(n)]
         return None if None in ws else ws
-    g.dol = types.SimpleNamespace(read32=mem.get, words_at=words_at)
+    text = []       # (functions that touch are in one section, as in a real program)
+    for start, words in sorted(funcs):
+        code = b''.join(w.to_bytes(4, 'big') for w in words)
+        if text and text[-1].end == start:
+            code = text[-1].data + code
+            start = text.pop().addr
+        text.append(Section('text', len(text), 0, start, code))
+    g.dol = types.SimpleNamespace(read32=mem.get, words_at=words_at, sections=text, text=text, data=[])
     return g
 
 
