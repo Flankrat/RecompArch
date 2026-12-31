@@ -428,6 +428,7 @@ def build(a, progress):
                 return src, r
 
     todo = [s for s in files if dll.stale(s, obj_of(s), obj_of(s) + '.d')]
+    todo.sort(key=lambda s: -os.path.getsize(s))    # (the largest first: none of them begins when the rest is done)
     print(f'compiling {len(todo)} of {len(files)} files with {clang}', flush=True)
     progress(2, 0, len(todo), "Compiling the game's code")
     failed = 0

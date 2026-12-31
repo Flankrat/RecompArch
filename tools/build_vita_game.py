@@ -148,6 +148,7 @@ def compile_all(sources, objs, flags, llvm, jobs, say, progress):
 
     # (what segments.S takes in isn't in its dependency file: always)
     todo = [s for s in sources if not same or s.endswith('.S') or dll.stale(s, obj_of(s), obj_of(s) + '.d')]
+    todo.sort(key=lambda s: -os.path.getsize(s))    # (the largest first: none of them begins when the rest is done)
     say(f'compiling {len(todo)} of {len(sources)} files with {clang}')
     failed = []
     with ThreadPoolExecutor(max(1, jobs)) as pool:
