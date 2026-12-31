@@ -184,8 +184,10 @@ class Questions(unittest.TestCase):
             rng, base = random.Random(seed), 0x80003100
             count = rng.choice((1, 5, 40))
             starts = [base + 16 * i for i in range(count)]
+            on_r1 = lambda op, rest: op << 26 | 1 << 21 | 1 << 16 | rest
             word = lambda a: rng.choice((
-                0x38210010, 0x3821FFF0, 0x9421FFF0, 0x7C21016E, 0x4E800020, 0x4E800420, 0x4C000064, 0x60000000, 0x60000000, 0x60000000,
+                on_r1(14, 16), on_r1(14, 0xFFF0), on_r1(37, 0xFFF0), on_r1(31, 183 << 1),      # (pops a frame, makes one: three ways)
+                *(19 << 26 | 20 << 21 | xo << 1 for xo in (16, 528, 50)), *[24 << 26] * 3,
                 18 << 26 | (rng.choice(starts) - a) & 0x03FFFFFC | (rng.random() < .1),
                 16 << 26 | 12 << 21 | (rng.choice(starts) - a) & 0xFFFC, 18 << 26 | rng.choice(starts) & 0x03FFFFFC | 2))
             dol = Program([word(base + 4 * i) for i in range(4 * count)], base)
@@ -200,11 +202,19 @@ class Questions(unittest.TestCase):
                 yes += len(want)
         self.assertGreater(yes, 100)
 
+    def test_unwinders_at_the_end_of_a_long_way(self):
+        base, count = 0x80003100, 300
+        dol = Program([18 << 26 | 4] * (count - 2) + [0x38210010, 0x4E800020], base)     # (each goes on into the next)
+        funcs = [{'start': base + 4 * i, 'end': base + 4 * i + 4} for i in range(count - 2)] + [{'start': base + 4 * (count - 2), 'end': base + 4 * count}]
+        asked = recomp.Unwinders(dol, funcs)
+        self.assertEqual({f['start'] for f in funcs if f['start'] in asked}, recomp.find_unwinders(dol, funcs))
+        self.assertIn(base, asked)
+
     def test_linker_filled_of_one_function(self):
         base = 0x81000000
         unit = types.SimpleNamespace(dol=Program([0x60000000] * 64, base), overrides={}, probes={}, patches={},
                                      patch_sites={base + 0x24}, dyn={base + 4 * i: 'imm' for i in range(0, 64, 3)})
-        for start, end in (base, base + 0x100), (base + 0x20, base + 0x30), (base + 0x20, base + 0x20):
+        for start, end in (base, base + 0x100), (base + 0x20, base + 0x34), (base + 0x20, base + 0x20):
             gen = recomp.FuncGen(unit, {'start': start, 'end': end})
             sites = {base + 0x24} - unit.dyn.keys()
             self.assertEqual(gen._lr_jump_skip(), {a for a in unit.dyn.keys() | sites if start <= a < end})

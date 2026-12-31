@@ -92,37 +92,34 @@ def relocations(rel, table, table_size):
                 yield module, section, place, kind, against, addend
 
 
+_WORD, _HALF = struct.Struct('>I'), struct.Struct('>H')
+# the types that fill in a part of an instruction word: which bits
+_PARTS = {R_PPC_ADDR24: 0x03FFFFFC, R_PPC_REL24: 0x03FFFFFC,
+          **dict.fromkeys((R_PPC_ADDR14, R_PPC_ADDR14_BRTAKEN, R_PPC_ADDR14_BRNTAKEN,
+                           R_PPC_REL14, R_PPC_REL14_BRTAKEN, R_PPC_REL14_BRNTAKEN), 0xFFFC)}
+_RELATIVE = frozenset((R_PPC_REL24, R_PPC_REL14, R_PPC_REL14_BRTAKEN, R_PPC_REL14_BRNTAKEN))
+_HALVES = frozenset((R_PPC_ADDR16, R_PPC_ADDR16_LO, R_PPC_ADDR16_HI, R_PPC_ADDR16_HA))
+
+
 def apply_reloc(sec, pos, typ, S, P):
     """Applies one relocation of type `typ` at byte `pos` of section `sec` ([addr, size,
     exec, data]): S is the target address, P the address being patched."""
-    data, size = sec[3], sec[1]
-
-    def put(value, width):
-        if data is None or not 0 <= pos <= size - width:
+    _, size, _, data = sec
+    if typ in _HALVES:
+        if data is None or not 0 <= pos <= size - 2:
             raise ValueError(f'relocation outside its section at +{pos:#x}')
-        struct.pack_into({4: '>I', 2: '>H'}[width], data, pos, value & (0xFFFFFFFF if width == 4 else 0xFFFF))
-
-    def word():
+        if typ == R_PPC_ADDR16_HI:
+            S >>= 16
+        elif typ == R_PPC_ADDR16_HA:
+            S = (S >> 16) + (1 if S & 0x8000 else 0)
+        _HALF.pack_into(data, pos, S & 0xFFFF)
+    elif typ in _PARTS or typ == R_PPC_ADDR32:
         if data is None or not 0 <= pos <= size - 4:
             raise ValueError(f'relocation outside its section at +{pos:#x}')
-        return struct.unpack_from('>I', data, pos)[0]
-
-    if typ == R_PPC_ADDR32:
-        put(S, 4)
-    elif typ == R_PPC_ADDR24:
-        put((word() & ~0x03FFFFFC) | (S & 0x03FFFFFC), 4)
-    elif typ in (R_PPC_ADDR16, R_PPC_ADDR16_LO):
-        put(S, 2)
-    elif typ == R_PPC_ADDR16_HI:
-        put(S >> 16, 2)
-    elif typ == R_PPC_ADDR16_HA:
-        put((S >> 16) + (1 if S & 0x8000 else 0), 2)
-    elif typ in (R_PPC_ADDR14, R_PPC_ADDR14_BRTAKEN, R_PPC_ADDR14_BRNTAKEN):
-        put((word() & ~0xFFFC) | (S & 0xFFFC), 4)
-    elif typ == R_PPC_REL24:
-        put((word() & ~0x03FFFFFC) | ((S - P) & 0x03FFFFFC), 4)
-    elif typ in (R_PPC_REL14, R_PPC_REL14_BRTAKEN, R_PPC_REL14_BRNTAKEN):
-        put((word() & ~0xFFFC) | ((S - P) & 0xFFFC), 4)
+        if typ != R_PPC_ADDR32:
+            part = _PARTS[typ]
+            S = _WORD.unpack_from(data, pos)[0] & ~part | (S - P if typ in _RELATIVE else S) & part
+        _WORD.pack_into(data, pos, S & 0xFFFFFFFF)
     elif typ != R_DOLPHIN_NOP:
         raise ValueError(f'unknown relocation type {typ}')
 

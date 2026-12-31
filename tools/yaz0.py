@@ -31,6 +31,10 @@ def decompress(data):
         while len(out) < size:
             code = data[src]
             src += 1
+            if code == 0xFF and src + 8 <= len(data) and len(out) + 8 <= size:   # (eight bytes as they are)
+                out += data[src:src + 8]
+                src += 8
+                continue
             for bit in range(7, -1, -1):
                 if len(out) >= size:
                     break
@@ -50,8 +54,10 @@ def decompress(data):
                 if back > len(out):
                     raise ValueError('a copy reaches before the start')
                 start = len(out) - back
-                for k in range(n):   # byte by byte: the copy may overlap what it writes
-                    out.append(out[start + k])
+                if n <= back:
+                    out += out[start:start + n]
+                else:   # it overlaps what it writes: what is there, again and again
+                    out += (out[start:] * (n // back + 1))[:n]
     except IndexError:
         raise ValueError(f'cut off ({len(out)} of {size} bytes)') from None
     return bytes(out[:size])
