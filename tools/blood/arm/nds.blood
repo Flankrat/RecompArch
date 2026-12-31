@@ -13,7 +13,7 @@ struct NdsPiece { m: Image, funcs: Vec<NdsCode>, instructions: u64 }
 
 /// One function that is being written.
 struct NdsWriter {
-    nine: bool, thumb: bool, comments: bool, arch: u32,
+    nine: bool, thumb: bool,
     at: Vec<i64>, code: Vec<Insn>, hard: Vec<bool>,
     /// false: only there as the second half of a Thumb BL
     own: Vec<bool>,
@@ -294,10 +294,10 @@ fn NdsWriter.step(mut w: NdsWriter, a: i64, i: Insn, mut x: Ctx, none: Image, mu
 }
 
 /// The function's steps: Thumb's BL is two instructions, and a turn can end between them.
-fn nds_writer(f: NdsCode, nine: bool, arch: u32, comments: bool) -> NdsWriter fails { Refuse } {
+fn nds_writer(f: NdsCode, nine: bool, arch: u32) -> NdsWriter fails { Refuse } {
     let n = f.at.len()
     let w = NdsWriter {
-        nine, thumb: f.thumb, comments, arch, at: Vec.with_capacity(n), code: Vec.with_capacity(n), hard: Vec.with_capacity(n), own: Vec.with_capacity(n),
+        nine, thumb: f.thumb, at: Vec.with_capacity(n), code: Vec.with_capacity(n), hard: Vec.with_capacity(n), own: Vec.with_capacity(n),
         leaves: [], refused: [],
     }
     for k in 0..n {
@@ -324,7 +324,7 @@ fn nds_writer(f: NdsCode, nine: bool, arch: u32, comments: bool) -> NdsWriter fa
 
 /// _Function.write
 fn nds_text(m: Image, f: NdsCode, name: str, cpu: u32, arch: u32, comments: bool) -> NdsText fails { Refuse } {
-    let w = nds_writer(f, cpu == 9, arch, comments)?
+    let w = nds_writer(f, cpu == 9, arch)?
     let none = Image { segs: [], bytes: [], patched: Set.new(), written: Set.new() }
     let x = Ctx.new(arch, f.thumb)
     x.go = GO_NDS
@@ -477,6 +477,9 @@ pub fn nds_job(d: [u8]) -> std.bytes.Bytes needs { std.tasks.Tasks } fails { lif
         out.push_u32_le(pieces[places[n]].funcs.len().to_u32())
         out.push_u32_le(pieces[places[n]].instructions.to_u32())
     }
+    // (a file holds one processor's code: it ends where the pieces change to the other, though none of theirs is new)
+    let turns: Vec<u64> = []
+    for n in 0..jobs.len() { turns.push(if n == 0 { 0 } else { turns[n - 1] + (if jobs[n].cpu != jobs[n - 1].cpu { 1u64 } else { 0u64 }) }) }
     let count_at = out.len()
     out.push_u32_le(0)
     let files: u64 = 0
@@ -488,7 +491,7 @@ pub fn nds_job(d: [u8]) -> std.bytes.Bytes needs { std.tasks.Tasks } fails { lif
         else { text.push_str("\n\n") }
         text.push_bytes(texts[n].text.view_of())
         size += texts[n].instructions
-        if size >= per_file || n + 1 == all.len() || jobs[all[n + 1].0].cpu != cpu {
+        if size >= per_file || n + 1 == all.len() || turns[all[n + 1].0] != turns[all[n].0] {
             text.push_byte('\n')
             put_file(mut out, "code_${nds_number(files)}.cpp", text.view_of())
             files += 1

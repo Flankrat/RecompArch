@@ -93,6 +93,12 @@ def blood_files(pieces, name, comments):
                                    nds_recomp._access_macros, None, ''), said.getvalue()
 
 
+def overlap(piece):
+    """Whether two of its segments lie over each other, or one goes on behind the end of all memory"""
+    segments = sorted((s for s in piece.segments if s.data), key=lambda s: s.address)
+    return any(a.end > b.address for a, b in zip(segments, segments[1:])) or any(s.end > 1 << 32 for s in segments)
+
+
 def compare(pieces, name, comments, label):
     """Both lifters' files of these pieces, the same or the test ends -> how many instructions"""
     python = python_files(pieces, name, comments)
@@ -100,6 +106,9 @@ def compare(pieces, name, comments, label):
     if isinstance(python, Exception) or result is None:
         if result is None and isinstance(python, Exception):
             SEEN['an error on both sides'] += 1
+            return 0
+        if result is None and not said and any(a >= 1 << 32 for p in pieces for a, _ in p.entries) | any(overlap(p) for p in pieces):
+            SEEN['pieces no job can say'] += 1          # (blood_nds.py leaves them to Python)
             return 0
         stop(f'{label}: Python {python!r:.300}, Blood {result!r:.300} {said}')
     report, files, lines = python
@@ -184,11 +193,20 @@ def goes_on(insn, rng):
     return insn.flow is None or isa.conditional(insn) or insn.flow in ('call', 'callx', 'computed-call') or rng.random() < .25
 
 
+def middles(code, base):
+    """Where the second halves of Thumb's calls are"""
+    halves = struct.unpack(f'<{len(code) // 2}H', code[:len(code) & ~1])
+    return [base + 2 * k + 2 for k, (a, b) in enumerate(zip(halves, halves[1:])) if a >> 11 == 30 and b >> 11 in (29, 31)]
+
+
 def every_kind(rng, cpu, size, thumb):
     out, arch = bytearray(), nds_recomp.ARCH[cpu]
     while len(out) < size:
         if thumb:
             halves = thumb_half(rng, len(out), size)
+            inside = middles(out[-200:], max(0, len(out) - 200)) if rng.random() < .06 else ()
+            if inside:                                  # a jump to the second half of a call
+                halves = [rng.choice((0xD000, 0xD100, 0xE700)) | (rng.choice(inside) - len(out) - 4 >> 1) & 255]
             insn = isa.decode_at(lambda a: halves[a >> 1] if a >> 1 < len(halves) else None, None, 0, True, arch)
             piece = struct.pack(f'<{len(halves)}H', *halves)
         else:
@@ -210,6 +228,8 @@ def some_piece(rng, compiled, number):
         segments, entries = [flow.Segment(base, data, code=True, constant=False)], [(base, thumb)]
         for _ in range(rng.choice((0, 0, 2, 5))):       # (more places in it, the middle of a BL among them)
             entries.append((base + (rng.randrange(len(data)) & ~(1 if thumb else 3)), thumb))
+        if thumb and rng.random() < .4:                 # (a function may even begin there)
+            entries += [(m, True) for m in rng.sample(middles(data, base), k=min(2, len(middles(data, base))))]
         if rng.random() < .3 and base < 0xF0000000:     # code right behind it, in another segment
             other = rng.random() < .3
             more = every_kind(rng, cpu, rng.choice((4, 80)), thumb ^ other)
