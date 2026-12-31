@@ -1,0 +1,1240 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Finds the functions of an N64 program (tools/mips/n64_finder.py N64Program, whose names these functions have, and
+// where the reasons are). A program that reaches one of its limits is left to Python: what is found up to there
+// hangs on the order in which Python goes through its sets.
+namespace mips
+
+/// A jump table. proven: 0 only read as far as it made sense, 1 by a comparison, 2 one word of something unknown
+@derive(Copy)
+pub struct Table { jr: u32, at: u32, size: u32, first: u64, len: u64, proven: u32 }
+
+const GUESSED: u32 = 0
+const PROVEN: u32 = 1
+const ONE_WORD: u32 = 2
+
+/// A call in a function: the block it ends and where to; `known` false: through a register.
+@derive(Copy)
+pub struct Call { from: u32, known: bool, to: u32 }
+
+/// One function as followed from its start. Its blocks are in address order.
+pub struct Body {
+    start: u32, end: u32,
+    blocks: Vec<Block>,
+    calls: Vec<Call>,           // in the order Python finds them
+    away: Vec<u32>,             // ascending: targets of jumps that leave it
+    surely: Vec<u32>,           // those of them that are certainly calls in the last line
+    returns: Vec<u32>, unknown: Vec<u32>,
+    bad: Vec<u32>,
+    into: bool,                 // it runs into a known start
+    states: Vec<Option<State>>, // by block
+    made: Vec<u32>,
+    again: Vec<u32>,            // blocks that go to its start again with stack held
+    lost: Vec<u32>,             // returns through an address that a call overwrote
+}
+
+fn Body.new(start: u32) -> Body {
+    Body { start, end: start, blocks: [], calls: [], away: [], surely: [], returns: [], unknown: [], bad: [], into: false,
+           states: [], made: [], again: [], lost: [] }
+}
+
+/// The number of the block that begins at a, or NOWHERE.
+pub fn Body.block(b: Body, a: u32) -> u64 {
+    let lo: u64 = 0
+    let hi = b.blocks.len()
+    while lo < hi {
+        let mid = (lo + hi) / 2
+        if b.blocks[mid].start < a { lo = mid + 1 } else { hi = mid }
+    }
+    if lo < b.blocks.len() && b.blocks[lo].start == a { lo } else { NOWHERE }
+}
+
+/// What is known about addresses outside the program (N64Program's `elsewhere`): the first piece's code from lo to hi.
+pub struct Elsewhere { some: bool, lo: u32, hi: u32, base: u32, bytes: lift.Span }
+
+struct N64 {
+    p: Prog,
+    elsewhere: Elsewhere,
+    steps: u64, most: u64, a_function: u64, until: u64,
+    pool: Vec<u32>,             // the targets of every table ever read
+    tables: Vec<Table>,         // the tables known now, in the order they were found
+    table_at: Vec<u32>,         // per word: the number + 1 of the table of the jump there
+    /// how to take tables back: (the table's place, whether there was one before, that one)
+    undo: Vec<(u64, bool, Table)>,
+    no_return: Vec<bool>, no_return_list: Vec<u32>,
+    good: Vec<u8>,              // per word: 0 not asked, 1 no, 2 yes
+    is_start: Vec<bool>, sorted: Vec<u32>,
+    open: Vec<bool>, opened: Vec<u32>,
+    bodies: Map<u32, Body>,
+    /// per word: when the body that starts there came into Python's dictionary, whose order it goes through
+    came: Vec<u64>, arrivals: u64,
+    inner: Map<u32, Vec<u32>>,
+    jumped: Map<u32, Vec<u32>>,
+    refused: Vec<bool>,
+    words_of: u64, words: Map<u32, u32>,
+    /// per word: the last walk that made a block there, that went on there because of a jump
+    mark: Vec<u32>, tried: Vec<u32>, walk: u32,
+}
+
+fn N64.step(mut f: N64, n: u64) fails { Unsure } {
+    f.steps += n
+    if f.steps > f.until { fail Unsure { at: 0 } }
+}
+
+// ---------------------------------------------------------------- reading
+
+fn N64.word_is_zero(f: N64, a: u32) -> bool {
+    let k = f.p.at(a)
+    k != NOWHERE && f.p.words[k] == 0
+}
+
+/// n64_finder.looks_written
+fn looks_written(i: Insn) -> bool {
+    if !i.some() { return false }
+    let op = i.op()
+    // (vr4300.written_by_compiler)
+    if op == OP_COP0_DOT_NONE {
+        if i.word & 0x3F < 0x20 || i.word & 0x3F > 0x2C { return false }
+    } else if op == OP_FP_DOT_UNIMPLEMENTED || i.word & ROW_UNUSED[i.row] != 0 {
+        return false
+    }
+    // a result nobody can see
+    if i.word != 0 && i.is(R_SEEN) && (if i.is(R_TO_RD) { i.rd() } else { i.rt() }) == 0 { return false }
+    // a word or doubleword at an odd distance from a pointer
+    !(i.is(R_MEM) && !i.is(R_ODD) && i.imm() & (ROW_MEM[i.row].to_u32() - 1) != 0)
+}
+
+fn N64.is_good(mut f: N64, a: u32) -> bool {
+    let k = f.p.at(a)
+    if k == NOWHERE { return false }
+    if f.good[k] == 0 { f.good[k] = if looks_written(f.p.insn_at(k, a)) { 2 } else { 1 } }
+    f.good[k] == 2
+}
+
+fn always(i: Insn) -> bool {
+    match i.op() {
+        OP_BEQ | OP_BEQL => i.rs() == i.rt(),
+        OP_BGEZ | OP_BGEZL | OP_BLEZ | OP_BLEZL => i.rs() == 0,
+        _ => false,
+    }
+}
+
+fn links(i: Insn) -> bool { i.flow() == FL_BRANCH && i.writes() != 0 }
+
+/// The jump at a block's end, or no instruction.
+fn N64.jump_of(f: N64, b: Block) -> Insn {
+    if b.count < 2 { return NO_INSN }
+    let i = f.p.insn(b.end() - 8)
+    if i.has_slot() { i } else { NO_INSN }
+}
+
+/// N64Program._block; it ends where a known function starts (`starts`) or at `stop` (0: nowhere).
+fn N64.read_block(f: N64, start: u32, starts: bool, stop: u32) -> Block {
+    let b = Block { start, count: 0, kind: FL_NONE, sync: false, next: start, target: 0, table: 0, table_len: 0 }
+    let a = start
+    loop {
+        let k = f.p.at(a)
+        let i = f.p.insn_at(k, a)
+        if !i.some() || (b.count != 0 && ((starts && f.is_start[k]) || a == stop)) || b.count.to_u64() >= f.p.max_block { break }
+        let flow = i.flow()
+        if i.has_slot() {
+            let slot = f.p.insn(a + 4)
+            if !slot.some() || slot.has_slot() { break }
+            b.count += 2
+            if slot.flow() == FL_ERET {
+                b.kind = FL_ERET
+                b.next = a + 8
+                b.sync = true
+                return b
+            }
+            b.kind = flow
+            if i.has_target() { b.target = i.target() }
+            b.sync = slot.flow() == FL_SYNC
+            if flow == FL_JUMP_REG && f.table_at[k] != 0 {
+                let t = f.tables[(f.table_at[k] - 1).to_u64()]
+                b.table = t.first
+                b.table_len = t.len
+            }
+            return b
+        }
+        b.count += 1
+        a += 4
+        if flow == FL_TRAP || flow == FL_ERET {
+            b.kind = flow
+            b.next = a
+            b.sync = flow == FL_ERET
+            return b
+        }
+        if flow == FL_SYNC {
+            b.sync = true
+            break
+        }
+    }
+    b.next = a
+    b
+}
+
+fn N64.never_back(f: N64, b: Block) -> bool {
+    let k = f.p.at(b.end().wrapping_sub(8))
+    k != NOWHERE && f.no_return[k]
+}
+
+/// The addresses a block goes to inside its function, in Python's order.
+fn N64.successors(f: N64, b: Block, mut out: Vec<u32>) {
+    out.clear()
+    if b.kind == FL_ERET || f.never_back(b) { return }
+    match b.kind {
+        FL_BRANCH => {
+            let i = f.p.insn(b.end() - 8)
+            if links(i) {
+                out.push(b.end())       // (also where no code is any more)
+                return
+            }
+            if f.p.is_code(b.target) { out.push(b.target) }
+            if !always(i) && f.p.is_code(b.end()) { out.push(b.end()) }
+        }
+        FL_JUMP => { if f.p.is_code(b.target) { out.push(b.target) } }
+        FL_JUMP_REG => { for n in b.table..b.table + b.table_len { if f.p.is_code(f.pool[n]) { out.push(f.pool[n]) } } }
+        FL_TRAP => { if f.p.insn(b.end() - 4).op() == OP_SYSCALL && f.p.is_code(b.end()) { out.push(b.end()) } }
+        _ => { if f.p.is_code(b.end()) { out.push(b.end()) } }
+    }
+}
+
+/// Past the zero words after a function or in front of a branch's target.
+fn N64.skip(f: N64, from: u32) -> u32 {
+    let a = from
+    while f.word_is_zero(a) { a += 4 }
+    a
+}
+
+/// Whether the function's first straight piece takes a stack frame.
+fn N64.makes_room(f: N64, a: u32) -> bool {
+    for n in 0..8u32 {
+        let i = f.p.insn(a.wrapping_add(4 * n))
+        if !i.some() || i.has_slot() { return false }
+        if (i.op() == OP_ADDIU || i.op() == OP_DADDIU) && i.rs() == 29 && i.rt() == 29 { return i.uimm() & 0x8000 != 0 }
+    }
+    false
+}
+
+/// The first known start behind a, or 0xFFFFFFFF.
+fn N64.next_start(f: N64, a: u32) -> u32 {
+    let k = lift.lower_bound(f.sorted, a + 1)
+    if k < f.sorted.len() { f.sorted[k] } else { 0xFFFF_FFFF }
+}
+
+// ---------------------------------------------------------------- following one function
+
+/// The blocks from `todo` on, into the body; `held`: targets of jumps.
+fn N64.walk_from(mut f: N64, move from: Vec<u32>, mut body: Body, mut held: Vec<u32>) fails { Unsure } {
+    let todo = from
+    let next: Vec<u32> = []
+    while todo.len() != 0 {
+        let a = todo[todo.len() - 1]
+        todo.truncate(todo.len() - 1)
+        let k = f.p.at(a)
+        if k != NOWHERE && f.mark[k] == f.walk { continue }
+        if k != NOWHERE && f.is_start[k] && a != body.start {
+            body.into = true
+            continue
+        }
+        if k == NOWHERE || f.p.rows[k] == 0 {
+            body.bad.push(a)
+            continue
+        }
+        let b = f.read_block(a, true, 0)
+        f.mark[k] = f.walk
+        body.blocks.push(b)
+        f.step(4 + b.count.to_u64())?
+        let i = f.jump_of(b)
+        if b.kind == FL_JUMP || (b.kind == FL_BRANCH && i.some() && always(i) && !links(i)) {
+            held.push(b.target)     // perhaps inside, perhaps not
+            if f.makes_room(b.target) {
+                // (it gives back the stack, or: start code has just set it up)
+                let x = f.p.insn(b.end() - 4)
+                let gives = (x.op() == OP_ADDIU || x.op() == OP_DADDIU) && x.rs() == 29 && x.rt() == 29 && x.uimm() != 0 && x.uimm() < 0x8000
+                for n in 0..b.count {
+                    let y = f.p.insn(b.start + n * 4)
+                    if y.op() == OP_LUI && y.rt() == 29 { gives = true }
+                }
+                if gives { body.surely.push(b.target) }
+            }
+        } else if b.kind == FL_BRANCH && !f.p.is_code(b.target) {
+            body.bad.push(a)
+        } else {
+            f.successors(b, mut next)
+            for x in next { todo.push(x) }
+            if b.kind == FL_NONE && !f.p.is_code(b.next) { body.bad.push(b.next) }
+        }
+    }
+}
+
+/// Sorted, each once.
+fn tidy(mut xs: Vec<u32>) {
+    xs.sort()
+    let kept: u64 = 0
+    for n in 0..xs.len() {
+        if n != 0 && xs[n] == xs[kept - 1] { continue }
+        xs[kept] = xs[n]
+        kept += 1
+    }
+    xs.truncate(kept)
+}
+
+fn in_sorted(xs: Vec<u32>, x: u32) -> bool { lift.has(xs, x) }
+
+/// Everything that belongs to the function at start, as far as branches and known tables tell.
+fn N64.follow(mut f: N64, start: u32) -> Body fails { Unsure } {
+    let body = Body.new(start)
+    let held: Vec<u32> = []
+    f.walk += 1
+    let todo: Vec<u32> = [start]
+    if f.inner.get_view(start) is .Some(more) { for a in more { todo.push(a) } }
+    f.walk_from(move todo, mut body, mut held)?
+    loop {
+        // a jump into the body, or to right behind it, stays inside
+        let end = start
+        for b in body.blocks { end = std.num.max(end, b.end()) }
+        let behind = f.skip(end)
+        let inside: Vec<u32> = []
+        for t in held {
+            let k = f.p.at(t)
+            if k == NOWHERE || f.mark[k] == f.walk || f.is_start[k] || t <= start || (t >= end && t != behind) { continue }
+            if f.tried[k] == f.walk || body.surely.contains(t) { continue }
+            f.tried[k] = f.walk         // (a target that is no instruction never gets a block)
+            inside.push(t)
+        }
+        if inside.len() == 0 { break }
+        inside.sort()
+        f.step(1 + inside.len())?
+        f.walk_from(move inside, mut body, mut held)?
+    }
+    // what is about the order in which the blocks were found
+    let order: Vec<u32> = []
+    for b in body.blocks { order.push(b.start) }
+    body.blocks.sort_by { a, b => a.start.cmp(b.start) }
+    // blocks end where another one begins (a delay slot can belong to two)
+    for n in 1..body.blocks.len() {
+        if body.blocks[n].start < body.blocks[n - 1].end() { body.blocks[n - 1] = f.read_block(body.blocks[n - 1].start, false, body.blocks[n].start) }
+    }
+    tidy(mut held)
+    for t in held { if body.block(t) == NOWHERE { body.away.push(t) } }
+    tidy(mut body.surely)
+    for a in order {
+        let b = body.blocks[body.block(a)]
+        let i = f.jump_of(b)
+        body.end = std.num.max(body.end, b.end())
+        if b.kind == FL_CALL {
+            body.calls.push(Call { from: a, known: true, to: b.target })
+        } else if b.kind == FL_CALL_REG {
+            body.calls.push(Call { from: a, known: false, to: 0 })
+        } else if i.some() && links(i) {
+            // (an ERET in its slot leaves no target)
+            body.calls.push(Call { from: a, known: b.kind == FL_BRANCH, to: b.target })
+        } else if b.kind == FL_ERET {
+            body.returns.push(a)
+        } else if b.kind == FL_JUMP_REG {
+            if i.rs() == 31 { body.returns.push(a) } else if b.table_len == 0 { body.unknown.push(a) }
+        }
+    }
+    body
+}
+
+// ---------------------------------------------------------------- running it on values
+
+/// The value a register jump goes to, and what is known about its unknown.
+@derive(Copy)
+struct Lead { some: bool, v: Val, limit: Limit }
+const NO_LEAD: Lead = Lead { some: false, v: ZERO_VAL, limit: Limit { x: NAMELESS, some: false, most: 0, exact: false } }
+
+/// Runs a block on `state`. What comes after it: `out` with `state`, or for a branch with two different ways
+/// `out[0]` (when it is code) with `state` and the last one with the state it gives back.
+fn N64.through(mut f: N64, b: Block, mut state: State, mut lead: Lead, collect: bool, mut made: Vec<u32>, mut out: Vec<u32>)
+    -> Option<State> fails { Unsure } {
+    f.step(8 + b.count.to_u64() + ((state.limits.len() + state.frame.len()) >> 3))?
+    let i = f.jump_of(b)
+    let straight = if i.some() { b.count - 2 } else { b.count }
+    for n in 0..straight { state.run(f.p.insn(b.start + n * 4), collect, mut made) }
+    if !i.some() {
+        f.successors(b, mut out)
+        return .None
+    }
+    let tested = state.regs[i.rs().to_u64()]
+    let other = state.regs[i.rt().to_u64()]
+    if b.kind == FL_JUMP_REG {
+        if tested.k == V_ENTRY {
+            lead = Lead { some: true, v: tested, limit: state.limit(tested.x) }
+        } else if tested.k == V_VAR {
+            lead = Lead { some: true, v: tested, limit: NO_LEAD.limit }
+        } else if tested.k == V_CONST && collect {
+            made.push(tested.n.to_u32())
+        }
+    }
+    let two = b.kind == FL_BRANCH && !links(i) && !always(i)
+    let skipped: Option<State> = if two && i.is(R_LIKELY) { .Some(state.clone()) } else { .None }
+    state.run(f.p.insn(b.end() - 4), collect, mut made)
+    if b.kind == FL_CALL || b.kind == FL_CALL_REG || links(i) {
+        state.called(b.start)
+        f.successors(b, mut out)
+        return .None
+    }
+    if !two {
+        f.successors(b, mut out)
+        return .None
+    }
+    let falls = skipped ?? state.clone()
+    match i.op() {
+        OP_BEQ | OP_BEQL | OP_BNE | OP_BNEL => {
+            if tested == ZERO_VAL || other == ZERO_VAL {
+                let v = if tested == ZERO_VAL { other } else { tested }
+                let not = i.op() == OP_BNE || i.op() == OP_BNEL
+                state.learn(v, not)
+                falls.learn(v, !not)
+            }
+        }
+        _ => {}
+    }
+    out.clear()
+    if f.p.is_code(b.target) { out.push(b.target) }
+    out.push(b.end())
+    .Some(falls)
+}
+
+/// Fills body.states, finds its jump tables; true when a new table was found.
+fn N64.run_body(mut f: N64, mut body: Body) -> bool fails { Unsure } {
+    let n = body.blocks.len()
+    let states: Vec<Option<State>> = []
+    for _ in 0..n { states.push(.None) }
+    let leads = Vec.filled<Lead>(n, NO_LEAD)
+    let waiting = Vec.filled<bool>(n, false)
+    let count: u64 = 1
+    let lowest = body.block(body.start)
+    if lowest == NOWHERE {
+        // (its start is no instruction, or a jump whose slot is missing: Python stops with an error there)
+        fail Unsure { at: body.start }
+    }
+    states[lowest] = .Some(State.first(body.start))
+    waiting[lowest] = true
+    let out: Vec<u32> = []
+    let made: Vec<u32> = []
+    let rounds: u64 = 0
+    while count != 0 && rounds < 40 * n + 200 {
+        rounds += 1
+        while !waiting[lowest] { lowest += 1 }
+        let at = lowest
+        waiting[at] = false
+        count -= 1
+        let b = body.blocks[at]
+        let .Some(state) = states[at].clone() else { fail Unsure { at: b.start } }
+        let lead = leads[at]
+        let falls = f.through(b, mut state, mut lead, false, mut made, mut out)?
+        leads[at] = lead
+        for m in 0..out.len() {
+            let to = body.block(out[m])
+            if to == NOWHERE { continue }
+            let last = m + 1 == out.len()
+            let after: view State = if last && falls is .Some(other) { other } else { state }
+            let sp = after.regs[29]
+            if out[m] == body.start && sp.k == V_STACK && sp.n != 0 {
+                if !body.again.contains(b.start) { body.again.push(b.start) }
+                continue
+            }
+            let news = false
+            if states[to] is .None {
+                states[to] = .Some(after.to_owned())
+                news = true
+            } else {
+                let old = std.mem.replace(mut states[to], .None)
+                let .Some(there) = old else { fail Unsure { at: b.start } }
+                news = there.meet(after, out[m])
+                states[to] = .Some(there)
+            }
+            if news && !waiting[to] {
+                waiting[to] = true
+                count += 1
+                lowest = std.num.min(lowest, to)
+            }
+        }
+    }
+    for at in 0..n {
+        let .Some(state) = states[at].clone() else { continue }
+        let lead = leads[at]
+        f.through(body.blocks[at], mut state, mut lead, true, mut made, mut out)?
+        leads[at] = lead
+    }
+    body.states = states
+    for m in made { if f.p.is_code(m) { body.made.push(m) } }
+    tidy(mut body.made)
+    let found = false
+    for at in 0..n {
+        if !leads[at].some { continue }
+        let jr = body.blocks[at].end() - 8
+        if f.read_table(jr, leads[at], body)? is .Some(t) {
+            if f.better(jr, t) {
+                f.set_table(jr, t)
+                found = true
+            } else {
+                f.pool.truncate(t.first)
+            }
+        }
+    }
+    found
+}
+
+/// Whether a table read now is to replace the one known for the jump.
+fn N64.better(f: N64, jr: u32, t: Table) -> bool {
+    let k = f.table_at[f.p.at(jr)]
+    if k == 0 { return true }
+    let old = f.tables[(k - 1).to_u64()]
+    if old.len == t.len {
+        let same = true
+        for n in 0..t.len { if f.pool[old.first + n] != f.pool[t.first + n] { same = false } }
+        if same { return false }
+    }
+    // proven beats read; proven grows with the ways that are known; read ends at other tables
+    old.proven == ONE_WORD || (t.proven == PROVEN && (old.proven != PROVEN || t.len > old.len))
+        || (t.proven == GUESSED && old.proven != PROVEN && t.len < old.len)
+}
+
+fn N64.set_table(mut f: N64, jr: u32, t: Table) {
+    let at = f.p.at(jr)
+    let k = f.table_at[at]
+    if k == 0 {
+        f.undo.push((f.tables.len(), false, t))
+        f.tables.push(t)
+        f.table_at[at] = f.tables.len().to_u32()
+    } else {
+        f.undo.push(((k - 1).to_u64(), true, f.tables[(k - 1).to_u64()]))
+        f.tables[(k - 1).to_u64()] = t
+    }
+    f.words_of = NOWHERE
+}
+
+/// How much is known about tables and calls that never come back, to go back to it.
+@derive(Copy)
+struct Mark { tables: u64, calls: u64 }
+fn N64.now(f: N64) -> Mark { Mark { tables: f.undo.len(), calls: f.no_return_list.len() } }
+
+fn N64.back_to(mut f: N64, m: Mark) {
+    while f.undo.len() > m.tables {
+        let (place, before, t) = f.undo[f.undo.len() - 1]
+        f.undo.truncate(f.undo.len() - 1)
+        if before {
+            f.tables[place] = t
+        } else {
+            f.table_at[f.p.at(t.jr)] = 0
+            f.tables.truncate(place)
+        }
+    }
+    while f.no_return_list.len() > m.calls {
+        let a = f.no_return_list[f.no_return_list.len() - 1]
+        f.no_return_list.truncate(f.no_return_list.len() - 1)
+        f.no_return[f.p.at(a)] = false
+    }
+}
+
+fn N64.never_returns(mut f: N64, a: u32) fails { Unsure } {
+    let k = f.p.at(a)
+    if k == NOWHERE { fail Unsure { at: a } }
+    if f.no_return[k] { return }
+    f.no_return[k] = true
+    f.no_return_list.push(a)
+}
+
+/// N64Program._table
+fn N64.read_table(mut f: N64, jr: u32, lead: Lead, body: Body) -> Option<Table> fails { Unsure } {
+    let v = lead.v
+    let at = v.n.to_u32()
+    let limit: i64 = if v.k == V_VAR { 1 } else if lead.limit.some { lead.limit.most } else { 2048 }
+    let exact = v.k != V_VAR && lead.limit.some && lead.limit.exact
+    let lo = body.start.to_i64()
+    let hi = f.next_start(body.start).to_i64()
+    if f.p.at(at) == NOWHERE { return .None }
+    f.step(f.tables.len() >> 2)?
+    let others: Vec<u32> = []
+    if !exact {
+        for t in f.tables { if t.at != at { others.push(t.at) } }       // (jumps can share a table)
+        others.sort()
+    }
+    let first = f.pool.len()
+    let size = v.shift.to_i64()
+    let len: i64 = 0
+    while len < limit {
+        let a = v.n + size * len
+        let k = if a + size - 4 > M32 { NOWHERE } else { f.p.at((a + size - 4).to_u32()) }
+        let t = if k == NOWHERE { 0 } else { f.p.words[k] }
+        let fits = k != NOWHERE && f.p.insn(t).some()
+        if fits && (t.to_i64() < lo || t.to_i64() >= hi) {
+            // (a known start in between can be a mistake; far away can't be right)
+            fits = exact && lo - 0x8000 < t.to_i64() && t.to_i64() < body.end.to_i64() + 0x20000
+        }
+        if !exact && a <= M32 && in_sorted(others, a.to_u32()) { break }
+        if !fits {
+            if exact {
+                f.pool.truncate(first)
+                return .None
+            }
+            break
+        }
+        f.pool.push(t)
+        len += 1
+    }
+    f.step(len.to_u64())?
+    if len == 0 { return .None }
+    .Some(Table { jr, at, size: v.shift, first, len: len.to_u64(), proven: if v.k == V_VAR { ONE_WORD } else if exact { PROVEN } else { GUESSED } })
+}
+
+// ---------------------------------------------------------------- where a function ends although no return is there
+
+/// The calls after which another function could begin: nothing else connects the two sides.
+fn N64.seams(mut f: N64, body: Body) -> Vec<u32> fails { Unsure } {
+    let n = body.blocks.len()
+    f.step(4 * n)?
+    let steps = Vec.filled<i64>(n, 0)
+    let next: Vec<u32> = []
+    for m in 0..n {
+        let b = body.blocks[m]
+        f.successors(b, mut next)
+        for to in next {
+            if to == body.start && body.again.contains(b.start) { continue }
+            let k = body.block(to)
+            if k == NOWHERE || ((b.kind == FL_CALL || b.kind == FL_CALL_REG) && to == b.end()) { continue }
+            steps[std.num.min(m, k)] += 1
+            steps[std.num.max(m, k)] -= 1
+        }
+    }
+    let crossing: i64 = 0
+    let out: Vec<u32> = []
+    for m in 0..n {
+        let b = body.blocks[m]
+        crossing += steps[m]
+        if crossing == 0 && (b.kind == FL_CALL || b.kind == FL_CALL_REG) && !f.never_back(b) { out.push(b.start) }
+    }
+    out
+}
+
+fn Body.state_at(body: Body, a: u32) -> Option<view State> {
+    let k = body.block(a)
+    if k == NOWHERE || k >= body.states.len() { return .None }
+    match body.states[k] {
+        .Some(s) => .Some(s),
+        .None => .None,
+    }
+}
+
+/// The first of the calls that can't have come back, by what the code after them does; or none.
+fn N64.lost_end(mut f: N64, mut body: Body) -> Option<u32> fails { Unsure } {
+    let seams = f.seams(body)?
+    if seams.len() == 0 { return .None }
+    f.step((seams.len() * (body.bad.len() + body.returns.len())) >> 4)?
+    let out: Vec<u32> = []
+    for a in seams {
+        let after = body.blocks[body.block(a)].end()
+        if body.state_at(after) is .Some(state) && f.makes_room(after) {
+            let held = state.regs[29]
+            // it takes a stack frame in the middle of another
+            if held.k == V_STACK && (held.n != 0 || !f.is_start[f.p.at(after)]) { out.push(a) }
+        }
+    }
+    for wrong in body.bad {
+        let k = lift.lower_bound(seams, wrong)
+        if k != 0 { out.push(seams[k - 1]) }        // what follows isn't code
+    }
+    // (a call in the last line is a way out as well; a jump ahead may still turn out to be inside)
+    let ends = body.returns.clone()
+    for b in body.blocks {
+        if b.kind != FL_JUMP { continue }
+        let k = f.p.at(b.target)
+        if body.again.contains(b.start) || (in_sorted(body.away, b.target) && (b.target < body.start || (k != NOWHERE && f.is_start[k]))) { ends.push(b.start) }
+    }
+    let ignored: Vec<u32> = []
+    for r in ends {
+        let b = body.blocks[body.block(r)]
+        if b.kind == FL_ERET { continue }
+        let state = State.first(0)
+        if body.state_at(r) is .Some(known) { state = known.to_owned() } else { continue }
+        for n in 0..b.count { state.run(f.p.insn(b.start + n * 4), false, mut ignored) }
+        if state.regs[31].k == V_LOST { body.lost.push(r) }
+        let stack = state.regs[29]
+        if stack.k == V_STACK && stack.n != 0 {
+            let before = lift.lower_bound(seams, r)
+            if before == 0 { continue }
+            // it returns without giving back the stack it took: the other function began where as much was held as
+            // is held at its end
+            let choice = seams[before - 1]
+            let k = before
+            while k != 0 {
+                k -= 1
+                if body.state_at(body.blocks[body.block(seams[k])].end()) is .Some(there) && there.regs[29] == stack {
+                    choice = seams[k]
+                    break
+                }
+            }
+            out.push(choice)
+        }
+    }
+    if out.len() == 0 { return .None }
+    let least = out[0]
+    for a in out { least = std.num.min(least, a) }
+    .Some(least)
+}
+
+// ---------------------------------------------------------------- judging a place nobody pointed at
+
+fn N64.can_be_called(mut f: N64, d: [u8], t: u32) -> bool {
+    if f.p.is_code(t) { return f.is_good(t) && !f.word_is_zero(t) }
+    if !f.elsewhere.some { return t >= 0x8000_0000 && t < 0x8080_0000 }
+    let e: view Elsewhere = f.elsewhere
+    if t < e.lo || t >= e.hi { return true }
+    if t & 3 != 0 || t < e.base || (t - e.base).to_u64() + 4 > e.bytes.len / 4 * 4 { return false }
+    let word = std.bytes.load_u32_be(d, e.bytes.at + (t - e.base).to_u64())
+    looks_written(Insn { pc: t, word, row: decode(f.p.variant, word).to_u64() })
+}
+
+/// Whether the whole body looks written, and it ends like a function.
+fn N64.sound_body(mut f: N64, d: [u8], body: Body) -> bool {
+    if body.bad.len() != 0 || body.blocks.len() == 0 { return false }
+    let loops = false
+    for b in body.blocks {
+        let some = false
+        for n in 0..b.count {
+            if !f.is_good(b.start + n * 4) { return false }
+            some = some || !f.word_is_zero(b.start + n * 4)
+        }
+        if b.kind == FL_NONE && some && body.block(b.next) == NOWHERE { return false }
+        if (b.kind == FL_JUMP || b.kind == FL_BRANCH) && b.target <= b.start && body.block(b.target) != NOWHERE { loops = true }
+    }
+    for c in body.calls { if c.known && !f.can_be_called(d, c.to) { return false } }
+    for t in body.away { if !f.can_be_called(d, t) { return false } }
+    if body.returns.len() != 0 || body.unknown.len() != 0 || body.away.len() != 0 || (loops && f.makes_room(body.start)) { return true }
+    for c in body.calls {
+        let b = body.blocks[body.block(c.from)]
+        let k = f.p.at(b.end())
+        if f.never_back(b) || (k != NOWHERE && f.is_start[k]) { return true }
+    }
+    false
+}
+
+// ---------------------------------------------------------------- the whole program
+
+fn N64.study_once(mut f: N64, start: u32) -> Body fails { Unsure } {
+    let body = Body.new(start)
+    for _ in 0..40 {
+        body = f.follow(start)?
+        if f.run_body(mut body)? { continue }
+        let .Some(a) = f.lost_end(mut body)? else { break }
+        f.never_returns(body.blocks[body.block(a)].end() - 8)?
+    }
+    body
+}
+
+/// Whether something between the start and the block at `upto` isn't reached.
+fn N64.hole(mut f: N64, body: Body, upto: u32) -> bool fails { Unsure } {
+    let reach = body.start
+    for known in body.blocks {
+        let a = known.start
+        while a > f.skip(reach) {
+            // (an ending that nothing reaches and that only goes back into the function is no hole)
+            let b = f.read_block(f.skip(reach), false, a)
+            f.step(4 + b.count.to_u64())?
+            if b.kind != FL_JUMP && !(b.kind == FL_BRANCH && always(f.p.insn(b.end() - 8))) { return true }
+            if b.end() > a || body.block(b.target) == NOWHERE { return true }
+            for n in 0..b.count { if !f.is_good(b.start + n * 4) { return true } }
+            reach = b.end()
+        }
+        if a == upto { return false }
+        reach = std.num.max(reach, known.end())
+    }
+    true
+}
+
+/// The function at start, with its tables and lost ends worked out.
+fn N64.study(mut f: N64, start: u32) -> Body fails { Unsure } {
+    f.until = std.num.min(f.most, f.steps + f.a_function)
+    let body = f.study_once(start)?
+    loop {
+        // A jump over a hole can still be inside, when what is in the hole is reached from behind it: a loop around a
+        // switch, for one. Taken as inside, does the hole close?
+        let stop = f.next_start(start)
+        let ahead: Vec<u32> = []
+        for t in body.away { if t >= body.end && t < stop && !in_sorted(body.surely, t) { ahead.push(t) } }
+        f.step((f.tables.len() + f.no_return_list.len()) >> 4)?
+        let kept = f.now()
+        let kept_inner: Vec<u32> = if f.inner.get_view(start) is .Some(some) { some.to_owned() } else { [] }
+        let closed: Option<Body> = .None
+        for n in 0..ahead.len() {
+            let inner = kept_inner.clone()
+            for x in ahead[0..n + 1] { inner.push(x) }
+            tidy(mut inner)
+            loop {
+                f.step(inner.len() + ((f.tables.len() + f.no_return_list.len()) >> 4))?
+                f.inner.insert(start, inner.clone())
+                let trial = f.study_once(start)?
+                if trial.bad.len() != 0 || !f.hole(trial, inner[inner.len() - 1])? {
+                    if trial.bad.len() == 0 { closed = .Some(trial) }
+                    break
+                }
+                let more: Vec<u32> = []
+                for x in trial.away {
+                    if x >= body.end && x < stop && !in_sorted(trial.surely, x) && !in_sorted(inner, x) { more.push(x) }
+                }
+                if more.len() == 0 { break }
+                for x in more { inner.push(x) }     // (what it leads to may close it)
+                tidy(mut inner)
+            }
+            if closed.is_some() { break }
+            f.back_to(kept)
+            f.inner.insert(start, kept_inner.clone())
+        }
+        match closed {
+            .Some(trial) => body = trial,
+            .None => break,
+        }
+    }
+    f.until = f.most
+    body.states = []        // (only needed until here, and by far the largest part)
+    body
+}
+
+fn N64.set_open(mut f: N64, s: u32) {
+    let k = f.p.at(s)
+    if !f.open[k] {
+        f.open[k] = true
+        f.opened.push(s)
+    }
+}
+
+/// A new start: functions it lies in, or that jump to it, are followed again.
+fn N64.add_start(mut f: N64, start: u32) fails { Unsure } {
+    let at = f.p.at(start)
+    if f.is_start[at] { return }
+    f.step(1 + (f.sorted.len() >> 8))?
+    f.is_start[at] = true
+    f.set_open(start)
+    let k = lift.lower_bound(f.sorted, start)
+    f.sorted.push(start)
+    let n = f.sorted.len() - 1
+    while n > k {
+        f.sorted[n] = f.sorted[n - 1]
+        n -= 1
+    }
+    f.sorted[k] = start
+    // (before the first one Python's list goes on at its end)
+    let around: Vec<u32> = f.jumped.remove(start) ?? []
+    around.push(f.sorted[if k == 0 { f.sorted.len() - 1 } else { k - 1 }])
+    for s in around {
+        if s == start { continue }
+        let again = false
+        if f.bodies.get_view(s) is .Some(b) { again = (s < start && start < b.end) || in_sorted(b.away, start) }
+        if again {
+            f.bodies.remove(s)
+            f.set_open(s)
+        }
+    }
+}
+
+/// Follows every start, and what they call, until nothing new comes.
+fn N64.settle(mut f: N64) fails { Unsure } {
+    while f.opened.len() != 0 {
+        let todo: Vec<u32> = std.mem.take(mut f.opened)
+        let round: Vec<u32> = []
+        for s in todo { if f.open[f.p.at(s)] { round.push(s) } }
+        tidy(mut round)
+        for s in round {
+            let body = f.study(s)?
+            f.open[f.p.at(s)] = false
+            let calls = body.calls.clone()
+            let away = body.away.clone()
+            let inner: u64 = if f.inner.get_view(s) is .Some(some) { some.len() } else { 0 }
+            let left_out: Vec<u32> = []
+            if !f.bodies.contains(s) {
+                f.arrivals += 1
+                f.came[f.p.at(s)] = f.arrivals
+            }
+            f.bodies.insert(s, body)
+            for t in away {
+                if f.p.at(t) == NOWHERE { continue }
+                let from: Vec<u32> = f.jumped.remove(t) ?? []
+                if !from.contains(s) { from.push(s) }
+                f.jumped.insert(t, from)
+            }
+            for c in calls {
+                if !c.known || !f.is_good(c.to) { continue }
+                if in_sorted(away, c.to) {
+                    if f.inside_another(c.to) {     // (a shared ending: stays with its function)
+                        left_out.push(c.to)
+                        continue
+                    }
+                }
+                f.add_start(c.to)?
+            }
+            // (which call comes first hangs on the order of a Python set then: it must make no difference)
+            if inner > 1 { for t in left_out { if !f.inside_another(t) { fail Unsure { at: s } } } }
+            for t in away {
+                if f.is_good(t) && !f.inside_another(t) { f.add_start(t)? }
+            }
+        }
+    }
+}
+
+/// The start of the function that covers a, or none.
+fn N64.owner(f: N64, a: u32) -> Option<view Body> {
+    let k = lift.lower_bound(f.sorted, a + 1)
+    if k == 0 { return .None }
+    if f.bodies.get_view(f.sorted[k - 1]) is .Some(b) && a < b.end { .Some(b) } else { .None }
+}
+
+fn N64.inside_another(f: N64, a: u32) -> bool { if f.owner(a) is .Some(b) { a != b.start } else { false } }
+
+/// The start of the function that ends at a, if the code at a only goes back into the middle of it.
+fn N64.leads_back(mut f: N64, a: u32, body: Body) -> Option<u32> {
+    let k = f.p.at(a)
+    if body.bad.len() != 0 || body.returns.len() != 0 || body.unknown.len() != 0 || body.away.len() == 0 || f.refused[k] || a < 4 { return .None }
+    let start: u32 = 0
+    if f.owner(a - 4) is .Some(b) {
+        if b.end != a { return .None }
+        for t in body.away { if t <= b.start || t >= a || b.block(t) == NOWHERE { return .None } }
+        start = b.start
+    } else {
+        return .None
+    }
+    f.refused[k] = true         // (once is enough)
+    .Some(start)
+}
+
+/// Takes a for a start if a sound function can be read there.
+fn N64.try_start(mut f: N64, d: [u8], a: u32) -> bool fails { Unsure } {
+    if f.is_start[f.p.at(a)] || !f.is_good(a) || f.word_is_zero(a) { return false }
+    let kept = f.now()
+    let body = f.study(a)?
+    if f.leads_back(a, body) is .Some(before) {
+        f.back_to(kept)
+        let inner: Vec<u32> = f.inner.remove(before) ?? []
+        inner.push(a)
+        tidy(mut inner)
+        f.inner.insert(before, inner)
+        f.bodies.remove(before)
+        f.set_open(before)
+        f.settle()?
+        return if f.bodies.get_view(before) is .Some(b) { b.block(a) != NOWHERE } else { false }
+    }
+    if !f.sound_body(d, body) {
+        f.back_to(kept)
+        return false
+    }
+    f.add_start(a)?
+    f.settle()?
+    true
+}
+
+/// Where the known tables lie: their beginnings and ends.
+fn N64.table_end(mut f: N64, a: u32) -> Option<u32> {
+    if f.words_of != f.tables.len() {
+        f.words_of = f.tables.len()
+        f.words = Map.new()
+        for t in f.tables { if t.proven != ONE_WORD { f.words.insert(t.at, t.at + t.size * t.len.to_u32()) } }
+    }
+    f.words.get_cloned(a)
+}
+
+/// From one end of the pieces to the other: after each function comes the next.
+fn N64.sweep(mut f: N64, d: [u8], pointed: Vec<bool>) -> bool fails { Unsure } {
+    let found = false
+    for n in 0..f.p.pieces.len() {
+        let q = f.p.pieces[n]
+        let a = q.base
+        let end = q.base + (q.count * 4).to_u32()
+        let after_end = true
+        while a < end {
+            f.step(1)?
+            let past: u32 = 0
+            if f.owner(a) is .Some(b) { past = b.end }
+            if past > a {
+                a = past
+                after_end = true
+                continue
+            }
+            if f.table_end(a) is .Some(behind) {
+                a = behind
+                after_end = false
+                continue
+            }
+            if f.word_is_zero(a) {
+                a += 4
+                continue
+            }
+            if after_end && a & 15 != 0 && !f.p.insn(a).some() {
+                a = f.past_filler(a)        // up to the next multiple of 16
+                after_end = a & 15 == 0
+                continue
+            }
+            if (after_end || pointed[f.p.at(a)] || f.makes_room_here(a)) && f.try_start(d, a)? {
+                found = true
+                continue
+            }
+            a += 4
+            after_end = false
+        }
+    }
+    found
+}
+
+/// Linkers fill the way to the next function with zeros or with a word that is no instruction.
+fn N64.past_filler(f: N64, from: u32) -> u32 {
+    let filler = f.p.words[f.p.at(from)]
+    let a = from + 4
+    while a & 15 != 0 {
+        let k = f.p.at(a)
+        if k == NOWHERE || f.p.words[k] != filler { break }
+        a += 4
+    }
+    a
+}
+
+fn N64.makes_room_here(f: N64, a: u32) -> bool {
+    let w = f.p.words[f.p.at(a)]
+    (w >> 16 == 0x27BD || w >> 16 == 0x67BD) && w & 0x8000 != 0
+}
+
+/// Addresses of code that code builds or data holds, a mark per word.
+fn N64.pointers(mut f: N64) -> Vec<bool> fails { Unsure } {
+    let out = Vec.filled<bool>(f.p.words.len(), false)
+    let hi: u64 = 0
+    for s in f.sorted {
+        if f.bodies.get_view(s) is .Some(b) {
+            for m in b.made { out[f.p.at(m)] = true }
+            hi = std.num.max(hi, b.end.to_u64())
+        }
+    }
+    let lo: u32 = if hi != 0 { f.sorted[0] } else { 0 }
+    for n in 0..f.p.pieces.len() {
+        let q = f.p.pieces[n]
+        f.step(q.count)?
+        for m in 0..q.count {
+            let w = f.p.words[q.first + m]
+            if w < lo || w.to_u64() >= hi + 0x1000 || w & 3 != 0 { continue }
+            let k = f.p.at(w)
+            if k == NOWHERE || out[k] { continue }
+            if f.owner(q.base + (m * 4).to_u32()) is .None { out[k] = true }
+        }
+    }
+    out
+}
+
+/// An address somebody holds, right after a call inside a function: the call never came back.
+fn N64.split_at(mut f: N64, pointed: Vec<bool>) -> bool fails { Unsure } {
+    let found = false
+    for n in 0..f.p.pieces.len() {
+        let q = f.p.pieces[n]
+        for m in 0..q.count {
+            if !pointed[q.first + m] || f.is_start[q.first + m] { continue }
+            let a = q.base + (m * 4).to_u32()
+            let start: Option<u32> = .None
+            if f.owner(a) is .Some(b) { start = .Some(b.start) }
+            let .Some(s) = start else { continue }
+            let .Some(body) = f.bodies.remove(s) else { continue }
+            let seams = f.seams(body)?
+            let here = false
+            for x in seams { if body.blocks[body.block(x)].end() == a { here = true } }
+            f.bodies.insert(s, body)
+            if here {
+                f.never_returns(a - 8)?
+                f.add_start(a)?
+                found = true
+            }
+        }
+    }
+    found
+}
+
+/// A call: what it calls, the function it is in, its block, whether that could be the end of the function.
+@derive(Copy)
+struct Site { to: u32, came: u64, of: u32, from: u32, ok: bool }
+
+/// A function that never came back at one call doesn't at the others, if each of them could be the end of its function.
+fn N64.same_callee(mut f: N64) -> bool fails { Unsure } {
+    let sites: Vec<Site> = []
+    let starts = f.sorted.clone()
+    for s in starts {
+        let .Some(body) = f.bodies.remove(s) else { continue }
+        let any = false
+        for c in body.calls { any = any || c.known }
+        let possible: Vec<u32> = []
+        if any { possible = f.seams(body)? }
+        for c in body.calls {
+            if !c.known { continue }
+            let b = body.blocks[body.block(c.from)]
+            let k = f.p.at(b.end())
+            sites.push(Site { to: c.to, came: f.came[f.p.at(s)], of: s, from: c.from, ok: f.never_back(b) || in_sorted(possible, c.from) || (k != NOWHERE && f.is_start[k]) })
+        }
+        f.bodies.insert(s, body)
+    }
+    // (of two functions that share a call, only the one that came first is followed again)
+    sites.sort_by { a, b => if a.to != b.to { a.to.cmp(b.to) } else if a.came != b.came { a.came.cmp(b.came) } else { a.from.cmp(b.from) } }
+    let again: Vec<u32> = []
+    let first: u64 = 0
+    while first < sites.len() {
+        let end = first
+        let all = true
+        let never = false
+        while end < sites.len() && sites[end].to == sites[first].to {
+            all = all && sites[end].ok
+            never = never || f.never_back(f.site_block(sites[end])?)
+            end += 1
+        }
+        let endless = false
+        if f.bodies.get_view(sites[first].to) is .Some(b) {
+            // (no way out)
+            endless = b.blocks.len() != 0 && b.returns.len() == 0 && b.unknown.len() == 0 && b.away.len() == 0 && !b.into && b.bad.len() == 0
+        }
+        if endless || (never && all) {
+            for n in first..end {
+                let x = sites[n]
+                let b = f.site_block(x)?
+                if endless {
+                    let later = false
+                    if f.bodies.get_view(x.of) is .Some(body) { for r in body.lost { later = later || r > x.from } }
+                    if !x.ok || !later { continue }
+                }
+                let k = f.p.at(b.end())
+                if !f.never_back(b) && (k == NOWHERE || !f.is_start[k]) {
+                    f.never_returns(b.end() - 8)?
+                    again.push(x.of)
+                }
+            }
+        }
+        first = end
+    }
+    tidy(mut again)
+    for s in again {
+        f.bodies.remove(s)
+        f.set_open(s)
+    }
+    again.len() != 0
+}
+
+fn N64.site_block(f: N64, x: Site) -> Block fails { Unsure } {
+    if f.bodies.get_view(x.of) is .Some(b) { return b.blocks[b.block(x.from)] }
+    fail Unsure { at: x.from }
+}
+
+/// N64Program.find
+fn N64.find(mut f: N64, d: [u8], entries: Vec<u32>, scan: bool) fails { Unsure } {
+    for e in entries {
+        // (behind the zeros there has to be something)
+        if f.is_good(e) && f.p.is_code(f.skip(e)) && !f.is_start[f.p.at(e)] {
+            f.is_start[f.p.at(e)] = true
+            f.sorted.push(e)
+            f.set_open(e)
+        }
+    }
+    f.sorted.sort()
+    f.settle()?
+    while scan {
+        let changed = f.same_callee()?
+        f.settle()?
+        let pointed = f.pointers()?
+        changed = f.split_at(pointed)? || changed
+        f.settle()?
+        changed = f.sweep(d, pointed)? || changed
+        if !changed { break }
+    }
+}
+
+fn read_n64(d: [u8]) -> (N64, Vec<u32>, bool) fails { lift.BadJob } {
+    let r = lift.Reader { at: 0 }
+    if r.u32(d)? != N64_JOB { fail lift.BadJob { at: 0 } }
+    let p = read_prog(d, mut r)?
+    if p.variant != V_VR4300 || p.moves || p.imports.len() != 0 || p.rel_at.len() != 0 { fail lift.BadJob { at: r.at } }
+    let scan = r.u32(d)? != 0
+    let most = r.u32(d)?.to_u64()
+    let a_function = r.u32(d)?.to_u64()
+    let entries = r.list(d)?
+    let elsewhere = Elsewhere { some: r.u32(d)? != 0, lo: r.u32(d)?, hi: r.u32(d)?, base: r.u32(d)?, bytes: r.blob(d)? }
+    let n = p.words.len()
+    let f = N64 {
+        p, elsewhere, steps: 0, most, a_function, until: most, pool: [], tables: [], table_at: Vec.filled(n, 0), undo: [],
+        no_return: Vec.filled(n, false), no_return_list: [], good: Vec.filled(n, 0), is_start: Vec.filled(n, false), sorted: [],
+        open: Vec.filled(n, false), opened: [], bodies: Map.new(), came: Vec.filled(n, 0), arrivals: 0, inner: Map.new(), jumped: Map.new(), refused: Vec.filled(n, false),
+        words_of: NOWHERE, words: Map.new(), mark: Vec.filled(n, 0), tried: Vec.filled(n, 0), walk: 0,
+    }
+    (f, entries, scan)
+}
+
+const N64_JOB: u32 = 0x314A3649     // "I6J1"
+
+/// The result of mips-n64: as mips-find's, and behind it the steps taken; the jump tables (jump, where, size, proven,
+/// how many targets; the targets); the unknown jumps; and every body's start and calls (block, known, target).
+pub fn n64_job(d: [u8]) -> std.bytes.Bytes fails { lift.BadJob } {
+    let (f, entries, scan) = read_n64(d)?
+    try { f.find(d, entries, scan)? } catch { Unsure { .. } => return left_to_python() }
+    // every block to one function, the first by address that has it
+    let owner = Vec.filled<u32>(f.p.words.len(), 0)
+    let starts: Vec<u32> = []
+    for s in f.sorted { if f.bodies.contains(s) { starts.push(s) } }
+    let blocks = Vec.filled<Option<Block>>(f.p.words.len(), .None)
+    for n in 0..starts.len() {
+        if f.bodies.get_view(starts[n]) is .Some(body) {
+            for b in body.blocks {
+                let k = f.p.at(b.start)
+                if owner[k] == 0 {
+                    owner[k] = (n + 1).to_u32()
+                    blocks[k] = .Some(b)
+                }
+            }
+        }
+    }
+    let of = Vec.filled<Vec<Block>>(starts.len(), [])
+    let before: Option<Block> = .None
+    let before_of: u64 = 0
+    for q in f.p.pieces {
+        for m in 0..q.count {
+            if blocks[q.first + m] is .Some(b) {
+                if before is .Some(last) {
+                    let whole = if b.start < last.end() { f.read_block(last.start, false, b.start) } else { last }
+                    if whole.count != 0 { of[before_of].push(whole) }
+                }
+                before = .Some(b)
+                before_of = (owner[q.first + m] - 1).to_u64()
+            }
+        }
+    }
+    if before is .Some(last) && last.count != 0 { of[before_of].push(last) }
+    let all = Found { starts: [], first: [0], blocks: [], tables: [] }
+    let live: Vec<u32> = []
+    for n in 0..starts.len() {
+        if of[n].len() == 0 { continue }
+        all.starts.push(starts[n])
+        for b in of[n] {
+            all.blocks.push(b)
+            if b.kind == FL_JUMP_REG { live.push(b.end() - 8) }
+        }
+        all.first.push(all.blocks.len())
+    }
+    all.tables = f.pool.clone()
+    let out = std.bytes.Bytes.new()
+    put_found(all, mut out)
+    out.push_u32_le(f.steps.to_u32())
+    let unknown: Vec<u32> = []
+    for s in starts { if f.bodies.get_view(s) is .Some(body) { for a in body.unknown { unknown.push(body.blocks[body.block(a)].end() - 8) } } }
+    for t in f.tables { if t.proven == ONE_WORD { unknown.push(t.jr) } }
+    tidy(mut unknown)
+    tidy(mut live)
+    let tables: Vec<Table> = []
+    for t in f.tables { if t.proven != ONE_WORD && in_sorted(live, t.jr) { tables.push(t) } }
+    tables.sort_by { a, b => a.jr.cmp(b.jr) }
+    out.push_u32_le(tables.len().to_u32())
+    for t in tables {
+        u32s(mut out, [t.jr, t.at, t.size, t.proven, t.len.to_u32()])
+        u32s(mut out, f.pool.view_of()[t.first..t.first + t.len])
+    }
+    out.push_u32_le(unknown.len().to_u32())
+    u32s(mut out, unknown)
+    out.push_u32_le(starts.len().to_u32())
+    for s in starts {
+        if f.bodies.get_view(s) is .Some(body) {
+            u32s(mut out, [s, body.calls.len().to_u32()])
+            for c in body.calls { u32s(mut out, [c.from, if c.known { 1u32 } else { 0u32 }, c.to]) }
+        }
+    }
+    out
+}

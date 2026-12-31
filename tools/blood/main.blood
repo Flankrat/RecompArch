@@ -86,14 +86,26 @@ pub fn lift_job(d: [u8]) -> std.bytes.Bytes needs { std.tasks.Tasks } fails { Ba
 
 pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
     let args = std.os.args()
-    if args.len() != 3 || (args[0] != "lift" && args[0] != "hwscan" && args[0] != "find" && !args[0].starts_with("sh-") && args[0] != "ps3") {
-        std.sys.Stdio.eprintln("usage: recomparch-lift lift|hwscan|find|sh-...|ps3 JOB RESULT   (started by tools/blood_run.py)")
+    if args.len() != 3 {
+        std.sys.Stdio.eprintln("usage: recomparch-lift COMMAND JOB RESULT   (started by tools/blood_*.py)")
         return 2
     }
     try {
         let job = std.sys.Fs.read(args[1])?
         let out = provide { std.tasks.PoolTasks } {
-            if args[0].starts_with("sh-") { superh.run(args[0], job)? } else if args[0] == "ps3" { ps3.job(job)? } else if args[0] == "lift" { lift_job(job)? } else if args[0] == "hwscan" { scan_program(job)? } else { find_program(job)? }
+            match args[0] {
+                "lift" => lift_job(job)?,
+                "hwscan" => scan_program(job)?,
+                "find" => find_program(job)?,
+                "mips-find" => mips.find_job(job)?,
+                "mips-write" => mips.write_job(job)?,
+                "mips-n64" => mips.n64_job(job)?,
+                "ps3" => ps3.job(job)?,
+                other => {
+                    if !other.starts_with("sh-") { std.sys.Stdio.eprintln("no command $other"); return 2 }
+                    superh.run(other, job)?
+                }
+            }
         }
         std.sys.Fs.write(args[2], out.into_vec())?
         0

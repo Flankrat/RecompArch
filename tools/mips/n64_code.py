@@ -888,6 +888,7 @@ class Cartridge:
 
             def elsewhere(t):
                 return known.good(t) if span[0] <= t < span[1] else None
+            elsewhere.known = known, *span      # (for tools/blood_mips.py)
         prog = N64Program(vr4300.VR4300, [flow.Piece(lo + shift, data)], [FIRST + shift] if is_main else [],
                           elsewhere).find()
         if not prog.functions:

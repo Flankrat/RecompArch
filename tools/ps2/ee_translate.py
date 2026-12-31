@@ -71,7 +71,7 @@ def translate(data, name="main"):
     if not blocks or not any(prog.insn(e) for e in prog.entries): # (a jump as the last word is no block: its slot is missing)
         raise ElfError("there is no code at the program's start address")
     return emit.write(prog, name, bus="ps2/ee_mips.h", suffix=".cpp"), {
-        "functions": len(prog.functions), "blocks": len(blocks), "instructions": sum(len(b.insns) for b in blocks)}
+        "functions": len(prog.functions), "blocks": len(blocks), "instructions": sum(b.end - b.start for b in blocks) // 4}
 
 
 def main():

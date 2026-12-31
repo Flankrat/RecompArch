@@ -1,0 +1,259 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// The commands "mips-find" (flow.Program.find) and "mips-write" (emit.write); "mips-n64" is in n64_find.blood.
+// tools/blood_mips.py writes their jobs and reads their results. All numbers are 32-bit little-endian.
+namespace mips
+
+const FIND_JOB: u32 = 0x314A464D    // "MFJ1"
+const WRITE_JOB: u32 = 0x314A574D   // "MWJ1"
+const RESULT: u32 = 0x31524D52      // "RMR1"
+
+fn u32s(mut out: std.bytes.Bytes, xs: [u32]) { for x in xs { out.push_u32_le(x) } }
+
+/// A result that leaves all of it to the Python lifter.
+fn left_to_python() -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    u32s(mut out, [RESULT, 1])
+    out
+}
+
+/// The result of mips-find: RESULT, 0, how many functions, blocks and table entries; the functions' starts, their
+/// numbers of blocks; the blocks' starts, instructions, kinds (+ 256: sync), targets, nexts, table lengths; the tables.
+pub fn find_job(d: [u8]) -> std.bytes.Bytes fails { lift.BadJob } {
+    let r = lift.Reader { at: 0 }
+    if r.u32(d)? != FIND_JOB { fail lift.BadJob { at: 0 } }
+    let p = read_prog(d, mut r)?
+    if p.variant == V_VR4300 { fail lift.BadJob { at: r.at } }      // (mips-n64's)
+    let scan = r.u32(d)? != 0
+    let entries = r.list(d)?
+    let f = try { find(move p, entries, scan)? } catch { Unsure { .. } => return left_to_python() }
+    let out = std.bytes.Bytes.with_capacity(64 + f.starts.len() * 8 + f.blocks.len() * 28)
+    put_found(f, mut out)
+    out
+}
+
+fn put_found(f: Found, mut out: std.bytes.Bytes) {
+    let tables: Vec<u32> = []
+    for b in f.blocks { for n in b.table..b.table + b.table_len { tables.push(f.tables[n]) } }
+    u32s(mut out, [RESULT, 0, f.starts.len().to_u32(), f.blocks.len().to_u32(), tables.len().to_u32()])
+    u32s(mut out, f.starts)
+    for n in 0..f.starts.len() { out.push_u32_le((f.first[n + 1] - f.first[n]).to_u32()) }
+    for b in f.blocks { out.push_u32_le(b.start) }
+    for b in f.blocks { out.push_u32_le(b.count) }
+    for b in f.blocks { out.push_u32_le(b.kind.to_u32() | (if b.sync { 256u32 } else { 0u32 })) }
+    for b in f.blocks { out.push_u32_le(b.target) }
+    for b in f.blocks { out.push_u32_le(b.next) }
+    for b in f.blocks { out.push_u32_le(b.table_len.to_u32()) }
+    u32s(mut out, tables)
+}
+
+fn string_of(d: [u8], s: lift.Span) -> str fails { lift.BadJob } {
+    std.bytes.to_str(d[s.at..s.at + s.len]) catch { std.Malformed { .. } => fail lift.BadJob { at: s.at } }
+}
+
+fn read_write_job(d: [u8]) -> Job fails { lift.BadJob } {
+    let r = lift.Reader { at: 0 }
+    if r.u32(d)? != WRITE_JOB { fail lift.BadJob { at: 0 } }
+    let p = read_prog(d, mut r)?
+    if p.variant == V_VR4300 { fail lift.BadJob { at: r.at } }      // (n64_emit.py's)
+    let name = string_of(d, r.blob(d)?)?
+    let check_taken = r.u32(d)? != 0
+    let per_file = r.u32(d)?.to_u64()
+    let head = string_of(d, r.blob(d)?)?
+    let import_names: Vec<str> = []
+    for _ in 0..p.imports.len() { import_names.push(string_of(d, r.blob(d)?)?) }
+    let import_numbers = r.list(d)?
+    let starts = r.list(d)?
+    let counts = r.list(d)?
+    let at = r.list(d)?
+    let insns = r.list(d)?
+    let kinds = r.list(d)?
+    let targets = r.list(d)?
+    let nexts = r.list(d)?
+    let table_lens = r.list(d)?
+    let tables = r.list(d)?
+    let n = at.len()
+    if counts.len() != starts.len() || insns.len() != n || kinds.len() != n || targets.len() != n || nexts.len() != n || table_lens.len() != n
+        || import_numbers.len() != p.imports.len() || per_file == 0 || !ascending(starts) {
+        fail lift.BadJob { at: r.at }
+    }
+    let first: Vec<u64> = [0]
+    let sum: u64 = 0
+    for c in counts {
+        sum += c.to_u64()
+        if c == 0 || sum > n { fail lift.BadJob { at: r.at } }
+        first.push(sum)
+    }
+    let blocks: Vec<Block> = []
+    let table: u64 = 0
+    for k in 0..n {
+        let b = Block { start: at[k], count: insns[k], kind: (kinds[k] & 255).to_u8(), sync: kinds[k] & 256 != 0, next: nexts[k],
+                        target: targets[k], table, table_len: table_lens[k].to_u64() }
+        table += b.table_len
+        // (every block must be what the program has there, its jump and delay slot at its end)
+        if !sensible(p, b) || table > tables.len() { fail lift.BadJob { at: r.at } }
+        blocks.push(b)
+    }
+    for f in 0..starts.len() {
+        for k in first[f] + 1..first[f + 1] { if at[k] <= at[k - 1] { fail lift.BadJob { at: r.at } } }
+    }
+    if sum != n || table != tables.len() { fail lift.BadJob { at: r.at } }
+    Job { p, name, check_taken, per_file, head, starts, first, blocks, tables, import_names, import_numbers }
+}
+
+fn sensible(p: Prog, b: Block) -> bool {
+    if b.count == 0 || b.count.to_u64() > p.words.len() || b.kind > FL_ERET || (b.jumps() && b.count < 2) { return false }
+    if b.start.to_u64() + b.count.to_u64() * 4 > 0xFFFF_F000 { return false }
+    let last = if b.jumps() { b.count - 2 } else { b.count }
+    for n in 0..b.count {
+        let i = p.insn(b.start + n * 4)
+        if !i.some() || i.has_slot() != (b.jumps() && n == last) { return false }
+        if n == last && (i.flow() != b.kind || (i.has_target() && i.target() != b.target)) { return false }
+    }
+    true
+}
+
+/// The result of mips-write: RESULT, 0, how many files, then the length and the text of each, in emit.write's order.
+pub fn write_job(d: [u8]) -> std.bytes.Bytes needs { std.tasks.Tasks } fails { lift.BadJob } {
+    let j = read_write_job(d)?
+    let numbers: Vec<u64> = []
+    for n in 0..j.starts.len() { numbers.push(n) }
+    let parts = std.tasks.par_map_dynamic(numbers, 8) { n =>
+        try { Option.Some(write_function(j, n)?) } catch { Unsure { .. } => Option<std.bytes.Bytes>.None }
+    }
+    let size: u64 = 4096 + j.starts.len() * 200 + j.blocks.len() * 60
+    let texts: Vec<std.bytes.Bytes> = []
+    for p in move parts {
+        let .Some(text) = p else { return left_to_python() }
+        size += text.len() + 1
+        texts.push(text)
+    }
+    let table = std.bytes.Bytes.new()
+    try { write_table(j, mut table)? } catch { Unsure { .. } => return left_to_python() }
+    let out = std.bytes.Bytes.with_capacity(size)
+    let code_files = (j.starts.len() + j.per_file - 1) / j.per_file
+    u32s(mut out, [RESULT, 0, (code_files + 2).to_u32()])
+    let from = open_file(mut out)
+    out.push_str("#pragma once\nextern uint32_t mips_base_${j.name};\nextern uint32_t mips_number_${j.name};\n")
+    out.push_str("extern const MipsImport mips_imports_${j.name}[];\nextern const MipsPiece mips_piece_${j.name};\n")
+    for a in j.starts { out.push_str("void mips_${j.name}_${hex8(a)}(MipsState* s);\n") }
+    close_file(mut out, from)
+    for k in 0..code_files {
+        from = open_file(mut out)
+        out.push_str("${j.head}#include \"${j.name}_functions.h\"\n\n")
+        let first = k * j.per_file
+        for n in first..std.num.min(first + j.per_file, texts.len()) {
+            if n != first { out.push_byte('\n') }
+            out.push_bytes(texts[n].view_of())
+        }
+        close_file(mut out, from)
+    }
+    from = open_file(mut out)
+    out.push_bytes(table.view_of())
+    close_file(mut out, from)
+    out
+}
+
+/// Room for a file's length; where its text starts.
+fn open_file(mut out: std.bytes.Bytes) -> u64 {
+    out.push_u32_le(0)
+    out.len()
+}
+fn close_file(mut out: std.bytes.Bytes, from: u64) { out.put_u32_le(from - 4, (out.len() - from).to_u32()) }
+
+/// A stretch of a function's code (Function.ranges).
+@derive(Copy)
+struct Range { lo: u32, hi: u32, of: u32 }
+
+fn Job.ranges(j: Job, n: u64, mut out: Vec<Range>) {
+    let from = out.len()
+    for k in j.first[n]..j.first[n + 1] {
+        let b = j.blocks[k]
+        let last = out.len()
+        if last > from && b.start <= out[last - 1].hi {     // (a delay slot can be a block's start too)
+            out[last - 1].hi = std.num.max(out[last - 1].hi, b.end())
+        } else {
+            out.push(Range { lo: b.start, hi: b.end(), of: n.to_u32() })
+        }
+    }
+}
+
+const FIELD_HIGH: u32 = 0xFFFF
+
+/// The hash of the program's bytes, with the fields the console's loader fills in left at 0 (emit._bytes, hash_words).
+fn Job.hash(j: Job, r: Range, from: u32) -> u32 fails { Unsure } {
+    let h = from
+    let first = j.p.at(r.lo)
+    let last = j.p.at(r.hi - 4)
+    // (a stretch over two pieces is an error in the Python lifter)
+    if first == NOWHERE || last == NOWHERE || j.p.piece_of(r.lo) != j.p.piece_of(r.hi - 4) { fail Unsure { at: r.lo } }
+    for k in first..last + 1 {
+        let w = j.p.words[k]
+        if j.p.rel_at.len() != 0 {
+            let i = j.p.reloc(r.lo + ((k - first) * 4).to_u32())
+            if i != NOWHERE {
+                w &= ~(match j.p.rel_kind[i] { REL_26 => 0x03FF_FFFFu32, REL_32 => 0xFFFF_FFFFu32, _ => FIELD_HIGH })
+            }
+        }
+        h = (h ^ w).wrapping_mul(16777619)
+    }
+    h
+}
+
+fn letter(kind: u32) -> str { match kind { REL_HI => "h", REL_26 => "j", REL_32 => "w", _ => "l" } }
+
+fn Job.range_rows(rows: Vec<Range>, mut out: std.bytes.Bytes) {
+    if rows.len() == 0 { out.push_byte('\n') }
+    for r in rows { out.push_str("    { ${hx(r.lo)}, ${hx(r.hi)}, ${r.of} },\n") }
+}
+
+/// The tables' file (the end of emit.write).
+fn write_table(j: Job, mut out: std.bytes.Bytes) fails { Unsure } {
+    let name = j.name.clone()
+    let ranges: Vec<Range> = []
+    let funcs = std.bytes.Bytes.new()
+    for n in 0..j.starts.len() {
+        let from = ranges.len()
+        j.ranges(n, mut ranges)
+        let h: u32 = 2166136261
+        for k in from..ranges.len() { h = j.hash(ranges[k], h)? }
+        funcs.push_str("    { mips_${name}_${hex8(j.starts[n])}, ${hx(h)}, $from, ${ranges.len() - from} },\n")
+    }
+    if j.starts.len() == 0 { funcs.push_byte('\n') }
+    let sorted = ranges.clone()
+    sorted.sort_by { a, b => if a.lo != b.lo { a.lo.cmp(b.lo) } else if a.hi != b.hi { a.hi.cmp(b.hi) } else { a.of.cmp(b.of) } }
+    out.push_str("${j.head}#include \"${name}_functions.h\"\n\nuint32_t mips_base_$name;\nuint32_t mips_number_$name;\n")
+    // only the fields inside compiled code: the lookup reads these, not the console's loader
+    out.push_str("static const MipsReloc relocs[] = {\n")
+    let inside: u64 = 0
+    let next: u64 = 0       // the ranges from here on begin behind the address
+    for i in 0..j.p.rel_at.len() {
+        let a = j.p.rel_at[i]
+        while next < sorted.len() && sorted[next].lo <= a { next += 1 }
+        for k in (if next > 3 { next - 3 } else { 0 })..next {
+            if a < sorted[k].hi {
+                out.push_str("    { ${hx(a)}, ${hx(j.p.rel_target[i])}, '${letter(j.p.rel_kind[i])}' },\n")
+                inside += 1
+                break
+            }
+        }
+    }
+    if inside == 0 { out.push_byte('\n') }
+    out.push_str("    { 0, 0, 0 } };\nconst MipsImport mips_imports_$name[] = {\n")
+    for i in 0..j.p.imports.len() { out.push_str("    { ${hx(j.p.imports[i])}, ${j.import_names[i]}, ${hx(j.import_numbers[i])} },\n") }
+    if j.p.imports.len() == 0 { out.push_byte('\n') }
+    out.push_str("    { 0, 0, 0 } };\nstatic const MipsFuncInfo funcs[] = {\n")
+    out.push_bytes(funcs.view_of())
+    out.push_str("    { 0, 0, 0, 0 } };\nstatic const MipsRange ranges[] = {\n")
+    Job.range_rows(ranges, mut out)
+    out.push_str("    { 0, 0, 0 } };\nstatic const MipsRange sorted[] = {\n")
+    Job.range_rows(sorted, mut out)
+    out.push_str("    { 0, 0, 0 } };\nstatic const MipsEntry entries[] = {\n")
+    let entries: Vec<(u32, u32)> = []
+    for n in 0..j.starts.len() { for k in j.first[n]..j.first[n + 1] { entries.push((j.blocks[k].start, n.to_u32())) } }
+    entries.sort_by { a, b => if a.0 != b.0 { a.0.cmp(b.0) } else { a.1.cmp(b.1) } }
+    for e in entries { out.push_str("    { ${hx(e.0)}, ${e.1} },\n") }
+    if entries.len() == 0 { out.push_byte('\n') }
+    out.push_str("    { 0, 0 } };\nconst MipsPiece mips_piece_$name = { \"$name\", &mips_base_$name, funcs, ranges, sorted, entries,\n")
+    out.push_str("    ${j.starts.len()}, ${ranges.len()}, ${entries.len()},\n")
+    out.push_str("    &mips_number_$name, relocs, mips_imports_$name, $inside, ${j.p.imports.len()}, 0 };\n")
+}

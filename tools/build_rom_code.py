@@ -190,7 +190,7 @@ CORES = {
                    'static const Ps1Library library = { PS1_LIBRARY_ABI, 1, pieces };',
         'flags': ('-DPS1_GAME_LIBRARY', '-I' + os.path.join(ROOT, 'runtime', 'mips')),
         'files': ('tools/ps1/exe.py', 'tools/ps1/__init__.py', 'tools/mips/__init__.py', 'tools/mips/emit.py', 'tools/mips/flow.py', 'tools/mips/isa.py',
-                  'tools/mips/semantics.py', 'runtime/ps1/ps1_play.h', 'runtime/ps1/ps1_bus.h', 'runtime/mips/mips_state.h', 'runtime/mips/mips_ops.h',
+                  'tools/mips/semantics.py', 'tools/blood_run.py', 'tools/blood_mips.py', 'runtime/ps1/ps1_play.h', 'runtime/ps1/ps1_bus.h', 'runtime/mips/mips_state.h', 'runtime/mips/mips_ops.h',
                   'runtime/mips/r3000a_cop0.h'),
     },
     # C++ without any C++ library: melonDS's objects through runtime/nds/library/nds_view.h, which exists for the

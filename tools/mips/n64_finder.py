@@ -925,6 +925,17 @@ class N64Program(flow.Program):
         return bool(b and b.blocks) and not (b.returns or b.unknown or b.away or b.into or b.bad)
 
     def find(self, scan=True):
+        blood = flow._blood()       # (the same, much faster; of the bodies it leaves only the calls)
+        made = blood and blood.find_n64(self, scan)
+        if made is not None and not blood.blood_run.checking():
+            vars(self).update(made)
+            return self
+        self._find(scan)
+        if made is not None:
+            blood.same_n64(self, made)
+        return self
+
+    def _find(self, scan):
         self.starts = {e for e in self.entries if self.good(e) and self.word(self._skip(e)) is not None}
         self._sorted, self._words_of, self._words = sorted(self.starts), -1, {}
         self._refused = set()
@@ -950,7 +961,6 @@ class N64Program(flow.Program):
                                     | {jr for jr, t in self.tables.items() if t.proven is None})
         live = {b.insns[-2].pc for f in self.functions for b in f.blocks.values() if b.kind == 'jump_reg'}
         self.tables = {jr: t for jr, t in sorted(self.tables.items()) if jr in live and t.proven is not None}
-        return self
 
     # ---- the result ----
     def _build(self, starts):
