@@ -2968,6 +2968,7 @@ class Chunker:
 
 # more entries chosen per release than this and a function is not merged (R8.3 step 4)
 SELECTION_LIMIT = 8
+MOST_DELTAS = 65536      # (runtime/cpu/ppc_context.h PPC_MAX_DELTAS)
 
 
 class Generator:
@@ -2982,11 +2983,12 @@ class Generator:
 
     def _pair_with_reference(self, release):
         """{reference start: later start} for one later release (R8.2)."""
-        # another program on the disc (tools/regions.py): not a version of the first release,
-        # nothing paired; its functions are its own (fn_<ns>_<address>)
-        if isinstance(release.region, Executable):
-            return {}
         reference = self.rels[0]
+        # another program on the disc (tools/regions.py): not a version of the first release, but often built from the same
+        # sources (Call of Duty 2: Big Red One has a program for every level). Only functions with the same code but for
+        # addresses are paired; the others stay its own (fn_<ns>_<address>)
+        if isinstance(release.region, Executable):
+            return region_map.same_functions(self._kinds(reference), self._kinds(release))
         program_map = region_map.RegionMap(reference.dol, reference.main_funcs, release.dol, release.main_funcs)
         # (the linked module's pairs come last, so where both name a reference start, theirs stays)
         candidate_pairs = {**dict(program_map.func_pairs), **self._linked_module_pairs(reference, release)}
@@ -2997,6 +2999,13 @@ class Generator:
         return {reference_starts[0]: partner_start
                 for partner_start, reference_starts in reference_starts_by_partner.items()
                 if len(reference_starts) == 1}
+
+    @staticmethod
+    def _kinds(release):
+        """region_map.kinds_of the release's own functions, worked out once."""
+        if not hasattr(release, 'kinds'):
+            release.kinds = region_map.kinds_of(release.dol, release.main_funcs)
+        return release.kinds
 
     @staticmethod
     def _linked_module_pairs(reference, release):
@@ -3026,10 +3035,29 @@ class Generator:
         for start in (entry['start'] for entry in reference.funcs):
             yield f'fn_{start:08X}', dict([(0, start)] + [(position, pairs[start]) for position, pairs
                                                           in enumerate(partners, 1) if start in pairs])
+        of_programs, later = {}, []
         for position, (release, pairs) in enumerate(zip(later_releases, partners), 1):
             partner_starts = set(pairs.values())
-            unpaired = (entry['start'] for entry in release.funcs if entry['start'] not in partner_starts)
-            yield from ((f'fn_{release.region.ns}_{start:08X}', {position: start}) for start in unpaired)
+            unpaired = [entry['start'] for entry in release.funcs if entry['start'] not in partner_starts]
+            if not isinstance(release.region, Executable):
+                yield from ((f'fn_{release.region.ns}_{start:08X}', {position: start}) for start in unpaired)
+                continue
+            # the disc's other programs share functions among each other too that the first release hasn't
+            alone = set(unpaired)
+            kinds = {code: [s for s in starts if s in alone] for code, starts in self._kinds(release).items()}
+            joined = {}     # start -> the group it joins
+            for code, starts in kinds.items():
+                groups = of_programs.get(code, ())
+                if starts and len(groups) == len(starts):
+                    joined.update(zip(starts, groups))
+            fresh = {start: (f'fn_{release.region.ns}_{start:08X}', {position: start}) for start in unpaired if start not in joined}
+            for start, group in joined.items():
+                group[1][position] = start
+            for code, starts in kinds.items():
+                if starts and starts[0] in fresh and code not in of_programs:
+                    of_programs[code] = [fresh[s] for s in starts]
+            later.extend(fresh.values())
+        yield from later
         for position, release in enumerate(self.rels):
             for module in release.mods:
                 yield from ((f'fn_{release.region.ns}_{module.cname}_{entry["start"]:08X}',
@@ -3128,6 +3156,8 @@ class Generator:
         offset_by_slot = {self.rels[position].index: (value - base_value) & 0xFFFFFFFF
                           for (position, _key), value in zip(members, values)}
         offsets = tuple(offset_by_slot.get(slot, 0) for slot in range(len(REGIONS)))
+        if offsets not in self.deltas and len(self.deltas) >= MOST_DELTAS:
+            return None
         # (a tuple seen before keeps its index; a new one takes the next, its insertion order)
         return self.deltas.setdefault(offsets, len(self.deltas))
 
@@ -3157,6 +3187,8 @@ class Generator:
         if column[0].endswith('ull') or SWITCH_CASE_ENDING.search(text_before):
             return None
         offset_index = self.delta(members, [int(literal.rstrip('ul'), 16) for literal in column])
+        if offset_index is None:
+            return None     # (no room for another: the entry is chosen by release, or the function not merged)
         return f'({column[0]} + g_ppcDelta[{offset_index}])'
 
     def select(self, members, texts):
