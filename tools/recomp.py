@@ -3047,10 +3047,12 @@ RELEASE_DELTA = re.compile(r'g_ppcDelta\[(\d+)\]')
 SHARED_NAME = re.compile(r'_impl$')
 SHARED_FUNCTIONS = '''
 // A function that several of the disc's programs share. own: the table of the program it works for, given by its caller:
-// own[0] is the program's release index, own[1 + k] what g_ppcDelta[k] is for it.
+// own[0] is the program's release index, own[1 + k] what g_ppcDelta[k] is for it. program_calls[own[0]]: the functions such a function
+// calls that are not the same one in every program.
 #define PPC_SHARED_FUNC(x) \\
     void x([[maybe_unused]] PPCContext& __restrict ctx, [[maybe_unused]] uint8_t* __restrict base, [[maybe_unused]] const uint32_t* __restrict own)
 '''
+PROGRAM_CALLS = 'extern const PPCFunc* const program_calls[];\n'
 FN_NAME = re.compile(r'fn_(?<!\wfn_)\w+')   # \bfn_\w+, but searched for by its first letters: 2.5 times faster
 # its base: up to its address (a release's own body of a function adds _<ns>: fn_80001234_rmge01)
 FN_BASE = re.compile(r'(fn_.*?[0-9A-F]{8})(?:_|$)')
@@ -3106,6 +3108,8 @@ class Generator:
         # said by its caller (its third parameter, SHARED_FUNCTIONS), not by g_ppcRelease and g_ppcDelta: those change while the
         # loader that brings the next program in is still running, and it has to go on as itself
         self.of_programs = set()
+        # calls: names by release (None: not there) -> its index in every program's table of functions (program_calls)
+        self.calls = {}
         self.stats = dict.fromkeys(('shared', 'per release', 'single', 'delta', 'select'), 0)
 
     def _pair_with_reference(self, release):
@@ -3184,15 +3188,12 @@ class Generator:
             kinds = {code: [s for s in starts if s in alone] for code, starts in self._kinds(release).items()}
             joined = {}     # start -> the group it joins
             for code, starts in kinds.items():
-                groups = of_programs.get(code, ())
-                if starts and len(groups) == len(starts):
-                    joined.update(zip(starts, groups))
+                joined.update(zip(starts, of_programs.get(code, ())))
             fresh = {start: (f'fn_{release.region.ns}_{start:08X}', {position: start}) for start in unpaired if start not in joined}
             for start, group in joined.items():
                 group[1][position] = start
             for code, starts in kinds.items():
-                if starts and starts[0] in fresh and code not in of_programs:
-                    of_programs[code] = [fresh[s] for s in starts]
+                of_programs.setdefault(code, []).extend(fresh[s] for s in starts if s in fresh)
             later.extend(fresh.values())
         yield from later
         for position, release in enumerate(self.rels):
@@ -3350,6 +3351,26 @@ class Generator:
             return None     # (no room for another: the entry is chosen by release, or the function not merged)
         return f'({column[0]} + g_ppcDelta[{offset_index}])'
 
+    def merge_calls(self, members, texts):
+        """One text for entries that differ in the functions they call too, for a function that programs share: such a call goes
+        through the table of the program it works for. None when they differ in more."""
+        calls = [CALL.findall(text) for text in texts]
+        if not calls[0] or len({len(names) for names in calls}) != 1:
+            return None
+        blank = [CALL.sub('@(ctx, base);', text) for text in texts]
+        merged = blank[0] if len(set(blank)) == 1 else self.merge_literals(members, blank)
+        if merged is None or merged.count('@(ctx, base);') != len(calls[0]):
+            return None
+        for names in zip(*calls):
+            if len(set(names)) == 1:
+                call = names[0]
+            else:
+                by_slot = {self.rels[position].index: name for (position, _key), name in zip(members, names)}
+                by_release = tuple(by_slot.get(slot) for slot in range(len(REGIONS)))
+                call = f'program_calls[g_ppcRelease][{self.calls.setdefault(by_release, len(self.calls))}]'
+            merged = merged.replace('@(ctx, base);', f'{call}(ctx, base);', 1)
+        return merged
+
     def select(self, members, texts):
         """One branch per distinct text on g_ppcRelease, the last an else (R8.3 step 4)."""
         branch_texts = list(dict.fromkeys(text for _member, text in zip(members, texts)))
@@ -3372,8 +3393,9 @@ class Generator:
         """The names a prologue declares (R8.3 step 5)."""
         return re.findall(r'\b(?:uint32_t|uint64_t|bool)\s+(\w+)\s*=', text)
 
-    def merge(self, members, bodies):
-        """(labels, entries) of one body valid in every member release, or None (R8.3)."""
+    def merge(self, members, bodies, of_programs=False):
+        """(labels, entries) of one body valid in every member release, or None (R8.3). of_programs: a function that a disc's programs
+        share."""
         if len(bodies) == 1:
             return bodies[0].labels, bodies[0].entries   # (nothing to merge)
         first = bodies[0].entries
@@ -3393,6 +3415,8 @@ class Generator:
                                                           for text in texts}) != 1):
                 self.deltas = saved_deltas
                 return None
+            if merged is None and of_programs:
+                merged = self.merge_calls(members, texts)
             if merged is not None:
                 offset_count += 1
                 entries.append(merged)
@@ -3553,7 +3577,7 @@ class Generator:
                     wrapping_ways.append(member_wrapping)
             shared_wrapping = wrapping_ways[0] if len(wrapping_ways) == 1 else None
             merged = None
-            if shared_wrapping is not None and (merged := self.merge(members, bs)) is not None:
+            if shared_wrapping is not None and (merged := self.merge(members, bs, name in self.of_programs)) is not None:
                 hk, ovr = shared_wrapping
                 if name in self.of_programs:
                     # (its third parameter instead of the program's state: SHARED_FUNCTIONS)
@@ -3627,7 +3651,7 @@ class Generator:
         # or hooks, so it stays the same when they change
         if self.of_programs:
             hdr.append(SHARED_FUNCTIONS + f'namespace {NS} {{\n'
-                       + ''.join(f'extern const uint32_t program_{release.region.ns}[];\n' for release in self.rels) + '}\n')
+                       + ''.join(f'extern const uint32_t program_{release.region.ns}[];\n' for release in self.rels) + PROGRAM_CALLS + '}\n')
         out('ppc_recomp_base.h', ''.join(hdr))
         # ppc_recomp.h: every function, override and hook, for the few files that use them all
         # (dispatch tables, ppc_regions.cpp)
@@ -3696,6 +3720,11 @@ class Generator:
         reg.append('extern "C" const PPCHostOverride g_ppcHostOverrides[] = {\n')
         reg += [f'\t{{ "ovr_{n}", &g_ppcOvr_ovr_{n} }},\n' for n in override_names]
         reg.append('\t{ nullptr, nullptr }\n};\n')
+        if self.of_programs:
+            table = {release.index: f'{release.region.ns}::ProgramCalls' for release in self.rels}
+            reg.append('\n' + ''.join(f'namespace {release.region.ns} {{ extern const PPCFunc ProgramCalls[]; }}\n' for release in self.rels)
+                       + f'namespace {NS} {{\n{PROGRAM_CALLS}const PPCFunc* const program_calls[] = {{ '
+                       + ', '.join(table.get(slot, 'nullptr') for slot in range(len(REGIONS))) + ' };\n}\n')
         out('ppc_regions.cpp', ''.join(reg))
 
         # the continuations (add_conts), for the program: RecompGame_Continuations
@@ -3746,7 +3775,9 @@ class Generator:
         arrays = []
 
         # (a function that the disc's programs share, as the runtime calls one: with this program's table)
-        here = {name for names in (host_names, body_names) for name in names.values() if SHARED_NAME.sub('', name) in self.of_programs}
+        calls = [names[release.index] for names in self.calls]
+        here = {name for names in (host_names.values(), body_names.values(), filter(None, calls)) for name in names
+                if SHARED_NAME.sub('', name) in self.of_programs}
         if here:
             arrays.append(''.join(f'static PPC_GEN_FUNC({name}_here) {{ {name}(ctx, base, program_{namespace}); }}\n' for name in sorted(here)) + '\n')
             host_names, body_names = ({key: f'{name}_here' if name in here else name for key, name in names.items()}
@@ -3818,7 +3849,9 @@ class Generator:
             f'// Generated by tools/recomp.py; holds the translated functions for release '
             f'{release.region.game_id} ({release.region.name})\n#include "../ppc_recomp.h"\n\nnamespace {namespace} {{\nusing namespace {NS};\n\n'
             + ''.join(arrays) + f'extern const PPCRegionCode Code = {{\n\t{code}\n}};\n}}   // namespace {namespace}\n'
-            + ('' if not self.of_programs else f'\nnamespace {NS} {{\nextern const uint32_t program_{namespace}[] = {{ {release.index}u, '
+            + ('' if not self.of_programs else f'\nnamespace {namespace} {{\nusing namespace {NS};\nextern const PPCFunc ProgramCalls[] = {{ '
+               + ''.join(f'{name}_here, ' if name in here else f'{name or "nullptr"}, ' for name in calls)
+               + f'nullptr }};\n}}\n\nnamespace {NS} {{\nextern const uint32_t program_{namespace}[] = {{ {release.index}u, '
                + ', '.join(f'0x{offsets[release.index]:08X}u' for offsets in self.deltas) + ' };\n}\n'))
         out(f'{namespace}/ppc_symbols.h', self._symbols_header(release))
 

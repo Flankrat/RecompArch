@@ -69,6 +69,11 @@ def _norm_masks():
 
 
 NORM_MASKS = _norm_masks()
+# the same, but the offsets from r2 and r13 go too: each of a disc's programs lays out its small data itself (kinds_of)
+_R2_R13 = [op << 10 | rd << 5 | ra for op in ADDR_IMM_OPS for rd in range(32) for ra in (2, 13)]
+PROGRAM_MASKS = list(NORM_MASKS)
+for _high in _R2_R13:
+    PROGRAM_MASKS[_high] = 0xFFFF0000
 
 
 def load_funcs(path):
@@ -77,15 +82,15 @@ def load_funcs(path):
         return [(f['start'], f['end']) for f in json.load(fp)]
 
 
-def _masked_words(dol, start, end):
+def _masked_words(dol, start, end, masks=NORM_MASKS):
     """The masked instruction words of dol from start up to end, as a tuple."""
     whole = dol.words_at(start, (end - start + 3) // 4) if end > start else ()
     if whole is not None:
-        return tuple([w & NORM_MASKS[w >> 16] for w in whole])
+        return tuple([w & masks[w >> 16] for w in whole])
     out = []
     for addr in range(start, end, 4):
         w = dol.read32(addr)
-        out.append(None if w is None else norm(w))   # (outside any section: kept as a gap marker)
+        out.append(None if w is None else w & masks[w >> 16])   # (outside any section: kept as a gap marker)
     return tuple(out)
 
 
@@ -280,22 +285,36 @@ class RegionMap:
 
 
 def kinds_of(dol, funcs, fewest=8):
-    """{code but for what may be an address (norm): [starts of the functions with it]}. Two of a kind can be made of different
-    numbers all the same: what they share is only that one text can serve both (tools/recomp.py Generator.merge). fewest: words;
-    a shorter function saves nothing."""
+    """{code but for what may be an address or an offset into the small data: [starts of the functions with it]}. Two of a kind can be
+    made of different numbers all the same: what they share is only that one text can serve both (tools/recomp.py Generator.merge).
+    fewest: words; a shorter function saves nothing."""
     kinds = {}
     for start, end in funcs:
         if end - start >= 4 * fewest:
-            code = _masked_words(dol, start, end)
+            code = _masked_words(dol, start, end, PROGRAM_MASKS)
             if None not in code:
                 kinds.setdefault(hashlib.sha1(struct.pack(f'>{len(code)}I', *code)).digest(), []).append(start)
     return kinds
 
 
 def same_functions(ours, theirs):
-    """{function start: start in the other program} from two kinds_of(): the first with the first of its kind and so on,
-    where both have as many of a kind."""
-    return {x: y for code, starts in ours.items() if len(theirs.get(code, ())) == len(starts) for x, y in zip(starts, theirs[code])}
+    """{function start: start in the other program} from two kinds_of(). Where both have as many of a kind: the first with the first and
+    so on. Else the one behind a function that has found its partner with the one behind that partner, and the others in order: any
+    two of a kind can share a text, but the closer it is to the truth, the more of their callers call the same function by name."""
+    pairs = {x: y for code, starts in ours.items() if len(theirs.get(code, ())) == len(starts) for x, y in zip(starts, theirs[code])}
+    left = {code: starts for code, starts in ours.items() if code in theirs and starts[0] not in pairs}
+    if left:
+        kind, taken = {s: code for code, starts in theirs.items() for s in starts}, set(pairs.values())
+        mine, others = sorted(s for starts in ours.values() for s in starts), sorted(kind)
+        behind, its_kind = dict(zip(others, others[1:])), {s: code for code, starts in left.items() for s in starts}
+        for before, start in zip(mine, mine[1:]):
+            other = behind.get(pairs.get(before))
+            if start in its_kind and other not in taken and kind.get(other) == its_kind[start]:
+                pairs[start] = other
+                taken.add(other)
+        for code, starts in left.items():
+            pairs.update(zip([s for s in starts if s not in pairs], [s for s in theirs[code] if s not in taken]))
+    return pairs
 
 
 def shift_order(shifts):

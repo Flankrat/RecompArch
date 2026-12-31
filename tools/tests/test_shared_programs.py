@@ -79,11 +79,29 @@ class SharedProgramsTest(unittest.TestCase):
         self.assertEqual(sorted(members), sorted((k, s) for k, r in enumerate(g.rels) for s, _ in r.main_funcs))    # (every function once)
 
     def test_several_of_a_kind(self):
-        # as many on both sides: in order. Not as many: nobody can say which is which
+        kinds = lambda p: region_map.kinds_of(p, p.funcs)
+        at = lambda p, k: p.funcs[k][0]
+        # as many on both sides: in order
         two = Program([function(0x80100010), function(0x80100020)])
-        self.assertEqual(region_map.same_functions(*(region_map.kinds_of(p, p.funcs) for p in (two, two))), {s: s for s, _ in two.funcs})
+        self.assertEqual(region_map.same_functions(kinds(two), kinds(two)), {s: s for s, _ in two.funcs})
+        # not as many: as far as they go
         one = Program([function(0x80100010)])
-        self.assertEqual(region_map.same_functions(*(region_map.kinds_of(p, p.funcs) for p in (two, one))), {})
+        self.assertEqual(region_map.same_functions(kinds(two), kinds(one)), {at(two, 0): at(one, 0)})
+        self.assertEqual(region_map.same_functions(kinds(one), kinds(two)), {at(one, 0): at(two, 0)})
+        # but the one behind a function that is there once goes with the one behind its partner
+        ours = Program([function(0x80100010), function(0x80100020, 5), function(0x80100030)])
+        theirs = Program([function(0x80200020, 5), function(0x80200030)])
+        self.assertEqual(region_map.same_functions(kinds(ours), kinds(theirs)), {at(ours, 1): at(theirs, 0), at(ours, 2): at(theirs, 1)})
+
+    def test_small_data_lies_elsewhere(self):
+        # lwz r3, offset(r13) and stw r3, offset(r2): each program has its own layout; from the stack pointer an offset is the code's own
+        with_offsets = lambda small, stack: [*function(0x80100010)[:-1], 0x806D0000 | small & 0xFFFF, 0x90620000 | small + 8 & 0xFFFF, 0x80610000 | stack, 0x4E800020]
+        a, b, c = (Program([with_offsets(*x)]) for x in ((-0x7000, 8), (-0x6F00, 8), (-0x7000, 12)))
+        kinds = [set(region_map.kinds_of(p, p.funcs)) for p in (a, b, c)]
+        self.assertEqual(kinds[0], kinds[1])
+        self.assertNotEqual(kinds[0], kinds[2])
+
+    def test_too_short(self):
         short = Program([[0x38600000, 0x4E800020]])
         self.assertEqual(region_map.kinds_of(short, short.funcs), {})
 
