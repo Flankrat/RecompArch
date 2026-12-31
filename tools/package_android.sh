@@ -128,6 +128,12 @@ if [ -x "$toolchain/llvm" ]; then
         -I"$pydir/prefix/include/python$pymm" "$root/android/python/python_main.c" -L"$libs" -lpython$pymm \
         -o "$libs/libpython_exe.so"
     cp "$toolchain/llvm" "$libs/libllvm.so"
+    # the fast lifter (tools/build_lifter.py; without it the Python ones do its work)
+    rm -f "$libs/librecomparch_lift.so"
+    if [ "${RECOMP_WITHOUT_BLOOD:-}" != 1 ]; then
+        python3 "$root/tools/build_lifter.py" --platform android --ndk "$ndk" --cache "$cache" --out "$build/librecomparch_lift.so"
+        cp "$build/librecomparch_lift.so" "$libs/"
+    fi
     # the rest: kit.zip (the scripts, Python's standard library without its tests and GUI parts,
     # clang's headers), unpacked by the app into its folder
     kit=$build/kit
@@ -135,7 +141,7 @@ if [ -x "$toolchain/llvm" ]; then
     # (-x: and the Xbox 360 build kit: the core's project, ReXGlue's SDK without its programs and
     # libraries (they are in the native library folder above), the NDK's sysroot and CMake's
     # modules, their licences, cores/kit_stamp.txt; tools/android_cores.py says how they are used)
-    python3 "$root/tools/stage_build_kit.py" --dest "$kit" --platform android \
+    python3 "$root/tools/stage_build_kit.py" --dest "$kit" --platform android --cache "$cache" \
         $([ $x360 = 1 ] && echo "--cores-build $build --ndk $ndk --android-toolchain $toolchain")
     mkdir -p "$kit/python/lib" "$kit/llvm"
     cp -r "$pydir/prefix/lib/python$pymm" "$kit/python/lib/"

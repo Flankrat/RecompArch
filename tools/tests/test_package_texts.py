@@ -35,6 +35,7 @@ def package(platform):
     """The file names of a package with everything in it."""
     top, ending = TOP[platform], '.dll' if platform == 'windows' else '.so'
     names = [PROGRAM[platform], top + 'pose/onnxruntime' + ending, top + 'pose/pose_estimation_mediapipe_2023mar.onnx', top + 'python/x']
+    names += ['lib/arm64-v8a/librecomparch_lift.so'] if platform == 'android' else [top + 'tools/blood/recomparch-lift' + ('.exe' if platform == 'windows' else '')]
     names += ['lib/arm64-v8a/libllvm.so'] if platform == 'android' else [top + 'tools/llvm/bin/clang' + ('.exe' if platform == 'windows' else '')]
     if platform in pt.WL:
         names += [f'{top}recomparch_{c}{ending}' for c in LIBRARIES] + [top + 'console_files/wiiu/a', top + 'console_files/n3ds/a', top + 'cores/x360/sdk/licenses/x/LICENSE',
@@ -111,7 +112,7 @@ class PackageTextsTest(unittest.TestCase):
             self.assertTrue(f'data/licenses/{name}' in build, f'nothing copies data/licenses/{name} into a package')
         # those whose name is made elsewhere: by the build kit, or from a variable
         made = {'PPSSPP.txt', 'PPSSPP-libraries.txt', 'melee-options-LICENSE.txt', '3ds-azahar-LICENSE.txt', 'androidx-material-kotlin-LICENSE.txt'}
-        build += read('tools', 'stage_build_kit.py') + read('cmake', 'psp.cmake')
+        build += read('tools', 'build_lifter.py') + read('tools', 'stage_build_kit.py') + read('cmake', 'psp.cmake')
         for file, platforms, *_ in pt.TEXTS:
             if platforms != pt.M and file not in made and not re.match(r'(rexglue|cmake|mingw-w64)/|xboxrecomp-|RecompArch-cores-', file):
                 self.assertTrue(file in build, f'nothing in the build puts {file} into a package')

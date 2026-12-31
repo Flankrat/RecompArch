@@ -1,2 +1,5 @@
 recomparch-lift
 recomparch-lift.exe
+*.stamp
+*.part
+*.part.exe

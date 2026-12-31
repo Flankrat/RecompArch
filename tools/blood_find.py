@@ -16,7 +16,7 @@ SMALLEST = 0x20000   # bytes of code: below it Python is done before a program h
 
 def find(program, seeds, function_type, report, unfinished):
     """The functions of `program` as analyze.find_functions finds them, or None when Python has to.
-    report(kind, *numbers) gets the progress ('orphans', 'code', 'data', 'later'), unfinished(addresses) the
+    report(kind, *numbers) gets the progress ('orphans', 'code', 'pointers', 'later'), unfinished(addresses) the
     jumps whose table was not looked for to the end."""
     sections = [s for s in program.sections if s.size]
     texts, datas = [id(s) for s in program.text if s.size], [id(s) for s in program.data if s.size]
@@ -34,15 +34,18 @@ def find(program, seeds, function_type, report, unfinished):
             return None
         job.u32(s.addr, kind)
         job.blob(s.data)
-    data = blood_run.start('find', job.data())
-    if data is None or data[:4] != b'RLG1' or len(data) % 4:
-        return None
+    return blood_run.read_result(blood_run.start('find', job.data()), lambda data: _read(data, function_type, report, unfinished))
+
+
+def _read(data, function_type, report, unfinished):
+    if data[:4] != b'RLG1' or len(data) % 4:
+        raise ValueError('not a result')
     n = struct.unpack(f'<{len(data) // 4}I', data)
     orphans, code, pointers, rounds = n[1:5]
     if orphans:
         report('orphans', orphans)
     report('code', code)
-    report('data', pointers)
+    report('pointers', pointers)
     at = 5
     for _ in range(rounds):
         report('later', *n[at:at + 2])
@@ -60,6 +63,8 @@ def find(program, seeds, function_type, report, unfinished):
             tables[n[at]] = list(n[at + 2:at + 2 + size])
             at += 2 + size
         functions.append(function_type(start, end, tables))
+    if at != len(n):
+        raise ValueError('not the whole result')
     return functions
 
 

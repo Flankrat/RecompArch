@@ -436,6 +436,7 @@ The kit that builds a game's code on the player's computer brings these, as prog
 | Library | Used for | Licence |
 |---|---|---|
 | [LLVM](https://llvm.org)'s clang and lld (Windows, Linux: LLVM's own releases; Android: built with `tools/build_android_toolchain.sh`) | compiling a game's code | Apache-2.0 WITH LLVM-exception; what its releases contain: zlib, Zstandard, rpmalloc, libxml2 (`licenses/README-tools.txt`) |
+| [Blood](https://github.com/anomalyco/blood) by Anomaly (0.0.28): the parts of its standard library that are compiled into `tools/blood/recomparch-lift`, our own program | turning a game's code into C++ quickly | MIT; what its library derives from: `licenses/blood-THIRD-PARTY-NOTICES.txt` |
 | [CPython](https://www.python.org) (Linux: as built by [python-build-standalone](https://github.com/astral-sh/python-build-standalone)) | running the build's scripts | PSF-2.0; the libraries in it (OpenSSL, libffi, SQLite and others) keep their own licences: `licenses/python-parts.txt`, on Windows `licenses/Python-LICENSE.txt` |
 
 The Android app (`android/`) also has these, from Google's Maven repository:

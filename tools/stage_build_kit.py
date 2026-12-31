@@ -83,6 +83,7 @@ import sys
 TOOLS = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(TOOLS)
 sys.path.insert(0, TOOLS)
+import build_lifter  # noqa: E402
 import build_rom_code  # noqa: E402
 import code_stamp  # noqa: E402  (the kit's file list, KIT_LIST)
 import fetch_toolchain  # noqa: E402
@@ -520,18 +521,25 @@ def stage_project_files(dest):
     with open(names, 'w', encoding='utf-8', newline='\n') as f:
         f.write('\n'.join(code_stamp.scan_overrides(REPO)) + '\n')
     files.append(code_stamp.KIT_OVERRIDES)
-    # the Blood lifter (tools/blood_lift.py), when it was built, and its licences
-    for name in ('recomparch-lift.exe', 'recomparch-lift', 'blood-LICENSE.txt', 'blood-THIRD-PARTY-NOTICES.md'):
-        if os.path.isfile(os.path.join(TOOLS, 'blood', name)):
-            rel = ('licenses/' if name.startswith('blood-') else 'tools/blood/') + name
-            copy_file(os.path.join(TOOLS, 'blood', name), os.path.join(dest, *rel.split('/')))
-            files.append(rel)
     # the kit's own list: staged over an older kit (an update), files it no longer has may
     # stay behind; tools/code_stamp.py and the override scan only count the listed ones
     with open(os.path.join(dest, code_stamp.KIT_LIST), 'w', encoding='utf-8', newline='\n') as f:
         f.write('\n'.join(sorted(files)) + '\n')
     print(f'{len(files)} project files in {dest}')
     return files
+
+
+def stage_lifter(dest, platform, cache):
+    """tools/blood/recomparch-lift, which does the slow part of the lifters (tools/build_lifter.py), and its licences.
+    (Not in the kit's list of files: it writes what the scripts write, so it changes no stamp.) Android: the
+    program itself goes into the app's native library folder (tools/package_android.sh)."""
+    if os.environ.get('RECOMP_WITHOUT_BLOOD') == '1':
+        print('Warning: without the fast lifter (RECOMP_WITHOUT_BLOOD): the Python ones do all the work', file=sys.stderr)
+        return
+    if platform != 'android':
+        name = os.path.basename(build_lifter.default_out(platform))
+        copy_file(build_lifter.build(platform, build_lifter.default_out(platform), cache), os.path.join(dest, 'tools', 'blood', name))
+    build_lifter.copy_licences(os.path.join(dest, 'licenses'), cache)
 
 
 def main():
@@ -549,6 +557,7 @@ def main():
                                                 '(cmake-root/, licenses/)')
     a = ap.parse_args()
     stage_project_files(a.dest)
+    stage_lifter(a.dest, a.platform, a.cache)
     if a.platform == 'android':
         # (the Xbox 360 kit only with -x: tools/package_android.sh)
         if a.cores_build:

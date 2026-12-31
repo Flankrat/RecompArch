@@ -7,7 +7,7 @@ is missing, fails, or hands something back. Each lifter's bridge (tools/blood_<n
 
   RECOMP_BLOOD=0        don't use it: Python does everything
   RECOMP_BLOOD=check    do everything both ways, and stop at the first difference
-  RECOMP_BLOOD_EXE      the program (default: tools/blood/recomparch-lift[.exe])
+  RECOMP_BLOOD_EXE      the program (default: tools/blood/recomparch-lift[.exe], made by tools/build_lifter.py)
 
   python tools/blood_run.py [--help]    says which program would be used
 """
@@ -25,8 +25,12 @@ def program():
     """The lifter program, or None."""
     if os.environ.get('RECOMP_BLOOD', '') == '0':
         return None
-    path = os.environ.get('RECOMP_BLOOD_EXE') or os.path.join(
-        HERE, 'blood', 'recomparch-lift' + ('.exe' if sys.platform == 'win32' else ''))
+    path = os.environ.get('RECOMP_BLOOD_EXE')
+    if not path and sys.platform == 'android':
+        # (the app: programs only run from its native library folder, where Python's own is)
+        path = os.path.join(os.path.dirname(sys.executable or ''), 'librecomparch_lift.so')
+    elif not path:
+        path = os.path.join(HERE, 'blood', 'recomparch-lift' + ('.exe' if sys.platform == 'win32' else ''))
     return path if os.path.isfile(path) else None
 
 
@@ -78,6 +82,17 @@ def start(what, data):
             why = str(e)
     print(f'blood lifter not used ({why}); the Python one does the work', file=sys.stderr)
     return None
+
+
+def read_result(data, read):
+    """read(data), or None (with a word why) when the result is none or cut off: Python then does the work."""
+    if data is None:
+        return None
+    try:
+        return read(data)
+    except (ValueError, IndexError, KeyError, struct.error) as e:
+        print(f'blood lifter not used (a damaged result: {type(e).__name__}: {e}); the Python one does the work', file=sys.stderr)
+        return None
 
 
 if __name__ == '__main__':

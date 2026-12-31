@@ -122,7 +122,7 @@ DEFAULT_OUTPUT_PATH = 'functions.json'
 # The progress lines.
 PROGRESS = {'orphans': 'switch tables told by their entries alone: %d',
             'code': 'function addresses made in code: %d new function starts',
-            'data': 'code pointers in data: %d new function starts',
+            'pointers': 'code pointers in data: %d new function starts',
             'later': 'later partition: %d functions, %d new split starts'}
 
 
@@ -1058,7 +1058,7 @@ def find_functions(dol, seeds=(), log=None, analysis_class=CodeFinder):
     analysis = analysis_class(dol, seeds)
     functions = analysis.refine_first_partition(analysis.run_partition(), report)
     data_pointer_starts = analysis.starts_from_data_pointers(functions)
-    report(PROGRESS['data'] % len(data_pointer_starts))
+    report(PROGRESS['pointers'] % len(data_pointer_starts))
     analysis.start_set.add_all(data_pointer_starts)
     while True:
         functions = analysis.run_partition()

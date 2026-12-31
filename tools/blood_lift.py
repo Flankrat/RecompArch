@@ -133,9 +133,12 @@ def hardware_accesses(dol, funcs):
         job.blob(s.data)
     job.list(f['start'] for f in funcs)
     job.list(f['end'] for f in funcs)
-    data = blood_run.start('hwscan', job.data())
-    if data is None or data[:4] != b'RLH1':
-        return None
+    return blood_run.read_result(blood_run.start('hwscan', job.data()), lambda data: _accesses(data, funcs))
+
+
+def _accesses(data, funcs):
+    if data[:4] != b'RLH1':
+        raise ValueError('not a result')
     return [(funcs[i]['start'], address, bool(store)) for i, address, store in struct.iter_unpack('<3I', data[4:])]
 
 
@@ -154,13 +157,13 @@ def lift(units, body_type, display_name, settings_of):
     for number, (unit, parent, funcs, main_funcs, names) in enumerate(units):
         _write_unit(job, unit, parent, funcs, main_funcs, names, settings_of(unit))
         asked += [(number, unit, f) for f in funcs]
-    data = blood_run.start('lift', job.whole())
-    if data is None:
-        return None
+    return blood_run.read_result(blood_run.start('lift', job.whole()), lambda data: _bodies(data, asked, body_type, display_name))
+
+
+def _bodies(data, asked, body_type, display_name):
     out, at, special = {}, 8, {}
     if struct.unpack_from('<2I', data) != (0x314F4C52, len(asked)):
-        print('blood lifter not used (not a result file); the Python one does the work', file=sys.stderr)
-        return None
+        raise ValueError('not a result')
     for number, unit, f in asked:
         left_to_python, = struct.unpack_from('<I', data, at)
         at += 4
@@ -179,6 +182,8 @@ def lift(units, body_type, display_name, settings_of):
             continue   # (the lengths count bytes; a patch text with other letters is Python's)
         entries = LazyEntries(text, table)
         out[number, f['start']] = body_type(display_name(f), entries.labels(), entries)
+    if at != len(data):
+        raise ValueError('not the whole result')
     return out
 
 

@@ -1,0 +1,38 @@
+# The lifters in Blood
+
+A lifter turns a game's machine code into C++. RecompArch's are written in Python. The slow part of several of them also exists in
+[Blood](https://github.com/anomalyco/blood), as one small program, `tools/blood/recomparch-lift`: it does the same work many times
+faster and writes **exactly the same C++, byte for byte**.
+
+The Python lifters stay. They say what is right, and they do the work when the program is missing, fails, or hands a function back.
+
+| Lifter | Python (the reference) | Blood | Bridge |
+|---|---|---|---|
+| GameCube, Wii, Wii U: finding the functions | `tools/analyze.py` | `tools/blood/find.blood` | `tools/blood_find.py` |
+| GameCube, Wii, Wii U: translating them | `tools/recomp.py`, `tools/cafe_recomp.py` | the other files in `tools/blood/` | `tools/blood_lift.py` |
+
+## Switches
+
+- `RECOMP_BLOOD=0`: Python does everything.
+- `RECOMP_BLOOD=check`: everything is done both ways, and the build stops at the first difference.
+- `RECOMP_BLOOD_EXE=<file>`: another program.
+
+## Building it
+
+`python tools/build_lifter.py` builds it for this system, with one fixed Blood release (version and SHA-256 are in that script). Every
+package has it (`tools/stage_build_kit.py`; `RECOMP_WITHOUT_BLOOD=1` leaves it out). A development build works without it, only slower.
+
+## Changing a lifter
+
+1. Change the Python lifter first, with its tests. Until the Blood one follows, `tools/tests/test_blood_lifters.py` fails.
+2. Make the same change in `tools/blood/`. Tables made from the Python ones are made again: `python tools/blood/gen_tables.py --help`.
+3. `python tools/build_lifter.py --test` compares both on made-up programs. If it can't notice a mistake in the new part, add a case to
+   the `test_same*.py` concerned that does.
+
+## A newer Blood
+
+Blood is young: each release may break older code, and its memory checks have known gaps. So its version only changes on purpose:
+
+1. `BLOOD_VERSION` and `ARCHIVES` in `tools/build_lifter.py`, from the release's `SHA256SUMS.txt`.
+2. `python tools/build_lifter.py --test` on every system.
+3. Build games with `RECOMP_BLOOD=check`, as before every release.
