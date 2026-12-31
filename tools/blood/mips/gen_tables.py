@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
 """gen_tables.py - writes mips/tables.blood, the instruction tables of the Blood MIPS lifter, from RecompArch's
-own Python tables (tools/mips: isa, semantics, r5900, allegrex, vfpu), so that both lifters know the same instructions.
+own Python tables (tools/mips: isa, semantics, r5900, allegrex, vfpu, vr4300), so that both lifters know the same instructions.
 
   python gen_tables.py <RecompArch folder> <mips/tables.blood>
   python gen_tables.py --help
@@ -15,9 +15,9 @@ if len(sys.argv) != 3 or '--help' in sys.argv:
     print(__doc__)
     sys.exit(0 if '--help' in sys.argv else 2)
 sys.path.insert(0, os.path.join(os.path.abspath(sys.argv[1]), 'tools'))
-from mips import allegrex, flow, isa, r5900, semantics, vfpu   # noqa: E402
+from mips import allegrex, flow, isa, r5900, semantics, vfpu, vr4300   # noqa: E402
 
-VARIANTS = (isa.R3000A, isa.R3000A_IOP, r5900.R5900, allegrex.ALLEGREX)    # (blood_mips.py has the same order)
+VARIANTS = (isa.R3000A, isa.R3000A_IOP, r5900.R5900, allegrex.ALLEGREX, vr4300.VR4300)    # (blood_mips.py has the same order)
 FLOWS = (None, 'branch', 'jump', 'call', 'jump_reg', 'call_reg', 'trap', 'eret', 'sync')
 FIELDS = {'hi': 1, 'lo': 2, '16': 4, '26': 8, '32': 16}
 REGS = {'': 0, 's': 1, 't': 2, 'd': 3, '31': 4}
@@ -72,6 +72,12 @@ def facts(name, kind, of, note):
     table(name, kind, [0] + [int(of(r, isa.Insn(r, r.match, 0), v)) for r, v in zip(rows[1:], owner[1:])], note)
 
 
+def n64_seen(r):
+    """Whether n64_finder.looks_written wants to know where the result goes."""
+    f = r.form
+    return f not in ('jr', 'jalr') and not r.cop and (f in ('d', 't,uimm') or f[:2] in ('d,', 't,') or f.startswith('load'))
+
+
 SHOWS_TIME = ('trap', 'eret', 'sync')           # (emit._shows_time)
 table('TRY_FIRST', 'u32', first, 'where the rows to try begin: [processor * 4096 + highest six bits * 64 + lowest six]')
 table('TRY', 'u16', some, 'the rows to try, the first that matches wins')
@@ -91,14 +97,16 @@ table('ROW_FLAGS', 'u16', [0] + [
     | bool(r.mem or r.cop is not None or r.hilo or r.flow in SHOWS_TIME) << 6 | (r.flow == 'branch' and r.name in ('beq', 'bgez', 'blez')) << 7
     | (v is r5900.R5900 and r.name in r5900._WAITING) << 8 | (v is allegrex.ALLEGREX and r.name in allegrex._VECTOR) << 9
     | (v is allegrex.ALLEGREX and 'FPU_S' in r.needs) << 10
+    | (r.form[0] == 'd') << 11 | n64_seen(r) << 12 | (r.name[2:] in ('l', 'r')) << 13 | (r.form == 'jalr' or r.form.endswith('link')) << 14
     for r, v in zip(rows[1:], owner[1:])],
-    '1 likely, 2 traps, 4 memory, 8 store, 16 unsigned immediate, 32 form d,s,t, 64 time shows, 128 may be a jump always, 256 EE waiting, 512 vector, 1024 float')
+    '1 likely, 2 traps, 4 memory, 8 store, 16 unsigned immediate, 32 form d,s,t, 64 time shows, 128 may be a jump always, 256 EE waiting, 512 vector, 1024 float; '
+    '2048 its result goes to rd (else rt), 4096 one nobody can see is no instruction, 8192 may be at an odd distance, 16384 links')
+table('ROW_UNUSED', 'u32', [0] + [vr4300._unused_bits(r) for r in rows[1:]], 'the bits an assembler leaves 0 (VR4300)')
 
 # --- processors
 features = ('LOAD_DELAY', 'WAITS', 'WHOLE_STORES', 'REGIMM_LOOSE')
-table('VARIANT_FLAGS', 'u8', (sum(v.has(f) << k for k, f in enumerate(features)) | v.skipped_slot_costs << 4 for v in VARIANTS),
-      '1 load delay, 2 waits, 4 whole stores, 8 loose REGIMM, 16 a likely branch pays for the slot it skips')
-assert all(v.little for v in VARIANTS)
+table('VARIANT_FLAGS', 'u8', (sum(v.has(f) << k for k, f in enumerate(features)) | v.skipped_slot_costs << 4 | (not v.little) << 5 for v in VARIANTS),
+      '1 load delay, 2 waits, 4 whole stores, 8 loose REGIMM, 16 a likely branch pays for the slot it skips, 32 big-endian')
 
 # --- texts, by instruction
 kinds = {'SHIFT': semantics.SHIFT, 'THREE': semantics.THREE, 'FULL': semantics.FULL, 'LOAD': semantics.LOADS, 'STORE': semantics.STORES}

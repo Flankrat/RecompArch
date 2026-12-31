@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// The two commands: "mips-find" (flow.Program.find) and "mips-write" (emit.write). tools/blood_mips.py writes
-// their jobs and reads their results. All numbers are 32-bit little-endian.
+// The commands "mips-find" (flow.Program.find) and "mips-write" (emit.write); "mips-n64" is in n64_find.blood.
+// tools/blood_mips.py writes their jobs and reads their results. All numbers are 32-bit little-endian.
 namespace mips
 
 const FIND_JOB: u32 = 0x314A464D    // "MFJ1"
@@ -22,10 +22,16 @@ pub fn find_job(d: [u8]) -> std.bytes.Bytes fails { lift.BadJob } {
     let r = lift.Reader { at: 0 }
     if r.u32(d)? != FIND_JOB { fail lift.BadJob { at: 0 } }
     let p = read_prog(d, mut r)?
+    if p.variant == V_VR4300 { fail lift.BadJob { at: r.at } }      // (mips-n64's)
     let scan = r.u32(d)? != 0
     let entries = r.list(d)?
     let f = try { find(move p, entries, scan)? } catch { Unsure { .. } => return left_to_python() }
     let out = std.bytes.Bytes.with_capacity(64 + f.starts.len() * 8 + f.blocks.len() * 28)
+    put_found(f, mut out)
+    out
+}
+
+fn put_found(f: Found, mut out: std.bytes.Bytes) {
     let tables: Vec<u32> = []
     for b in f.blocks { for n in b.table..b.table + b.table_len { tables.push(f.tables[n]) } }
     u32s(mut out, [RESULT, 0, f.starts.len().to_u32(), f.blocks.len().to_u32(), tables.len().to_u32()])
@@ -38,7 +44,6 @@ pub fn find_job(d: [u8]) -> std.bytes.Bytes fails { lift.BadJob } {
     for b in f.blocks { out.push_u32_le(b.next) }
     for b in f.blocks { out.push_u32_le(b.table_len.to_u32()) }
     u32s(mut out, tables)
-    out
 }
 
 fn string_of(d: [u8], s: lift.Span) -> str fails { lift.BadJob } {
@@ -49,6 +54,7 @@ fn read_write_job(d: [u8]) -> Job fails { lift.BadJob } {
     let r = lift.Reader { at: 0 }
     if r.u32(d)? != WRITE_JOB { fail lift.BadJob { at: 0 } }
     let p = read_prog(d, mut r)?
+    if p.variant == V_VR4300 { fail lift.BadJob { at: r.at } }      // (n64_emit.py's)
     let name = string_of(d, r.blob(d)?)?
     let check_taken = r.u32(d)? != 0
     let per_file = r.u32(d)?.to_u64()

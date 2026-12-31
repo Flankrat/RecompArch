@@ -21,6 +21,11 @@ pub const R_ALWAYS: u16 = 128
 pub const R_WAITING: u16 = 256
 pub const R_VECTOR: u16 = 512
 pub const R_FLOAT: u16 = 1024
+// (what n64_finder.py asks about)
+pub const R_TO_RD: u16 = 2048
+pub const R_SEEN: u16 = 4096
+pub const R_ODD: u16 = 8192
+pub const R_LINKS: u16 = 16384
 
 // a relocation's kind
 pub const REL_HI: u32 = 1
@@ -192,6 +197,7 @@ pub fn read_prog(d: [u8], mut r: lift.Reader) -> Prog fails { lift.BadJob } {
     let variant = r.u32(d)?
     if variant.to_u64() >= VARIANT_FLAGS.len() { fail lift.BadJob { at: r.at } }
     let flags = VARIANT_FLAGS[variant.to_u64()]
+    let big = flags & 32 != 0
     let moves = r.u32(d)? != 0
     let max_block = r.u32(d)?.to_u64()
     let pieces: Vec<Piece> = []
@@ -206,7 +212,7 @@ pub fn read_prog(d: [u8], mut r: lift.Reader) -> Prog fails { lift.BadJob } {
         past = base.to_u64() + blob.len
         pieces.push(Piece { base, first: words.len(), count })
         words.reserve(count)
-        for k in 0..count { words.push(std.bytes.load_u32_le(d, blob.at + k * 4)) }
+        for k in 0..count { words.push(if big { std.bytes.load_u32_be(d, blob.at + k * 4) } else { std.bytes.load_u32_le(d, blob.at + k * 4) }) }
     }
     let imports = r.list(d)?
     let rel_at = r.list(d)?

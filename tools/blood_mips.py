@@ -1,9 +1,10 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""The MIPS lifter's slow part (PlayStation, PlayStation 2, PSP), done by the Blood program (tools/blood/mips,
-tools/blood_run.py): flow.Program.find and emit.write ask here first, so every console gets it.
+"""The MIPS lifters' slow part (PlayStation, PlayStation 2, PSP, Nintendo 64), done by the Blood program
+(tools/blood/mips, tools/blood_run.py): flow.Program.find, emit.write and N64Program.find ask here first, so every
+console gets it. (The N64's writer, n64_emit.py, is fast enough in Python.)
 
-What the program doesn't do is Python's, as always: another processor or a plug of one's own (the N64's finder is a
-class of its own), pieces that overlap or don't begin at a word, and whatever the Python lifter refuses.
+What the program doesn't do is Python's, as always: another processor or a plug of one's own, pieces that overlap or
+don't begin at a word, an N64 program that reaches one of the finder's limits, and whatever the Python lifter refuses.
 
   python tools/blood_mips.py --help
 """
@@ -14,12 +15,13 @@ import blood_run
 from mips import flow
 
 # the processors in the order of tools/blood/mips/gen_tables.py, and where each is (a console's kit has only its own)
-VARIANTS = (('mips.isa', 'R3000A'), ('mips.isa', 'R3000A_IOP'), ('mips.r5900', 'R5900'), ('mips.allegrex', 'ALLEGREX'))
+VARIANTS = (('mips.isa', 'R3000A'), ('mips.isa', 'R3000A_IOP'), ('mips.r5900', 'R5900'), ('mips.allegrex', 'ALLEGREX'),
+            ('mips.vr4300', 'VR4300'))
 KINDS = ('next', 'branch', 'jump', 'call', 'jump_reg', 'call_reg', 'trap', 'eret')
 KIND = {k: n for n, k in enumerate(KINDS)}
 RELOC = {'hi': 1, 'lo': 2, '16': 4, '26': 8, '32': 16}
 WITH_TARGET = ('branch', 'jump', 'call')
-FIND, WRITE, RESULT = 0x314A464D, 0x314A574D, 0x31524D52
+FIND, WRITE, FIND_N64, RESULT = 0x314A464D, 0x314A574D, 0x314A3649, 0x31524D52
 TOP = 0xFFFFF000    # no program reaches up to here (no address may run over)
 
 
@@ -73,8 +75,8 @@ class _Job(blood_run.Job):
 
 
 def _usable(prog):
-    """Whether the program knows this one: only flow.Program itself, and nothing that would run into Python's own errors."""
-    if type(prog) is not flow.Program or _number(prog.variant) is None or not 0 < prog.max_block < 1 << 32:
+    """Whether the program knows this one, and nothing in it would run into Python's own errors."""
+    if _number(prog.variant) is None or not 0 < prog.max_block < 1 << 32:
         return False
     past = 0
     for p in prog.pieces:
@@ -102,7 +104,7 @@ def _result(what, job):
 
 def find(prog, scan):
     """The functions flow.Program.find would make, or None when Python has to."""
-    if blood_run.program() is None or not _usable(prog) or prog._inside:
+    if blood_run.program() is None or type(prog) is not flow.Program or not _usable(prog) or prog._inside:
         return None
     job = _Job()
     job.u32(FIND)
@@ -112,10 +114,18 @@ def find(prog, scan):
     data = _result('mips-find', job)
     if data is None:
         return None
+    return _functions(prog, _list(data))[0]
+
+
+def _list(data):
     a = array.array('I', data)
     if sys.byteorder == 'big':
         a.byteswap()
-    a = a.tolist()
+    return a.tolist()
+
+
+def _functions(prog, a):
+    """(the functions a result begins with, where they end in it)"""
     n_functions, n_blocks, _ = a[:3]
     at = 3
     columns = []
@@ -134,7 +144,54 @@ def find(prog, scan):
                                             nexts[n], kinds[n] >= 256, table)
         k += count
         functions.append(f)
-    return functions
+    return functions, at
+
+
+def find_n64(prog, scan):
+    """N64Program.find: what it leaves in the program, as {attribute: value}, or None when Python has to.
+    The bodies hold their start and calls only (n64_code.py's part)."""
+    from mips import n64_finder
+    known = getattr(prog.elsewhere, 'known', None)      # (n64_code.py: the first piece, and where its code lies)
+    if blood_run.program() is None or type(prog) is not n64_finder.N64Program or not _usable(prog) or prog.imports or prog.moves:
+        return None
+    if prog.elsewhere is not None and (known is None or type(known[0]) is not n64_finder.N64Program or known[0].variant is not prog.variant
+                                       or len(known[0].pieces) != 1 or known[0].imports or known[0].moves):
+        return None
+    if prog.steps or prog.most >= 1 << 32 or not 0 <= prog.STEPS_A_FUNCTION < 1 << 32:
+        return None
+    job = _Job()
+    job.u32(FIND_N64)
+    job.program(prog)
+    job.u32(int(bool(scan)), prog.most, prog.STEPS_A_FUNCTION)
+    job.numbers(prog.entries)
+    if known:
+        first, lo, hi = known
+        piece = first.pieces[0]
+        job.u32(1, lo, hi, piece.base)
+        job.blob(memoryview(piece.data)[:piece.end - piece.base])
+    else:
+        job.u32(0, 0, 0, 0, 0)
+    data = _result('mips-n64', job)
+    if data is None:
+        return None
+    a = _list(data)
+    functions, at = _functions(prog, a)
+    steps, count = a[at:at + 2]
+    at += 2
+    tables = {}
+    for _ in range(count):
+        jr, place, size, proven, n = a[at:at + 5]
+        tables[jr] = n64_finder.Table(place, a[at + 5:at + 5 + n], bool(proven), size)
+        at += 5 + n
+    unknown = a[at + 1:at + 1 + a[at]]
+    at += 1 + a[at]
+    count, at, bodies = a[at], at + 1, {}
+    for _ in range(count):
+        body = bodies[a[at]] = n64_finder.Body(a[at])
+        n = a[at + 1]
+        body.calls = {a[k]: a[k + 2] if a[k + 1] else None for k in range(at + 2, at + 2 + 3 * n, 3)}
+        at += 2 + 3 * n
+    return {'functions': functions, 'steps': steps, 'tables': tables, 'unknown_jumps': unknown, 'bodies': bodies, 'complete': True}
 
 
 def _own_blocks(functions):
@@ -156,7 +213,7 @@ def _own_blocks(functions):
 
 def write(prog, name, head, per_file, check, string):
     """The texts of emit.write's files in its order, or None when Python has to. string: emit's way to write a C string."""
-    if blood_run.program() is None or not _usable(prog) or not (isinstance(per_file, int) and 0 < per_file < 1 << 32):
+    if blood_run.program() is None or type(prog) is not flow.Program or not _usable(prog) or not (isinstance(per_file, int) and 0 < per_file < 1 << 32):
         return None
     if not all(0 <= number <= 0xFFFFFFFF for _, number in prog.imports.values()):
         return None
@@ -202,6 +259,20 @@ def same_functions(python, blood):
             blocks = next(((p, q) for p, q in zip(x[1], y[1]) if p != q), (x[1][-1], y[1][-1]))
             sys.exit(f'finders differ: function {x[0]:08x} / {y[0]:08x}\n--- python\n{blocks[0]}\n--- blood\n{blocks[1]}')
     sys.exit(f'finders differ: {len(a)} and {len(b)} functions')
+
+
+def same_n64(prog, blood):
+    """Stops where the two N64 finders differ (RECOMP_BLOOD=check). prog: as Python left it."""
+    same_functions(prog.functions, blood['functions'])
+
+    def said(tables, bodies):   # (the calls' own order can be that of a Python set)
+        return ([(jr, t.at, t.targets, t.proven, t.size) for jr, t in tables.items()],
+                sorted((s, sorted(b.calls.items())) for s, b in bodies.items()))
+    a = (prog.complete, prog.steps, prog.unknown_jumps, *said(prog.tables, prog.bodies))
+    b = (blood['complete'], blood['steps'], blood['unknown_jumps'], *said(blood['tables'], blood['bodies']))
+    for what, x, y in zip(('complete', 'steps', 'unknown jumps', 'tables', 'calls'), a, b):
+        if x != y:
+            sys.exit(f'N64 finders differ: {what}\n--- python\n{str(x)[:3000]}\n--- blood\n{str(y)[:3000]}')
 
 
 def same_files(python, blood):

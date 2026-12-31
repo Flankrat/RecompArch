@@ -3,437 +3,495 @@
 namespace mips
 
 pub const OP_NONE: u32 = 0
-pub const OP_ABS_DOT_S: u32 = 1
-pub const OP_ABS_S: u32 = 2
-pub const OP_ADD: u32 = 3
-pub const OP_ADD_DOT_S: u32 = 4
-pub const OP_ADD_S: u32 = 5
-pub const OP_ADDA_S: u32 = 6
-pub const OP_ADDI: u32 = 7
-pub const OP_ADDIU: u32 = 8
-pub const OP_ADDU: u32 = 9
-pub const OP_AND: u32 = 10
-pub const OP_ANDI: u32 = 11
-pub const OP_BC0F: u32 = 12
-pub const OP_BC0FL: u32 = 13
-pub const OP_BC0T: u32 = 14
-pub const OP_BC0TL: u32 = 15
-pub const OP_BC1F: u32 = 16
-pub const OP_BC1FL: u32 = 17
-pub const OP_BC1T: u32 = 18
-pub const OP_BC1TL: u32 = 19
-pub const OP_BC2F: u32 = 20
-pub const OP_BC2FL: u32 = 21
-pub const OP_BC2T: u32 = 22
-pub const OP_BC2TL: u32 = 23
-pub const OP_BEQ: u32 = 24
-pub const OP_BEQL: u32 = 25
-pub const OP_BGEZ: u32 = 26
-pub const OP_BGEZAL: u32 = 27
-pub const OP_BGEZALL: u32 = 28
-pub const OP_BGEZL: u32 = 29
-pub const OP_BGTZ: u32 = 30
-pub const OP_BGTZL: u32 = 31
-pub const OP_BITREV: u32 = 32
-pub const OP_BLEZ: u32 = 33
-pub const OP_BLEZL: u32 = 34
-pub const OP_BLTZ: u32 = 35
-pub const OP_BLTZAL: u32 = 36
-pub const OP_BLTZALL: u32 = 37
-pub const OP_BLTZL: u32 = 38
-pub const OP_BNE: u32 = 39
-pub const OP_BNEL: u32 = 40
-pub const OP_BREAK: u32 = 41
-pub const OP_BVF: u32 = 42
-pub const OP_BVFL: u32 = 43
-pub const OP_BVT: u32 = 44
-pub const OP_BVTL: u32 = 45
-pub const OP_C_DOT_EQ_DOT_S: u32 = 46
-pub const OP_C_DOT_F_DOT_S: u32 = 47
-pub const OP_C_DOT_LE_DOT_S: u32 = 48
-pub const OP_C_DOT_LT_DOT_S: u32 = 49
-pub const OP_C_DOT_NGE_DOT_S: u32 = 50
-pub const OP_C_DOT_NGL_DOT_S: u32 = 51
-pub const OP_C_DOT_NGLE_DOT_S: u32 = 52
-pub const OP_C_DOT_NGT_DOT_S: u32 = 53
-pub const OP_C_DOT_OLE_DOT_S: u32 = 54
-pub const OP_C_DOT_OLT_DOT_S: u32 = 55
-pub const OP_C_DOT_SEQ_DOT_S: u32 = 56
-pub const OP_C_DOT_SF_DOT_S: u32 = 57
-pub const OP_C_DOT_UEQ_DOT_S: u32 = 58
-pub const OP_C_DOT_ULE_DOT_S: u32 = 59
-pub const OP_C_DOT_ULT_DOT_S: u32 = 60
-pub const OP_C_DOT_UN_DOT_S: u32 = 61
-pub const OP_C_EQ_S: u32 = 62
-pub const OP_C_F_S: u32 = 63
-pub const OP_C_LE_S: u32 = 64
-pub const OP_C_LT_S: u32 = 65
-pub const OP_CACHE: u32 = 66
-pub const OP_CEIL_DOT_W_DOT_S: u32 = 67
-pub const OP_CFC1: u32 = 68
-pub const OP_CFC2: u32 = 69
-pub const OP_CLO: u32 = 70
-pub const OP_CLZ: u32 = 71
-pub const OP_COP2: u32 = 72
-pub const OP_CTC1: u32 = 73
-pub const OP_CTC2: u32 = 74
-pub const OP_CVT_DOT_S_DOT_W: u32 = 75
-pub const OP_CVT_DOT_W_DOT_S: u32 = 76
-pub const OP_CVT_S_W: u32 = 77
-pub const OP_CVT_W_S: u32 = 78
-pub const OP_DADD: u32 = 79
-pub const OP_DADDI: u32 = 80
-pub const OP_DADDIU: u32 = 81
-pub const OP_DADDU: u32 = 82
-pub const OP_DI: u32 = 83
-pub const OP_DIV: u32 = 84
-pub const OP_DIV_DOT_S: u32 = 85
-pub const OP_DIV1: u32 = 86
-pub const OP_DIV_S: u32 = 87
-pub const OP_DIVU: u32 = 88
-pub const OP_DIVU1: u32 = 89
-pub const OP_DSLL: u32 = 90
-pub const OP_DSLL32: u32 = 91
-pub const OP_DSLLV: u32 = 92
-pub const OP_DSRA: u32 = 93
-pub const OP_DSRA32: u32 = 94
-pub const OP_DSRAV: u32 = 95
-pub const OP_DSRL: u32 = 96
-pub const OP_DSRL32: u32 = 97
-pub const OP_DSRLV: u32 = 98
-pub const OP_DSUB: u32 = 99
-pub const OP_DSUBU: u32 = 100
-pub const OP_EI: u32 = 101
-pub const OP_ERET: u32 = 102
-pub const OP_EXT: u32 = 103
-pub const OP_FLOOR_DOT_W_DOT_S: u32 = 104
-pub const OP_HALT: u32 = 105
-pub const OP_INS: u32 = 106
-pub const OP_J: u32 = 107
-pub const OP_JAL: u32 = 108
-pub const OP_JALR: u32 = 109
-pub const OP_JR: u32 = 110
-pub const OP_LB: u32 = 111
-pub const OP_LBU: u32 = 112
-pub const OP_LD: u32 = 113
-pub const OP_LDL: u32 = 114
-pub const OP_LDR: u32 = 115
-pub const OP_LH: u32 = 116
-pub const OP_LHU: u32 = 117
-pub const OP_LL: u32 = 118
-pub const OP_LQ: u32 = 119
-pub const OP_LQC2: u32 = 120
-pub const OP_LUI: u32 = 121
-pub const OP_LV_Q: u32 = 122
-pub const OP_LV_S: u32 = 123
-pub const OP_LVL_Q: u32 = 124
-pub const OP_LVR_Q: u32 = 125
-pub const OP_LW: u32 = 126
-pub const OP_LWC1: u32 = 127
-pub const OP_LWC2: u32 = 128
-pub const OP_LWL: u32 = 129
-pub const OP_LWR: u32 = 130
-pub const OP_LWU: u32 = 131
-pub const OP_MADD: u32 = 132
-pub const OP_MADD1: u32 = 133
-pub const OP_MADD_S: u32 = 134
-pub const OP_MADDA_S: u32 = 135
-pub const OP_MADDU: u32 = 136
-pub const OP_MADDU1: u32 = 137
-pub const OP_MAX: u32 = 138
-pub const OP_MAX_S: u32 = 139
-pub const OP_MFC0: u32 = 140
-pub const OP_MFC1: u32 = 141
-pub const OP_MFC2: u32 = 142
-pub const OP_MFHI: u32 = 143
-pub const OP_MFHI1: u32 = 144
-pub const OP_MFIC: u32 = 145
-pub const OP_MFLO: u32 = 146
-pub const OP_MFLO1: u32 = 147
-pub const OP_MFSA: u32 = 148
-pub const OP_MFV: u32 = 149
-pub const OP_MIN: u32 = 150
-pub const OP_MIN_S: u32 = 151
-pub const OP_MOV_DOT_S: u32 = 152
-pub const OP_MOV_S: u32 = 153
-pub const OP_MOVN: u32 = 154
-pub const OP_MOVZ: u32 = 155
-pub const OP_MSUB: u32 = 156
-pub const OP_MSUB_S: u32 = 157
-pub const OP_MSUBA_S: u32 = 158
-pub const OP_MSUBU: u32 = 159
-pub const OP_MTC0: u32 = 160
-pub const OP_MTC1: u32 = 161
-pub const OP_MTC2: u32 = 162
-pub const OP_MTHI: u32 = 163
-pub const OP_MTHI1: u32 = 164
-pub const OP_MTIC: u32 = 165
-pub const OP_MTLO: u32 = 166
-pub const OP_MTLO1: u32 = 167
-pub const OP_MTSA: u32 = 168
-pub const OP_MTSAB: u32 = 169
-pub const OP_MTSAH: u32 = 170
-pub const OP_MTV: u32 = 171
-pub const OP_MUL_DOT_S: u32 = 172
-pub const OP_MUL_S: u32 = 173
-pub const OP_MULA_S: u32 = 174
-pub const OP_MULT: u32 = 175
-pub const OP_MULT1: u32 = 176
-pub const OP_MULTU: u32 = 177
-pub const OP_MULTU1: u32 = 178
-pub const OP_NEG_DOT_S: u32 = 179
-pub const OP_NEG_S: u32 = 180
-pub const OP_NOP3: u32 = 181
-pub const OP_NOR: u32 = 182
-pub const OP_OR: u32 = 183
-pub const OP_ORI: u32 = 184
-pub const OP_PABSH: u32 = 185
-pub const OP_PABSW: u32 = 186
-pub const OP_PADDB: u32 = 187
-pub const OP_PADDH: u32 = 188
-pub const OP_PADDSB: u32 = 189
-pub const OP_PADDSH: u32 = 190
-pub const OP_PADDSW: u32 = 191
-pub const OP_PADDUB: u32 = 192
-pub const OP_PADDUH: u32 = 193
-pub const OP_PADDUW: u32 = 194
-pub const OP_PADDW: u32 = 195
-pub const OP_PADSBH: u32 = 196
-pub const OP_PAND: u32 = 197
-pub const OP_PCEQB: u32 = 198
-pub const OP_PCEQH: u32 = 199
-pub const OP_PCEQW: u32 = 200
-pub const OP_PCGTB: u32 = 201
-pub const OP_PCGTH: u32 = 202
-pub const OP_PCGTW: u32 = 203
-pub const OP_PCPYH: u32 = 204
-pub const OP_PCPYLD: u32 = 205
-pub const OP_PCPYUD: u32 = 206
-pub const OP_PDIVBW: u32 = 207
-pub const OP_PDIVUW: u32 = 208
-pub const OP_PDIVW: u32 = 209
-pub const OP_PEXCH: u32 = 210
-pub const OP_PEXCW: u32 = 211
-pub const OP_PEXEH: u32 = 212
-pub const OP_PEXEW: u32 = 213
-pub const OP_PEXT5: u32 = 214
-pub const OP_PEXTLB: u32 = 215
-pub const OP_PEXTLH: u32 = 216
-pub const OP_PEXTLW: u32 = 217
-pub const OP_PEXTUB: u32 = 218
-pub const OP_PEXTUH: u32 = 219
-pub const OP_PEXTUW: u32 = 220
-pub const OP_PHMADH: u32 = 221
-pub const OP_PHMSBH: u32 = 222
-pub const OP_PINTEH: u32 = 223
-pub const OP_PINTH: u32 = 224
-pub const OP_PLZCW: u32 = 225
-pub const OP_PMADDH: u32 = 226
-pub const OP_PMADDUW: u32 = 227
-pub const OP_PMADDW: u32 = 228
-pub const OP_PMAXH: u32 = 229
-pub const OP_PMAXW: u32 = 230
-pub const OP_PMFHI: u32 = 231
-pub const OP_PMFHL: u32 = 232
-pub const OP_PMFLO: u32 = 233
-pub const OP_PMINH: u32 = 234
-pub const OP_PMINW: u32 = 235
-pub const OP_PMSUBH: u32 = 236
-pub const OP_PMSUBW: u32 = 237
-pub const OP_PMTHI: u32 = 238
-pub const OP_PMTHL: u32 = 239
-pub const OP_PMTLO: u32 = 240
-pub const OP_PMULTH: u32 = 241
-pub const OP_PMULTUW: u32 = 242
-pub const OP_PMULTW: u32 = 243
-pub const OP_PNOR: u32 = 244
-pub const OP_POR: u32 = 245
-pub const OP_PPAC5: u32 = 246
-pub const OP_PPACB: u32 = 247
-pub const OP_PPACH: u32 = 248
-pub const OP_PPACW: u32 = 249
-pub const OP_PREF: u32 = 250
-pub const OP_PREVH: u32 = 251
-pub const OP_PROT3W: u32 = 252
-pub const OP_PSLLH: u32 = 253
-pub const OP_PSLLVW: u32 = 254
-pub const OP_PSLLW: u32 = 255
-pub const OP_PSRAH: u32 = 256
-pub const OP_PSRAVW: u32 = 257
-pub const OP_PSRAW: u32 = 258
-pub const OP_PSRLH: u32 = 259
-pub const OP_PSRLVW: u32 = 260
-pub const OP_PSRLW: u32 = 261
-pub const OP_PSUBB: u32 = 262
-pub const OP_PSUBH: u32 = 263
-pub const OP_PSUBSB: u32 = 264
-pub const OP_PSUBSH: u32 = 265
-pub const OP_PSUBSW: u32 = 266
-pub const OP_PSUBUB: u32 = 267
-pub const OP_PSUBUH: u32 = 268
-pub const OP_PSUBUW: u32 = 269
-pub const OP_PSUBW: u32 = 270
-pub const OP_PXOR: u32 = 271
-pub const OP_QFSRV: u32 = 272
-pub const OP_QMFC2: u32 = 273
-pub const OP_QMTC2: u32 = 274
-pub const OP_RFE: u32 = 275
-pub const OP_ROTR: u32 = 276
-pub const OP_ROTRV: u32 = 277
-pub const OP_ROUND_DOT_W_DOT_S: u32 = 278
-pub const OP_RSQRT_S: u32 = 279
-pub const OP_SB: u32 = 280
-pub const OP_SC: u32 = 281
-pub const OP_SD: u32 = 282
-pub const OP_SDL: u32 = 283
-pub const OP_SDR: u32 = 284
-pub const OP_SEB: u32 = 285
-pub const OP_SEH: u32 = 286
-pub const OP_SH: u32 = 287
-pub const OP_SLL: u32 = 288
-pub const OP_SLLV: u32 = 289
-pub const OP_SLT: u32 = 290
-pub const OP_SLTI: u32 = 291
-pub const OP_SLTIU: u32 = 292
-pub const OP_SLTU: u32 = 293
-pub const OP_SQ: u32 = 294
-pub const OP_SQC2: u32 = 295
-pub const OP_SQRT_DOT_S: u32 = 296
-pub const OP_SQRT_S: u32 = 297
-pub const OP_SRA: u32 = 298
-pub const OP_SRAV: u32 = 299
-pub const OP_SRL: u32 = 300
-pub const OP_SRLV: u32 = 301
-pub const OP_SUB: u32 = 302
-pub const OP_SUB_DOT_S: u32 = 303
-pub const OP_SUB_S: u32 = 304
-pub const OP_SUBA_S: u32 = 305
-pub const OP_SUBU: u32 = 306
-pub const OP_SV_Q: u32 = 307
-pub const OP_SV_S: u32 = 308
-pub const OP_SVL_Q: u32 = 309
-pub const OP_SVR_Q: u32 = 310
-pub const OP_SW: u32 = 311
-pub const OP_SWC1: u32 = 312
-pub const OP_SWC2: u32 = 313
-pub const OP_SWL: u32 = 314
-pub const OP_SWR: u32 = 315
-pub const OP_SYNC: u32 = 316
-pub const OP_SYSCALL: u32 = 317
-pub const OP_TEQ: u32 = 318
-pub const OP_TEQI: u32 = 319
-pub const OP_TGE: u32 = 320
-pub const OP_TGEI: u32 = 321
-pub const OP_TGEIU: u32 = 322
-pub const OP_TGEU: u32 = 323
-pub const OP_TLBP: u32 = 324
-pub const OP_TLBR: u32 = 325
-pub const OP_TLBWI: u32 = 326
-pub const OP_TLBWR: u32 = 327
-pub const OP_TLT: u32 = 328
-pub const OP_TLTI: u32 = 329
-pub const OP_TLTIU: u32 = 330
-pub const OP_TLTU: u32 = 331
-pub const OP_TNE: u32 = 332
-pub const OP_TNEI: u32 = 333
-pub const OP_TRUNC_DOT_W_DOT_S: u32 = 334
-pub const OP_VABS: u32 = 335
-pub const OP_VADD: u32 = 336
-pub const OP_VASIN: u32 = 337
-pub const OP_VAVG: u32 = 338
-pub const OP_VBFY1: u32 = 339
-pub const OP_VBFY2: u32 = 340
-pub const OP_VC2I: u32 = 341
-pub const OP_VCMOV: u32 = 342
-pub const OP_VCMP: u32 = 343
-pub const OP_VCOS: u32 = 344
-pub const OP_VCRS: u32 = 345
-pub const OP_VCRSP: u32 = 346
-pub const OP_VCST: u32 = 347
-pub const OP_VDET: u32 = 348
-pub const OP_VDIV: u32 = 349
-pub const OP_VDOT: u32 = 350
-pub const OP_VEXP2: u32 = 351
-pub const OP_VF2H: u32 = 352
-pub const OP_VF2ID: u32 = 353
-pub const OP_VF2IN: u32 = 354
-pub const OP_VF2IU: u32 = 355
-pub const OP_VF2IZ: u32 = 356
-pub const OP_VFAD: u32 = 357
-pub const OP_VFIM: u32 = 358
-pub const OP_VFLUSH: u32 = 359
-pub const OP_VH2F: u32 = 360
-pub const OP_VHDP: u32 = 361
-pub const OP_VI2C: u32 = 362
-pub const OP_VI2F: u32 = 363
-pub const OP_VI2S: u32 = 364
-pub const OP_VI2UC: u32 = 365
-pub const OP_VI2US: u32 = 366
-pub const OP_VIDT: u32 = 367
-pub const OP_VIIM: u32 = 368
-pub const OP_VLGB: u32 = 369
-pub const OP_VLOG2: u32 = 370
-pub const OP_VMAX: u32 = 371
-pub const OP_VMFVC: u32 = 372
-pub const OP_VMIDT: u32 = 373
-pub const OP_VMIN: u32 = 374
-pub const OP_VMMOV: u32 = 375
-pub const OP_VMMUL: u32 = 376
-pub const OP_VMONE: u32 = 377
-pub const OP_VMOV: u32 = 378
-pub const OP_VMSCL: u32 = 379
-pub const OP_VMTVC: u32 = 380
-pub const OP_VMUL: u32 = 381
-pub const OP_VMZERO: u32 = 382
-pub const OP_VNEG: u32 = 383
-pub const OP_VNRCP: u32 = 384
-pub const OP_VNSIN: u32 = 385
-pub const OP_VOCP: u32 = 386
-pub const OP_VONE: u32 = 387
-pub const OP_VPFXD: u32 = 388
-pub const OP_VPFXS: u32 = 389
-pub const OP_VPFXT: u32 = 390
-pub const OP_VRCP: u32 = 391
-pub const OP_VREXP2: u32 = 392
-pub const OP_VRNDF1: u32 = 393
-pub const OP_VRNDF2: u32 = 394
-pub const OP_VRNDI: u32 = 395
-pub const OP_VRNDS: u32 = 396
-pub const OP_VROT: u32 = 397
-pub const OP_VRSQ: u32 = 398
-pub const OP_VS2I: u32 = 399
-pub const OP_VSAT0: u32 = 400
-pub const OP_VSAT1: u32 = 401
-pub const OP_VSBN: u32 = 402
-pub const OP_VSBZ: u32 = 403
-pub const OP_VSCL: u32 = 404
-pub const OP_VSCMP: u32 = 405
-pub const OP_VSGE: u32 = 406
-pub const OP_VSGN: u32 = 407
-pub const OP_VSIN: u32 = 408
-pub const OP_VSLT: u32 = 409
-pub const OP_VSOCP: u32 = 410
-pub const OP_VSQRT: u32 = 411
-pub const OP_VSRT1: u32 = 412
-pub const OP_VSRT2: u32 = 413
-pub const OP_VSRT3: u32 = 414
-pub const OP_VSRT4: u32 = 415
-pub const OP_VSUB: u32 = 416
-pub const OP_VT4444: u32 = 417
-pub const OP_VT5551: u32 = 418
-pub const OP_VT5650: u32 = 419
-pub const OP_VTFM2: u32 = 420
-pub const OP_VTFM3: u32 = 421
-pub const OP_VTFM4: u32 = 422
-pub const OP_VU0_MACRO: u32 = 423
-pub const OP_VUC2I: u32 = 424
-pub const OP_VUS2I: u32 = 425
-pub const OP_VWBN: u32 = 426
-pub const OP_VZERO: u32 = 427
-pub const OP_WSBH: u32 = 428
-pub const OP_WSBW: u32 = 429
-pub const OP_XOR: u32 = 430
-pub const OP_XORI: u32 = 431
+pub const OP_ABS_DOT_D: u32 = 1
+pub const OP_ABS_DOT_S: u32 = 2
+pub const OP_ABS_S: u32 = 3
+pub const OP_ADD: u32 = 4
+pub const OP_ADD_DOT_D: u32 = 5
+pub const OP_ADD_DOT_S: u32 = 6
+pub const OP_ADD_S: u32 = 7
+pub const OP_ADDA_S: u32 = 8
+pub const OP_ADDI: u32 = 9
+pub const OP_ADDIU: u32 = 10
+pub const OP_ADDU: u32 = 11
+pub const OP_AND: u32 = 12
+pub const OP_ANDI: u32 = 13
+pub const OP_BC0F: u32 = 14
+pub const OP_BC0FL: u32 = 15
+pub const OP_BC0T: u32 = 16
+pub const OP_BC0TL: u32 = 17
+pub const OP_BC1F: u32 = 18
+pub const OP_BC1FL: u32 = 19
+pub const OP_BC1T: u32 = 20
+pub const OP_BC1TL: u32 = 21
+pub const OP_BC2F: u32 = 22
+pub const OP_BC2FL: u32 = 23
+pub const OP_BC2T: u32 = 24
+pub const OP_BC2TL: u32 = 25
+pub const OP_BEQ: u32 = 26
+pub const OP_BEQL: u32 = 27
+pub const OP_BGEZ: u32 = 28
+pub const OP_BGEZAL: u32 = 29
+pub const OP_BGEZALL: u32 = 30
+pub const OP_BGEZL: u32 = 31
+pub const OP_BGTZ: u32 = 32
+pub const OP_BGTZL: u32 = 33
+pub const OP_BITREV: u32 = 34
+pub const OP_BLEZ: u32 = 35
+pub const OP_BLEZL: u32 = 36
+pub const OP_BLTZ: u32 = 37
+pub const OP_BLTZAL: u32 = 38
+pub const OP_BLTZALL: u32 = 39
+pub const OP_BLTZL: u32 = 40
+pub const OP_BNE: u32 = 41
+pub const OP_BNEL: u32 = 42
+pub const OP_BREAK: u32 = 43
+pub const OP_BVF: u32 = 44
+pub const OP_BVFL: u32 = 45
+pub const OP_BVT: u32 = 46
+pub const OP_BVTL: u32 = 47
+pub const OP_C_DOT_EQ_DOT_D: u32 = 48
+pub const OP_C_DOT_EQ_DOT_S: u32 = 49
+pub const OP_C_DOT_F_DOT_D: u32 = 50
+pub const OP_C_DOT_F_DOT_S: u32 = 51
+pub const OP_C_DOT_LE_DOT_D: u32 = 52
+pub const OP_C_DOT_LE_DOT_S: u32 = 53
+pub const OP_C_DOT_LT_DOT_D: u32 = 54
+pub const OP_C_DOT_LT_DOT_S: u32 = 55
+pub const OP_C_DOT_NGE_DOT_D: u32 = 56
+pub const OP_C_DOT_NGE_DOT_S: u32 = 57
+pub const OP_C_DOT_NGL_DOT_D: u32 = 58
+pub const OP_C_DOT_NGL_DOT_S: u32 = 59
+pub const OP_C_DOT_NGLE_DOT_D: u32 = 60
+pub const OP_C_DOT_NGLE_DOT_S: u32 = 61
+pub const OP_C_DOT_NGT_DOT_D: u32 = 62
+pub const OP_C_DOT_NGT_DOT_S: u32 = 63
+pub const OP_C_DOT_OLE_DOT_D: u32 = 64
+pub const OP_C_DOT_OLE_DOT_S: u32 = 65
+pub const OP_C_DOT_OLT_DOT_D: u32 = 66
+pub const OP_C_DOT_OLT_DOT_S: u32 = 67
+pub const OP_C_DOT_SEQ_DOT_D: u32 = 68
+pub const OP_C_DOT_SEQ_DOT_S: u32 = 69
+pub const OP_C_DOT_SF_DOT_D: u32 = 70
+pub const OP_C_DOT_SF_DOT_S: u32 = 71
+pub const OP_C_DOT_UEQ_DOT_D: u32 = 72
+pub const OP_C_DOT_UEQ_DOT_S: u32 = 73
+pub const OP_C_DOT_ULE_DOT_D: u32 = 74
+pub const OP_C_DOT_ULE_DOT_S: u32 = 75
+pub const OP_C_DOT_ULT_DOT_D: u32 = 76
+pub const OP_C_DOT_ULT_DOT_S: u32 = 77
+pub const OP_C_DOT_UN_DOT_D: u32 = 78
+pub const OP_C_DOT_UN_DOT_S: u32 = 79
+pub const OP_C_EQ_S: u32 = 80
+pub const OP_C_F_S: u32 = 81
+pub const OP_C_LE_S: u32 = 82
+pub const OP_C_LT_S: u32 = 83
+pub const OP_CACHE: u32 = 84
+pub const OP_CEIL_DOT_L_DOT_D: u32 = 85
+pub const OP_CEIL_DOT_L_DOT_S: u32 = 86
+pub const OP_CEIL_DOT_W_DOT_D: u32 = 87
+pub const OP_CEIL_DOT_W_DOT_S: u32 = 88
+pub const OP_CFC1: u32 = 89
+pub const OP_CFC2: u32 = 90
+pub const OP_CLO: u32 = 91
+pub const OP_CLZ: u32 = 92
+pub const OP_COP0_DOT_NONE: u32 = 93
+pub const OP_COP2: u32 = 94
+pub const OP_CTC1: u32 = 95
+pub const OP_CTC2: u32 = 96
+pub const OP_CVT_DOT_D_DOT_L: u32 = 97
+pub const OP_CVT_DOT_D_DOT_S: u32 = 98
+pub const OP_CVT_DOT_D_DOT_W: u32 = 99
+pub const OP_CVT_DOT_L_DOT_D: u32 = 100
+pub const OP_CVT_DOT_L_DOT_S: u32 = 101
+pub const OP_CVT_DOT_S_DOT_D: u32 = 102
+pub const OP_CVT_DOT_S_DOT_L: u32 = 103
+pub const OP_CVT_DOT_S_DOT_W: u32 = 104
+pub const OP_CVT_DOT_W_DOT_D: u32 = 105
+pub const OP_CVT_DOT_W_DOT_S: u32 = 106
+pub const OP_CVT_S_W: u32 = 107
+pub const OP_CVT_W_S: u32 = 108
+pub const OP_DADD: u32 = 109
+pub const OP_DADDI: u32 = 110
+pub const OP_DADDIU: u32 = 111
+pub const OP_DADDU: u32 = 112
+pub const OP_DDIV: u32 = 113
+pub const OP_DDIVU: u32 = 114
+pub const OP_DI: u32 = 115
+pub const OP_DIV: u32 = 116
+pub const OP_DIV_DOT_D: u32 = 117
+pub const OP_DIV_DOT_S: u32 = 118
+pub const OP_DIV1: u32 = 119
+pub const OP_DIV_S: u32 = 120
+pub const OP_DIVU: u32 = 121
+pub const OP_DIVU1: u32 = 122
+pub const OP_DMFC0: u32 = 123
+pub const OP_DMFC1: u32 = 124
+pub const OP_DMTC0: u32 = 125
+pub const OP_DMTC1: u32 = 126
+pub const OP_DMULT: u32 = 127
+pub const OP_DMULTU: u32 = 128
+pub const OP_DSLL: u32 = 129
+pub const OP_DSLL32: u32 = 130
+pub const OP_DSLLV: u32 = 131
+pub const OP_DSRA: u32 = 132
+pub const OP_DSRA32: u32 = 133
+pub const OP_DSRAV: u32 = 134
+pub const OP_DSRL: u32 = 135
+pub const OP_DSRL32: u32 = 136
+pub const OP_DSRLV: u32 = 137
+pub const OP_DSUB: u32 = 138
+pub const OP_DSUBU: u32 = 139
+pub const OP_EI: u32 = 140
+pub const OP_ERET: u32 = 141
+pub const OP_EXT: u32 = 142
+pub const OP_FLOOR_DOT_L_DOT_D: u32 = 143
+pub const OP_FLOOR_DOT_L_DOT_S: u32 = 144
+pub const OP_FLOOR_DOT_W_DOT_D: u32 = 145
+pub const OP_FLOOR_DOT_W_DOT_S: u32 = 146
+pub const OP_FP_DOT_UNIMPLEMENTED: u32 = 147
+pub const OP_HALT: u32 = 148
+pub const OP_INS: u32 = 149
+pub const OP_J: u32 = 150
+pub const OP_JAL: u32 = 151
+pub const OP_JALR: u32 = 152
+pub const OP_JR: u32 = 153
+pub const OP_LB: u32 = 154
+pub const OP_LBU: u32 = 155
+pub const OP_LD: u32 = 156
+pub const OP_LDC1: u32 = 157
+pub const OP_LDL: u32 = 158
+pub const OP_LDR: u32 = 159
+pub const OP_LH: u32 = 160
+pub const OP_LHU: u32 = 161
+pub const OP_LL: u32 = 162
+pub const OP_LLD: u32 = 163
+pub const OP_LQ: u32 = 164
+pub const OP_LQC2: u32 = 165
+pub const OP_LUI: u32 = 166
+pub const OP_LV_Q: u32 = 167
+pub const OP_LV_S: u32 = 168
+pub const OP_LVL_Q: u32 = 169
+pub const OP_LVR_Q: u32 = 170
+pub const OP_LW: u32 = 171
+pub const OP_LWC1: u32 = 172
+pub const OP_LWC2: u32 = 173
+pub const OP_LWL: u32 = 174
+pub const OP_LWR: u32 = 175
+pub const OP_LWU: u32 = 176
+pub const OP_MADD: u32 = 177
+pub const OP_MADD1: u32 = 178
+pub const OP_MADD_S: u32 = 179
+pub const OP_MADDA_S: u32 = 180
+pub const OP_MADDU: u32 = 181
+pub const OP_MADDU1: u32 = 182
+pub const OP_MAX: u32 = 183
+pub const OP_MAX_S: u32 = 184
+pub const OP_MFC0: u32 = 185
+pub const OP_MFC1: u32 = 186
+pub const OP_MFC2: u32 = 187
+pub const OP_MFHI: u32 = 188
+pub const OP_MFHI1: u32 = 189
+pub const OP_MFIC: u32 = 190
+pub const OP_MFLO: u32 = 191
+pub const OP_MFLO1: u32 = 192
+pub const OP_MFSA: u32 = 193
+pub const OP_MFV: u32 = 194
+pub const OP_MIN: u32 = 195
+pub const OP_MIN_S: u32 = 196
+pub const OP_MOV_DOT_D: u32 = 197
+pub const OP_MOV_DOT_S: u32 = 198
+pub const OP_MOV_S: u32 = 199
+pub const OP_MOVN: u32 = 200
+pub const OP_MOVZ: u32 = 201
+pub const OP_MSUB: u32 = 202
+pub const OP_MSUB_S: u32 = 203
+pub const OP_MSUBA_S: u32 = 204
+pub const OP_MSUBU: u32 = 205
+pub const OP_MTC0: u32 = 206
+pub const OP_MTC1: u32 = 207
+pub const OP_MTC2: u32 = 208
+pub const OP_MTHI: u32 = 209
+pub const OP_MTHI1: u32 = 210
+pub const OP_MTIC: u32 = 211
+pub const OP_MTLO: u32 = 212
+pub const OP_MTLO1: u32 = 213
+pub const OP_MTSA: u32 = 214
+pub const OP_MTSAB: u32 = 215
+pub const OP_MTSAH: u32 = 216
+pub const OP_MTV: u32 = 217
+pub const OP_MUL_DOT_D: u32 = 218
+pub const OP_MUL_DOT_S: u32 = 219
+pub const OP_MUL_S: u32 = 220
+pub const OP_MULA_S: u32 = 221
+pub const OP_MULT: u32 = 222
+pub const OP_MULT1: u32 = 223
+pub const OP_MULTU: u32 = 224
+pub const OP_MULTU1: u32 = 225
+pub const OP_NEG_DOT_D: u32 = 226
+pub const OP_NEG_DOT_S: u32 = 227
+pub const OP_NEG_S: u32 = 228
+pub const OP_NOP3: u32 = 229
+pub const OP_NOR: u32 = 230
+pub const OP_OR: u32 = 231
+pub const OP_ORI: u32 = 232
+pub const OP_PABSH: u32 = 233
+pub const OP_PABSW: u32 = 234
+pub const OP_PADDB: u32 = 235
+pub const OP_PADDH: u32 = 236
+pub const OP_PADDSB: u32 = 237
+pub const OP_PADDSH: u32 = 238
+pub const OP_PADDSW: u32 = 239
+pub const OP_PADDUB: u32 = 240
+pub const OP_PADDUH: u32 = 241
+pub const OP_PADDUW: u32 = 242
+pub const OP_PADDW: u32 = 243
+pub const OP_PADSBH: u32 = 244
+pub const OP_PAND: u32 = 245
+pub const OP_PCEQB: u32 = 246
+pub const OP_PCEQH: u32 = 247
+pub const OP_PCEQW: u32 = 248
+pub const OP_PCGTB: u32 = 249
+pub const OP_PCGTH: u32 = 250
+pub const OP_PCGTW: u32 = 251
+pub const OP_PCPYH: u32 = 252
+pub const OP_PCPYLD: u32 = 253
+pub const OP_PCPYUD: u32 = 254
+pub const OP_PDIVBW: u32 = 255
+pub const OP_PDIVUW: u32 = 256
+pub const OP_PDIVW: u32 = 257
+pub const OP_PEXCH: u32 = 258
+pub const OP_PEXCW: u32 = 259
+pub const OP_PEXEH: u32 = 260
+pub const OP_PEXEW: u32 = 261
+pub const OP_PEXT5: u32 = 262
+pub const OP_PEXTLB: u32 = 263
+pub const OP_PEXTLH: u32 = 264
+pub const OP_PEXTLW: u32 = 265
+pub const OP_PEXTUB: u32 = 266
+pub const OP_PEXTUH: u32 = 267
+pub const OP_PEXTUW: u32 = 268
+pub const OP_PHMADH: u32 = 269
+pub const OP_PHMSBH: u32 = 270
+pub const OP_PINTEH: u32 = 271
+pub const OP_PINTH: u32 = 272
+pub const OP_PLZCW: u32 = 273
+pub const OP_PMADDH: u32 = 274
+pub const OP_PMADDUW: u32 = 275
+pub const OP_PMADDW: u32 = 276
+pub const OP_PMAXH: u32 = 277
+pub const OP_PMAXW: u32 = 278
+pub const OP_PMFHI: u32 = 279
+pub const OP_PMFHL: u32 = 280
+pub const OP_PMFLO: u32 = 281
+pub const OP_PMINH: u32 = 282
+pub const OP_PMINW: u32 = 283
+pub const OP_PMSUBH: u32 = 284
+pub const OP_PMSUBW: u32 = 285
+pub const OP_PMTHI: u32 = 286
+pub const OP_PMTHL: u32 = 287
+pub const OP_PMTLO: u32 = 288
+pub const OP_PMULTH: u32 = 289
+pub const OP_PMULTUW: u32 = 290
+pub const OP_PMULTW: u32 = 291
+pub const OP_PNOR: u32 = 292
+pub const OP_POR: u32 = 293
+pub const OP_PPAC5: u32 = 294
+pub const OP_PPACB: u32 = 295
+pub const OP_PPACH: u32 = 296
+pub const OP_PPACW: u32 = 297
+pub const OP_PREF: u32 = 298
+pub const OP_PREVH: u32 = 299
+pub const OP_PROT3W: u32 = 300
+pub const OP_PSLLH: u32 = 301
+pub const OP_PSLLVW: u32 = 302
+pub const OP_PSLLW: u32 = 303
+pub const OP_PSRAH: u32 = 304
+pub const OP_PSRAVW: u32 = 305
+pub const OP_PSRAW: u32 = 306
+pub const OP_PSRLH: u32 = 307
+pub const OP_PSRLVW: u32 = 308
+pub const OP_PSRLW: u32 = 309
+pub const OP_PSUBB: u32 = 310
+pub const OP_PSUBH: u32 = 311
+pub const OP_PSUBSB: u32 = 312
+pub const OP_PSUBSH: u32 = 313
+pub const OP_PSUBSW: u32 = 314
+pub const OP_PSUBUB: u32 = 315
+pub const OP_PSUBUH: u32 = 316
+pub const OP_PSUBUW: u32 = 317
+pub const OP_PSUBW: u32 = 318
+pub const OP_PXOR: u32 = 319
+pub const OP_QFSRV: u32 = 320
+pub const OP_QMFC2: u32 = 321
+pub const OP_QMTC2: u32 = 322
+pub const OP_RFE: u32 = 323
+pub const OP_ROTR: u32 = 324
+pub const OP_ROTRV: u32 = 325
+pub const OP_ROUND_DOT_L_DOT_D: u32 = 326
+pub const OP_ROUND_DOT_L_DOT_S: u32 = 327
+pub const OP_ROUND_DOT_W_DOT_D: u32 = 328
+pub const OP_ROUND_DOT_W_DOT_S: u32 = 329
+pub const OP_RSQRT_S: u32 = 330
+pub const OP_SB: u32 = 331
+pub const OP_SC: u32 = 332
+pub const OP_SCD: u32 = 333
+pub const OP_SD: u32 = 334
+pub const OP_SDC1: u32 = 335
+pub const OP_SDL: u32 = 336
+pub const OP_SDR: u32 = 337
+pub const OP_SEB: u32 = 338
+pub const OP_SEH: u32 = 339
+pub const OP_SH: u32 = 340
+pub const OP_SLL: u32 = 341
+pub const OP_SLLV: u32 = 342
+pub const OP_SLT: u32 = 343
+pub const OP_SLTI: u32 = 344
+pub const OP_SLTIU: u32 = 345
+pub const OP_SLTU: u32 = 346
+pub const OP_SQ: u32 = 347
+pub const OP_SQC2: u32 = 348
+pub const OP_SQRT_DOT_D: u32 = 349
+pub const OP_SQRT_DOT_S: u32 = 350
+pub const OP_SQRT_S: u32 = 351
+pub const OP_SRA: u32 = 352
+pub const OP_SRAV: u32 = 353
+pub const OP_SRL: u32 = 354
+pub const OP_SRLV: u32 = 355
+pub const OP_SUB: u32 = 356
+pub const OP_SUB_DOT_D: u32 = 357
+pub const OP_SUB_DOT_S: u32 = 358
+pub const OP_SUB_S: u32 = 359
+pub const OP_SUBA_S: u32 = 360
+pub const OP_SUBU: u32 = 361
+pub const OP_SV_Q: u32 = 362
+pub const OP_SV_S: u32 = 363
+pub const OP_SVL_Q: u32 = 364
+pub const OP_SVR_Q: u32 = 365
+pub const OP_SW: u32 = 366
+pub const OP_SWC1: u32 = 367
+pub const OP_SWC2: u32 = 368
+pub const OP_SWL: u32 = 369
+pub const OP_SWR: u32 = 370
+pub const OP_SYNC: u32 = 371
+pub const OP_SYSCALL: u32 = 372
+pub const OP_TEQ: u32 = 373
+pub const OP_TEQI: u32 = 374
+pub const OP_TGE: u32 = 375
+pub const OP_TGEI: u32 = 376
+pub const OP_TGEIU: u32 = 377
+pub const OP_TGEU: u32 = 378
+pub const OP_TLBP: u32 = 379
+pub const OP_TLBR: u32 = 380
+pub const OP_TLBWI: u32 = 381
+pub const OP_TLBWR: u32 = 382
+pub const OP_TLT: u32 = 383
+pub const OP_TLTI: u32 = 384
+pub const OP_TLTIU: u32 = 385
+pub const OP_TLTU: u32 = 386
+pub const OP_TNE: u32 = 387
+pub const OP_TNEI: u32 = 388
+pub const OP_TRUNC_DOT_L_DOT_D: u32 = 389
+pub const OP_TRUNC_DOT_L_DOT_S: u32 = 390
+pub const OP_TRUNC_DOT_W_DOT_D: u32 = 391
+pub const OP_TRUNC_DOT_W_DOT_S: u32 = 392
+pub const OP_VABS: u32 = 393
+pub const OP_VADD: u32 = 394
+pub const OP_VASIN: u32 = 395
+pub const OP_VAVG: u32 = 396
+pub const OP_VBFY1: u32 = 397
+pub const OP_VBFY2: u32 = 398
+pub const OP_VC2I: u32 = 399
+pub const OP_VCMOV: u32 = 400
+pub const OP_VCMP: u32 = 401
+pub const OP_VCOS: u32 = 402
+pub const OP_VCRS: u32 = 403
+pub const OP_VCRSP: u32 = 404
+pub const OP_VCST: u32 = 405
+pub const OP_VDET: u32 = 406
+pub const OP_VDIV: u32 = 407
+pub const OP_VDOT: u32 = 408
+pub const OP_VEXP2: u32 = 409
+pub const OP_VF2H: u32 = 410
+pub const OP_VF2ID: u32 = 411
+pub const OP_VF2IN: u32 = 412
+pub const OP_VF2IU: u32 = 413
+pub const OP_VF2IZ: u32 = 414
+pub const OP_VFAD: u32 = 415
+pub const OP_VFIM: u32 = 416
+pub const OP_VFLUSH: u32 = 417
+pub const OP_VH2F: u32 = 418
+pub const OP_VHDP: u32 = 419
+pub const OP_VI2C: u32 = 420
+pub const OP_VI2F: u32 = 421
+pub const OP_VI2S: u32 = 422
+pub const OP_VI2UC: u32 = 423
+pub const OP_VI2US: u32 = 424
+pub const OP_VIDT: u32 = 425
+pub const OP_VIIM: u32 = 426
+pub const OP_VLGB: u32 = 427
+pub const OP_VLOG2: u32 = 428
+pub const OP_VMAX: u32 = 429
+pub const OP_VMFVC: u32 = 430
+pub const OP_VMIDT: u32 = 431
+pub const OP_VMIN: u32 = 432
+pub const OP_VMMOV: u32 = 433
+pub const OP_VMMUL: u32 = 434
+pub const OP_VMONE: u32 = 435
+pub const OP_VMOV: u32 = 436
+pub const OP_VMSCL: u32 = 437
+pub const OP_VMTVC: u32 = 438
+pub const OP_VMUL: u32 = 439
+pub const OP_VMZERO: u32 = 440
+pub const OP_VNEG: u32 = 441
+pub const OP_VNRCP: u32 = 442
+pub const OP_VNSIN: u32 = 443
+pub const OP_VOCP: u32 = 444
+pub const OP_VONE: u32 = 445
+pub const OP_VPFXD: u32 = 446
+pub const OP_VPFXS: u32 = 447
+pub const OP_VPFXT: u32 = 448
+pub const OP_VRCP: u32 = 449
+pub const OP_VREXP2: u32 = 450
+pub const OP_VRNDF1: u32 = 451
+pub const OP_VRNDF2: u32 = 452
+pub const OP_VRNDI: u32 = 453
+pub const OP_VRNDS: u32 = 454
+pub const OP_VROT: u32 = 455
+pub const OP_VRSQ: u32 = 456
+pub const OP_VS2I: u32 = 457
+pub const OP_VSAT0: u32 = 458
+pub const OP_VSAT1: u32 = 459
+pub const OP_VSBN: u32 = 460
+pub const OP_VSBZ: u32 = 461
+pub const OP_VSCL: u32 = 462
+pub const OP_VSCMP: u32 = 463
+pub const OP_VSGE: u32 = 464
+pub const OP_VSGN: u32 = 465
+pub const OP_VSIN: u32 = 466
+pub const OP_VSLT: u32 = 467
+pub const OP_VSOCP: u32 = 468
+pub const OP_VSQRT: u32 = 469
+pub const OP_VSRT1: u32 = 470
+pub const OP_VSRT2: u32 = 471
+pub const OP_VSRT3: u32 = 472
+pub const OP_VSRT4: u32 = 473
+pub const OP_VSUB: u32 = 474
+pub const OP_VT4444: u32 = 475
+pub const OP_VT5551: u32 = 476
+pub const OP_VT5650: u32 = 477
+pub const OP_VTFM2: u32 = 478
+pub const OP_VTFM3: u32 = 479
+pub const OP_VTFM4: u32 = 480
+pub const OP_VU0_MACRO: u32 = 481
+pub const OP_VUC2I: u32 = 482
+pub const OP_VUS2I: u32 = 483
+pub const OP_VWBN: u32 = 484
+pub const OP_VZERO: u32 = 485
+pub const OP_WSBH: u32 = 486
+pub const OP_WSBW: u32 = 487
+pub const OP_XOR: u32 = 488
+pub const OP_XORI: u32 = 489
 pub const FL_NONE: u8 = 0
 pub const FL_BRANCH: u8 = 1
 pub const FL_JUMP: u8 = 2
@@ -447,9 +505,10 @@ pub const V_R3000A: u32 = 0
 pub const V_R3000A_IOP: u32 = 1
 pub const V_R5900: u32 = 2
 pub const V_ALLEGREX: u32 = 3
+pub const V_VR4300: u32 = 4
 
 /// where the rows to try begin: [processor * 4096 + highest six bits * 64 + lowest six]
-pub const TRY_FIRST: [u32; 16385] = [
+pub const TRY_FIRST: [u32; 20481] = [
     0, 1, 1, 2, 3, 4, 4, 5, 6, 7, 8, 8, 8, 9, 10, 10,
     10, 11, 12, 13, 14, 14, 14, 14, 14, 15, 16, 17, 18, 18, 18, 18,
     18, 19, 20, 21, 22, 23, 24, 25, 26, 26, 26, 27, 28, 28, 28, 28,
@@ -1474,11 +1533,267 @@ pub const TRY_FIRST: [u32; 16385] = [
     20242, 20243, 20244, 20245, 20246, 20247, 20248, 20249, 20250, 20251, 20252, 20253, 20254, 20255, 20256, 20257,
     20258, 20259, 20260, 20261, 20262, 20263, 20264, 20265, 20266, 20267, 20268, 20269, 20270, 20271, 20272, 20273,
     20274, 20275, 20276, 20277, 20278, 20279, 20280, 20281, 20282, 20283, 20284, 20285, 20286, 20287, 20288, 20289,
-    20290,
+    20290, 20291, 20291, 20292, 20293, 20294, 20294, 20295, 20296, 20297, 20298, 20298, 20298, 20299, 20300, 20300,
+    20301, 20302, 20303, 20304, 20305, 20306, 20306, 20307, 20308, 20309, 20310, 20311, 20312, 20313, 20314, 20315,
+    20316, 20317, 20318, 20319, 20320, 20321, 20322, 20323, 20324, 20324, 20324, 20325, 20326, 20327, 20328, 20329,
+    20330, 20331, 20332, 20333, 20334, 20335, 20335, 20336, 20336, 20337, 20337, 20338, 20339, 20340, 20340, 20341,
+    20342, 20356, 20370, 20384, 20398, 20412, 20426, 20440, 20454, 20468, 20482, 20496, 20510, 20524, 20538, 20552,
+    20566, 20580, 20594, 20608, 20622, 20636, 20650, 20664, 20678, 20692, 20706, 20720, 20734, 20748, 20762, 20776,
+    20790, 20804, 20818, 20832, 20846, 20860, 20874, 20888, 20902, 20916, 20930, 20944, 20958, 20972, 20986, 21000,
+    21014, 21028, 21042, 21056, 21070, 21084, 21098, 21112, 21126, 21140, 21154, 21168, 21182, 21196, 21210, 21224,
+    21238, 21239, 21240, 21241, 21242, 21243, 21244, 21245, 21246, 21247, 21248, 21249, 21250, 21251, 21252, 21253,
+    21254, 21255, 21256, 21257, 21258, 21259, 21260, 21261, 21262, 21263, 21264, 21265, 21266, 21267, 21268, 21269,
+    21270, 21271, 21272, 21273, 21274, 21275, 21276, 21277, 21278, 21279, 21280, 21281, 21282, 21283, 21284, 21285,
+    21286, 21287, 21288, 21289, 21290, 21291, 21292, 21293, 21294, 21295, 21296, 21297, 21298, 21299, 21300, 21301,
+    21302, 21303, 21304, 21305, 21306, 21307, 21308, 21309, 21310, 21311, 21312, 21313, 21314, 21315, 21316, 21317,
+    21318, 21319, 21320, 21321, 21322, 21323, 21324, 21325, 21326, 21327, 21328, 21329, 21330, 21331, 21332, 21333,
+    21334, 21335, 21336, 21337, 21338, 21339, 21340, 21341, 21342, 21343, 21344, 21345, 21346, 21347, 21348, 21349,
+    21350, 21351, 21352, 21353, 21354, 21355, 21356, 21357, 21358, 21359, 21360, 21361, 21362, 21363, 21364, 21365,
+    21366, 21367, 21368, 21369, 21370, 21371, 21372, 21373, 21374, 21375, 21376, 21377, 21378, 21379, 21380, 21381,
+    21382, 21383, 21384, 21385, 21386, 21387, 21388, 21389, 21390, 21391, 21392, 21393, 21394, 21395, 21396, 21397,
+    21398, 21399, 21400, 21401, 21402, 21403, 21404, 21405, 21406, 21407, 21408, 21409, 21410, 21411, 21412, 21413,
+    21414, 21415, 21416, 21417, 21418, 21419, 21420, 21421, 21422, 21423, 21424, 21425, 21426, 21427, 21428, 21429,
+    21430, 21431, 21432, 21433, 21434, 21435, 21436, 21437, 21438, 21439, 21440, 21441, 21442, 21443, 21444, 21445,
+    21446, 21447, 21448, 21449, 21450, 21451, 21452, 21453, 21454, 21455, 21456, 21457, 21458, 21459, 21460, 21461,
+    21462, 21463, 21464, 21465, 21466, 21467, 21468, 21469, 21470, 21471, 21472, 21473, 21474, 21475, 21476, 21477,
+    21478, 21479, 21480, 21481, 21482, 21483, 21484, 21485, 21486, 21487, 21488, 21489, 21490, 21491, 21492, 21493,
+    21494, 21495, 21496, 21497, 21498, 21499, 21500, 21501, 21502, 21503, 21504, 21505, 21506, 21507, 21508, 21509,
+    21510, 21511, 21512, 21513, 21514, 21515, 21516, 21517, 21518, 21519, 21520, 21521, 21522, 21523, 21524, 21525,
+    21526, 21527, 21528, 21529, 21530, 21531, 21532, 21533, 21534, 21535, 21536, 21537, 21538, 21539, 21540, 21541,
+    21542, 21543, 21544, 21545, 21546, 21547, 21548, 21549, 21550, 21551, 21552, 21553, 21554, 21555, 21556, 21557,
+    21558, 21559, 21560, 21561, 21562, 21563, 21564, 21565, 21566, 21567, 21568, 21569, 21570, 21571, 21572, 21573,
+    21574, 21575, 21576, 21577, 21578, 21579, 21580, 21581, 21582, 21583, 21584, 21585, 21586, 21587, 21588, 21589,
+    21590, 21591, 21592, 21593, 21594, 21595, 21596, 21597, 21598, 21599, 21600, 21601, 21602, 21603, 21604, 21605,
+    21606, 21607, 21608, 21609, 21610, 21611, 21612, 21613, 21614, 21615, 21616, 21617, 21618, 21619, 21620, 21621,
+    21622, 21623, 21624, 21625, 21626, 21627, 21628, 21629, 21630, 21631, 21632, 21633, 21634, 21635, 21636, 21637,
+    21638, 21639, 21640, 21641, 21642, 21643, 21644, 21645, 21646, 21647, 21648, 21649, 21650, 21651, 21652, 21653,
+    21654, 21655, 21656, 21657, 21658, 21659, 21660, 21661, 21662, 21663, 21664, 21665, 21666, 21667, 21668, 21669,
+    21670, 21671, 21672, 21673, 21674, 21675, 21676, 21677, 21678, 21679, 21680, 21681, 21682, 21683, 21684, 21685,
+    21686, 21687, 21688, 21689, 21690, 21691, 21692, 21693, 21694, 21695, 21696, 21697, 21698, 21699, 21700, 21701,
+    21702, 21703, 21704, 21705, 21706, 21707, 21708, 21709, 21710, 21711, 21712, 21713, 21714, 21715, 21716, 21717,
+    21718, 21719, 21720, 21721, 21722, 21723, 21724, 21725, 21726, 21727, 21728, 21729, 21730, 21731, 21732, 21733,
+    21734, 21735, 21736, 21737, 21738, 21739, 21740, 21741, 21742, 21743, 21744, 21745, 21746, 21747, 21748, 21749,
+    21750, 21751, 21752, 21753, 21754, 21755, 21756, 21757, 21758, 21759, 21760, 21761, 21762, 21763, 21764, 21765,
+    21766, 21767, 21768, 21769, 21770, 21771, 21772, 21773, 21774, 21775, 21776, 21777, 21778, 21779, 21780, 21781,
+    21782, 21783, 21784, 21785, 21786, 21787, 21788, 21789, 21790, 21791, 21792, 21793, 21794, 21795, 21796, 21797,
+    21798, 21799, 21800, 21801, 21802, 21803, 21804, 21805, 21806, 21807, 21808, 21809, 21810, 21811, 21812, 21813,
+    21814, 21815, 21816, 21817, 21818, 21819, 21820, 21821, 21822, 21823, 21824, 21825, 21826, 21827, 21828, 21829,
+    21830, 21831, 21832, 21833, 21834, 21835, 21836, 21837, 21838, 21839, 21840, 21841, 21842, 21843, 21844, 21845,
+    21846, 21847, 21848, 21849, 21850, 21851, 21852, 21853, 21854, 21855, 21856, 21857, 21858, 21859, 21860, 21861,
+    21862, 21863, 21864, 21865, 21866, 21867, 21868, 21869, 21870, 21871, 21872, 21873, 21874, 21875, 21876, 21877,
+    21878, 21879, 21880, 21881, 21882, 21883, 21884, 21885, 21886, 21887, 21888, 21889, 21890, 21891, 21892, 21893,
+    21894, 21895, 21896, 21897, 21898, 21899, 21900, 21901, 21902, 21903, 21904, 21905, 21906, 21907, 21908, 21909,
+    21910, 21911, 21912, 21913, 21914, 21915, 21916, 21917, 21918, 21919, 21920, 21921, 21922, 21923, 21924, 21925,
+    21926, 21927, 21928, 21929, 21930, 21931, 21932, 21933, 21934, 21935, 21936, 21937, 21938, 21939, 21940, 21941,
+    21942, 21943, 21944, 21945, 21946, 21947, 21948, 21949, 21950, 21951, 21952, 21953, 21954, 21955, 21956, 21957,
+    21958, 21959, 21960, 21961, 21962, 21963, 21964, 21965, 21966, 21967, 21968, 21969, 21970, 21971, 21972, 21973,
+    21974, 21975, 21976, 21977, 21978, 21979, 21980, 21981, 21982, 21983, 21984, 21985, 21986, 21987, 21988, 21989,
+    21990, 21991, 21992, 21993, 21994, 21995, 21996, 21997, 21998, 21999, 22000, 22001, 22002, 22003, 22004, 22005,
+    22006, 22007, 22008, 22009, 22010, 22011, 22012, 22013, 22014, 22015, 22016, 22017, 22018, 22019, 22020, 22021,
+    22022, 22023, 22024, 22025, 22026, 22027, 22028, 22029, 22030, 22031, 22032, 22033, 22034, 22035, 22036, 22037,
+    22038, 22039, 22040, 22041, 22042, 22043, 22044, 22045, 22046, 22047, 22048, 22049, 22050, 22051, 22052, 22053,
+    22054, 22055, 22056, 22057, 22058, 22059, 22060, 22061, 22062, 22063, 22064, 22065, 22066, 22067, 22068, 22069,
+    22070, 22071, 22072, 22073, 22074, 22075, 22076, 22077, 22078, 22079, 22080, 22081, 22082, 22083, 22084, 22085,
+    22086, 22087, 22088, 22089, 22090, 22091, 22092, 22093, 22094, 22095, 22096, 22097, 22098, 22099, 22100, 22101,
+    22102, 22103, 22104, 22105, 22106, 22107, 22108, 22109, 22110, 22111, 22112, 22113, 22114, 22115, 22116, 22117,
+    22118, 22119, 22120, 22121, 22122, 22123, 22124, 22125, 22126, 22127, 22128, 22129, 22130, 22131, 22132, 22133,
+    22134, 22139, 22145, 22151, 22156, 22161, 22166, 22172, 22177, 22183, 22188, 22193, 22198, 22203, 22208, 22213,
+    22218, 22222, 22227, 22232, 22237, 22242, 22247, 22252, 22257, 22263, 22268, 22273, 22278, 22283, 22288, 22293,
+    22298, 22303, 22308, 22313, 22318, 22323, 22328, 22333, 22338, 22343, 22348, 22353, 22358, 22363, 22368, 22373,
+    22378, 22383, 22388, 22393, 22398, 22403, 22408, 22413, 22418, 22423, 22428, 22433, 22438, 22443, 22448, 22453,
+    22458, 22471, 22484, 22497, 22510, 22523, 22536, 22549, 22562, 22575, 22588, 22601, 22614, 22627, 22640, 22653,
+    22666, 22677, 22688, 22699, 22710, 22721, 22732, 22743, 22754, 22765, 22776, 22787, 22798, 22809, 22820, 22831,
+    22842, 22856, 22870, 22881, 22892, 22905, 22918, 22929, 22940, 22951, 22962, 22973, 22984, 22995, 23006, 23017,
+    23028, 23041, 23054, 23067, 23080, 23093, 23106, 23119, 23132, 23145, 23158, 23171, 23184, 23197, 23210, 23223,
+    23236, 23236, 23236, 23236, 23236, 23236, 23236, 23236, 23236, 23236, 23236, 23236, 23236, 23236, 23236, 23236,
+    23236, 23236, 23236, 23236, 23236, 23236, 23236, 23236, 23236, 23236, 23236, 23236, 23236, 23236, 23236, 23236,
+    23236, 23236, 23236, 23236, 23236, 23236, 23236, 23236, 23236, 23236, 23236, 23236, 23236, 23236, 23236, 23236,
+    23236, 23236, 23236, 23236, 23236, 23236, 23236, 23236, 23236, 23236, 23236, 23236, 23236, 23236, 23236, 23236,
+    23236, 23236, 23236, 23236, 23236, 23236, 23236, 23236, 23236, 23236, 23236, 23236, 23236, 23236, 23236, 23236,
+    23236, 23236, 23236, 23236, 23236, 23236, 23236, 23236, 23236, 23236, 23236, 23236, 23236, 23236, 23236, 23236,
+    23236, 23236, 23236, 23236, 23236, 23236, 23236, 23236, 23236, 23236, 23236, 23236, 23236, 23236, 23236, 23236,
+    23236, 23236, 23236, 23236, 23236, 23236, 23236, 23236, 23236, 23236, 23236, 23236, 23236, 23236, 23236, 23236,
+    23236, 23237, 23238, 23239, 23240, 23241, 23242, 23243, 23244, 23245, 23246, 23247, 23248, 23249, 23250, 23251,
+    23252, 23253, 23254, 23255, 23256, 23257, 23258, 23259, 23260, 23261, 23262, 23263, 23264, 23265, 23266, 23267,
+    23268, 23269, 23270, 23271, 23272, 23273, 23274, 23275, 23276, 23277, 23278, 23279, 23280, 23281, 23282, 23283,
+    23284, 23285, 23286, 23287, 23288, 23289, 23290, 23291, 23292, 23293, 23294, 23295, 23296, 23297, 23298, 23299,
+    23300, 23301, 23302, 23303, 23304, 23305, 23306, 23307, 23308, 23309, 23310, 23311, 23312, 23313, 23314, 23315,
+    23316, 23317, 23318, 23319, 23320, 23321, 23322, 23323, 23324, 23325, 23326, 23327, 23328, 23329, 23330, 23331,
+    23332, 23333, 23334, 23335, 23336, 23337, 23338, 23339, 23340, 23341, 23342, 23343, 23344, 23345, 23346, 23347,
+    23348, 23349, 23350, 23351, 23352, 23353, 23354, 23355, 23356, 23357, 23358, 23359, 23360, 23361, 23362, 23363,
+    23364, 23365, 23366, 23367, 23368, 23369, 23370, 23371, 23372, 23373, 23374, 23375, 23376, 23377, 23378, 23379,
+    23380, 23381, 23382, 23383, 23384, 23385, 23386, 23387, 23388, 23389, 23390, 23391, 23392, 23393, 23394, 23395,
+    23396, 23397, 23398, 23399, 23400, 23401, 23402, 23403, 23404, 23405, 23406, 23407, 23408, 23409, 23410, 23411,
+    23412, 23413, 23414, 23415, 23416, 23417, 23418, 23419, 23420, 23421, 23422, 23423, 23424, 23425, 23426, 23427,
+    23428, 23429, 23430, 23431, 23432, 23433, 23434, 23435, 23436, 23437, 23438, 23439, 23440, 23441, 23442, 23443,
+    23444, 23445, 23446, 23447, 23448, 23449, 23450, 23451, 23452, 23453, 23454, 23455, 23456, 23457, 23458, 23459,
+    23460, 23461, 23462, 23463, 23464, 23465, 23466, 23467, 23468, 23469, 23470, 23471, 23472, 23473, 23474, 23475,
+    23476, 23477, 23478, 23479, 23480, 23481, 23482, 23483, 23484, 23485, 23486, 23487, 23488, 23489, 23490, 23491,
+    23492, 23493, 23494, 23495, 23496, 23497, 23498, 23499, 23500, 23501, 23502, 23503, 23504, 23505, 23506, 23507,
+    23508, 23509, 23510, 23511, 23512, 23513, 23514, 23515, 23516, 23517, 23518, 23519, 23520, 23521, 23522, 23523,
+    23524, 23525, 23526, 23527, 23528, 23529, 23530, 23531, 23532, 23533, 23534, 23535, 23536, 23537, 23538, 23539,
+    23540, 23541, 23542, 23543, 23544, 23545, 23546, 23547, 23548, 23549, 23550, 23551, 23552, 23553, 23554, 23555,
+    23556, 23557, 23558, 23559, 23560, 23561, 23562, 23563, 23564, 23565, 23566, 23567, 23568, 23569, 23570, 23571,
+    23572, 23573, 23574, 23575, 23576, 23577, 23578, 23579, 23580, 23581, 23582, 23583, 23584, 23585, 23586, 23587,
+    23588, 23589, 23590, 23591, 23592, 23593, 23594, 23595, 23596, 23597, 23598, 23599, 23600, 23601, 23602, 23603,
+    23604, 23605, 23606, 23607, 23608, 23609, 23610, 23611, 23612, 23613, 23614, 23615, 23616, 23617, 23618, 23619,
+    23620, 23621, 23622, 23623, 23624, 23625, 23626, 23627, 23628, 23629, 23630, 23631, 23632, 23633, 23634, 23635,
+    23636, 23637, 23638, 23639, 23640, 23641, 23642, 23643, 23644, 23645, 23646, 23647, 23648, 23649, 23650, 23651,
+    23652, 23653, 23654, 23655, 23656, 23657, 23658, 23659, 23660, 23661, 23662, 23663, 23664, 23665, 23666, 23667,
+    23668, 23669, 23670, 23671, 23672, 23673, 23674, 23675, 23676, 23677, 23678, 23679, 23680, 23681, 23682, 23683,
+    23684, 23685, 23686, 23687, 23688, 23689, 23690, 23691, 23692, 23693, 23694, 23695, 23696, 23697, 23698, 23699,
+    23700, 23701, 23702, 23703, 23704, 23705, 23706, 23707, 23708, 23709, 23710, 23711, 23712, 23713, 23714, 23715,
+    23716, 23717, 23718, 23719, 23720, 23721, 23722, 23723, 23724, 23725, 23726, 23727, 23728, 23729, 23730, 23731,
+    23732, 23733, 23734, 23735, 23736, 23737, 23738, 23739, 23740, 23741, 23742, 23743, 23744, 23745, 23746, 23747,
+    23748, 23748, 23748, 23748, 23748, 23748, 23748, 23748, 23748, 23748, 23748, 23748, 23748, 23748, 23748, 23748,
+    23748, 23748, 23748, 23748, 23748, 23748, 23748, 23748, 23748, 23748, 23748, 23748, 23748, 23748, 23748, 23748,
+    23748, 23748, 23748, 23748, 23748, 23748, 23748, 23748, 23748, 23748, 23748, 23748, 23748, 23748, 23748, 23748,
+    23748, 23748, 23748, 23748, 23748, 23748, 23748, 23748, 23748, 23748, 23748, 23748, 23748, 23748, 23748, 23748,
+    23748, 23748, 23748, 23748, 23748, 23748, 23748, 23748, 23748, 23748, 23748, 23748, 23748, 23748, 23748, 23748,
+    23748, 23748, 23748, 23748, 23748, 23748, 23748, 23748, 23748, 23748, 23748, 23748, 23748, 23748, 23748, 23748,
+    23748, 23748, 23748, 23748, 23748, 23748, 23748, 23748, 23748, 23748, 23748, 23748, 23748, 23748, 23748, 23748,
+    23748, 23748, 23748, 23748, 23748, 23748, 23748, 23748, 23748, 23748, 23748, 23748, 23748, 23748, 23748, 23748,
+    23748, 23748, 23748, 23748, 23748, 23748, 23748, 23748, 23748, 23748, 23748, 23748, 23748, 23748, 23748, 23748,
+    23748, 23748, 23748, 23748, 23748, 23748, 23748, 23748, 23748, 23748, 23748, 23748, 23748, 23748, 23748, 23748,
+    23748, 23748, 23748, 23748, 23748, 23748, 23748, 23748, 23748, 23748, 23748, 23748, 23748, 23748, 23748, 23748,
+    23748, 23748, 23748, 23748, 23748, 23748, 23748, 23748, 23748, 23748, 23748, 23748, 23748, 23748, 23748, 23748,
+    23748, 23748, 23748, 23748, 23748, 23748, 23748, 23748, 23748, 23748, 23748, 23748, 23748, 23748, 23748, 23748,
+    23748, 23748, 23748, 23748, 23748, 23748, 23748, 23748, 23748, 23748, 23748, 23748, 23748, 23748, 23748, 23748,
+    23748, 23748, 23748, 23748, 23748, 23748, 23748, 23748, 23748, 23748, 23748, 23748, 23748, 23748, 23748, 23748,
+    23748, 23748, 23748, 23748, 23748, 23748, 23748, 23748, 23748, 23748, 23748, 23748, 23748, 23748, 23748, 23748,
+    23748, 23749, 23750, 23751, 23752, 23753, 23754, 23755, 23756, 23757, 23758, 23759, 23760, 23761, 23762, 23763,
+    23764, 23765, 23766, 23767, 23768, 23769, 23770, 23771, 23772, 23773, 23774, 23775, 23776, 23777, 23778, 23779,
+    23780, 23781, 23782, 23783, 23784, 23785, 23786, 23787, 23788, 23789, 23790, 23791, 23792, 23793, 23794, 23795,
+    23796, 23797, 23798, 23799, 23800, 23801, 23802, 23803, 23804, 23805, 23806, 23807, 23808, 23809, 23810, 23811,
+    23812, 23813, 23814, 23815, 23816, 23817, 23818, 23819, 23820, 23821, 23822, 23823, 23824, 23825, 23826, 23827,
+    23828, 23829, 23830, 23831, 23832, 23833, 23834, 23835, 23836, 23837, 23838, 23839, 23840, 23841, 23842, 23843,
+    23844, 23845, 23846, 23847, 23848, 23849, 23850, 23851, 23852, 23853, 23854, 23855, 23856, 23857, 23858, 23859,
+    23860, 23861, 23862, 23863, 23864, 23865, 23866, 23867, 23868, 23869, 23870, 23871, 23872, 23873, 23874, 23875,
+    23876, 23877, 23878, 23879, 23880, 23881, 23882, 23883, 23884, 23885, 23886, 23887, 23888, 23889, 23890, 23891,
+    23892, 23893, 23894, 23895, 23896, 23897, 23898, 23899, 23900, 23901, 23902, 23903, 23904, 23905, 23906, 23907,
+    23908, 23909, 23910, 23911, 23912, 23913, 23914, 23915, 23916, 23917, 23918, 23919, 23920, 23921, 23922, 23923,
+    23924, 23925, 23926, 23927, 23928, 23929, 23930, 23931, 23932, 23933, 23934, 23935, 23936, 23937, 23938, 23939,
+    23940, 23941, 23942, 23943, 23944, 23945, 23946, 23947, 23948, 23949, 23950, 23951, 23952, 23953, 23954, 23955,
+    23956, 23957, 23958, 23959, 23960, 23961, 23962, 23963, 23964, 23965, 23966, 23967, 23968, 23969, 23970, 23971,
+    23972, 23973, 23974, 23975, 23976, 23977, 23978, 23979, 23980, 23981, 23982, 23983, 23984, 23985, 23986, 23987,
+    23988, 23989, 23990, 23991, 23992, 23993, 23994, 23995, 23996, 23997, 23998, 23999, 24000, 24001, 24002, 24003,
+    24004, 24005, 24006, 24007, 24008, 24009, 24010, 24011, 24012, 24013, 24014, 24015, 24016, 24017, 24018, 24019,
+    24020, 24021, 24022, 24023, 24024, 24025, 24026, 24027, 24028, 24029, 24030, 24031, 24032, 24033, 24034, 24035,
+    24036, 24037, 24038, 24039, 24040, 24041, 24042, 24043, 24044, 24045, 24046, 24047, 24048, 24049, 24050, 24051,
+    24052, 24053, 24054, 24055, 24056, 24057, 24058, 24059, 24060, 24061, 24062, 24063, 24064, 24065, 24066, 24067,
+    24068, 24069, 24070, 24071, 24072, 24073, 24074, 24075, 24076, 24077, 24078, 24079, 24080, 24081, 24082, 24083,
+    24084, 24085, 24086, 24087, 24088, 24089, 24090, 24091, 24092, 24093, 24094, 24095, 24096, 24097, 24098, 24099,
+    24100, 24101, 24102, 24103, 24104, 24105, 24106, 24107, 24108, 24109, 24110, 24111, 24112, 24113, 24114, 24115,
+    24116, 24117, 24118, 24119, 24120, 24121, 24122, 24123, 24124, 24125, 24126, 24127, 24128, 24129, 24130, 24131,
+    24132, 24133, 24134, 24135, 24136, 24137, 24138, 24139, 24140, 24141, 24142, 24143, 24144, 24145, 24146, 24147,
+    24148, 24149, 24150, 24151, 24152, 24153, 24154, 24155, 24156, 24157, 24158, 24159, 24160, 24161, 24162, 24163,
+    24164, 24165, 24166, 24167, 24168, 24169, 24170, 24171, 24172, 24173, 24174, 24175, 24176, 24177, 24178, 24179,
+    24180, 24181, 24182, 24183, 24184, 24185, 24186, 24187, 24188, 24189, 24190, 24191, 24192, 24193, 24194, 24195,
+    24196, 24197, 24198, 24199, 24200, 24201, 24202, 24203, 24204, 24205, 24206, 24207, 24208, 24209, 24210, 24211,
+    24212, 24213, 24214, 24215, 24216, 24217, 24218, 24219, 24220, 24221, 24222, 24223, 24224, 24225, 24226, 24227,
+    24228, 24229, 24230, 24231, 24232, 24233, 24234, 24235, 24236, 24237, 24238, 24239, 24240, 24241, 24242, 24243,
+    24244, 24245, 24246, 24247, 24248, 24249, 24250, 24251, 24252, 24253, 24254, 24255, 24256, 24257, 24258, 24259,
+    24260, 24261, 24262, 24263, 24264, 24265, 24266, 24267, 24268, 24269, 24270, 24271, 24272, 24273, 24274, 24275,
+    24276, 24277, 24278, 24279, 24280, 24281, 24282, 24283, 24284, 24285, 24286, 24287, 24288, 24289, 24290, 24291,
+    24292, 24293, 24294, 24295, 24296, 24297, 24298, 24299, 24300, 24301, 24302, 24303, 24304, 24305, 24306, 24307,
+    24308, 24309, 24310, 24311, 24312, 24313, 24314, 24315, 24316, 24317, 24318, 24319, 24320, 24321, 24322, 24323,
+    24324, 24325, 24326, 24327, 24328, 24329, 24330, 24331, 24332, 24333, 24334, 24335, 24336, 24337, 24338, 24339,
+    24340, 24341, 24342, 24343, 24344, 24345, 24346, 24347, 24348, 24349, 24350, 24351, 24352, 24353, 24354, 24355,
+    24356, 24357, 24358, 24359, 24360, 24361, 24362, 24363, 24364, 24365, 24366, 24367, 24368, 24369, 24370, 24371,
+    24372, 24373, 24374, 24375, 24376, 24377, 24378, 24379, 24380, 24381, 24382, 24383, 24384, 24385, 24386, 24387,
+    24388, 24389, 24390, 24391, 24392, 24393, 24394, 24395, 24396, 24397, 24398, 24399, 24400, 24401, 24402, 24403,
+    24404, 24405, 24406, 24407, 24408, 24409, 24410, 24411, 24412, 24413, 24414, 24415, 24416, 24417, 24418, 24419,
+    24420, 24421, 24422, 24423, 24424, 24425, 24426, 24427, 24428, 24429, 24430, 24431, 24432, 24433, 24434, 24435,
+    24436, 24437, 24438, 24439, 24440, 24441, 24442, 24443, 24444, 24445, 24446, 24447, 24448, 24449, 24450, 24451,
+    24452, 24453, 24454, 24455, 24456, 24457, 24458, 24459, 24460, 24461, 24462, 24463, 24464, 24465, 24466, 24467,
+    24468, 24469, 24470, 24471, 24472, 24473, 24474, 24475, 24476, 24477, 24478, 24479, 24480, 24481, 24482, 24483,
+    24484, 24485, 24486, 24487, 24488, 24489, 24490, 24491, 24492, 24493, 24494, 24495, 24496, 24497, 24498, 24499,
+    24500, 24501, 24502, 24503, 24504, 24505, 24506, 24507, 24508, 24509, 24510, 24511, 24512, 24513, 24514, 24515,
+    24516, 24517, 24518, 24519, 24520, 24521, 24522, 24523, 24524, 24525, 24526, 24527, 24528, 24529, 24530, 24531,
+    24532, 24533, 24534, 24535, 24536, 24537, 24538, 24539, 24540, 24541, 24542, 24543, 24544, 24545, 24546, 24547,
+    24548, 24549, 24550, 24551, 24552, 24553, 24554, 24555, 24556, 24557, 24558, 24559, 24560, 24561, 24562, 24563,
+    24564, 24565, 24566, 24567, 24568, 24569, 24570, 24571, 24572, 24573, 24574, 24575, 24576, 24577, 24578, 24579,
+    24580, 24581, 24582, 24583, 24584, 24585, 24586, 24587, 24588, 24589, 24590, 24591, 24592, 24593, 24594, 24595,
+    24596, 24597, 24598, 24599, 24600, 24601, 24602, 24603, 24604, 24605, 24606, 24607, 24608, 24609, 24610, 24611,
+    24612, 24613, 24614, 24615, 24616, 24617, 24618, 24619, 24620, 24621, 24622, 24623, 24624, 24625, 24626, 24627,
+    24628, 24629, 24630, 24631, 24632, 24633, 24634, 24635, 24636, 24637, 24638, 24639, 24640, 24641, 24642, 24643,
+    24644, 24645, 24646, 24647, 24648, 24649, 24650, 24651, 24652, 24653, 24654, 24655, 24656, 24657, 24658, 24659,
+    24660, 24661, 24662, 24663, 24664, 24665, 24666, 24667, 24668, 24669, 24670, 24671, 24672, 24673, 24674, 24675,
+    24676, 24677, 24678, 24679, 24680, 24681, 24682, 24683, 24684, 24685, 24686, 24687, 24688, 24689, 24690, 24691,
+    24692, 24693, 24694, 24695, 24696, 24697, 24698, 24699, 24700, 24701, 24702, 24703, 24704, 24705, 24706, 24707,
+    24708, 24710, 24712, 24714, 24716, 24718, 24720, 24722, 24724, 24726, 24728, 24730, 24732, 24734, 24736, 24738,
+    24740, 24742, 24744, 24746, 24748, 24750, 24752, 24754, 24756, 24758, 24760, 24762, 24764, 24766, 24768, 24770,
+    24772, 24774, 24776, 24778, 24780, 24782, 24784, 24786, 24788, 24790, 24792, 24794, 24796, 24798, 24800, 24802,
+    24804, 24806, 24808, 24810, 24812, 24814, 24816, 24818, 24820, 24822, 24824, 24826, 24828, 24830, 24832, 24834,
+    24836, 24837, 24838, 24839, 24840, 24841, 24842, 24843, 24844, 24845, 24846, 24847, 24848, 24849, 24850, 24851,
+    24852, 24853, 24854, 24855, 24856, 24857, 24858, 24859, 24860, 24861, 24862, 24863, 24864, 24865, 24866, 24867,
+    24868, 24869, 24870, 24871, 24872, 24873, 24874, 24875, 24876, 24877, 24878, 24879, 24880, 24881, 24882, 24883,
+    24884, 24885, 24886, 24887, 24888, 24889, 24890, 24891, 24892, 24893, 24894, 24895, 24896, 24897, 24898, 24899,
+    24900, 24901, 24902, 24903, 24904, 24905, 24906, 24907, 24908, 24909, 24910, 24911, 24912, 24913, 24914, 24915,
+    24916, 24917, 24918, 24919, 24920, 24921, 24922, 24923, 24924, 24925, 24926, 24927, 24928, 24929, 24930, 24931,
+    24932, 24933, 24934, 24935, 24936, 24937, 24938, 24939, 24940, 24941, 24942, 24943, 24944, 24945, 24946, 24947,
+    24948, 24949, 24950, 24951, 24952, 24953, 24954, 24955, 24956, 24957, 24958, 24959, 24960, 24961, 24962, 24963,
+    24964, 24964, 24964, 24964, 24964, 24964, 24964, 24964, 24964, 24964, 24964, 24964, 24964, 24964, 24964, 24964,
+    24964, 24964, 24964, 24964, 24964, 24964, 24964, 24964, 24964, 24964, 24964, 24964, 24964, 24964, 24964, 24964,
+    24964, 24964, 24964, 24964, 24964, 24964, 24964, 24964, 24964, 24964, 24964, 24964, 24964, 24964, 24964, 24964,
+    24964, 24964, 24964, 24964, 24964, 24964, 24964, 24964, 24964, 24964, 24964, 24964, 24964, 24964, 24964, 24964,
+    24964, 24964, 24964, 24964, 24964, 24964, 24964, 24964, 24964, 24964, 24964, 24964, 24964, 24964, 24964, 24964,
+    24964, 24964, 24964, 24964, 24964, 24964, 24964, 24964, 24964, 24964, 24964, 24964, 24964, 24964, 24964, 24964,
+    24964, 24964, 24964, 24964, 24964, 24964, 24964, 24964, 24964, 24964, 24964, 24964, 24964, 24964, 24964, 24964,
+    24964, 24964, 24964, 24964, 24964, 24964, 24964, 24964, 24964, 24964, 24964, 24964, 24964, 24964, 24964, 24964,
+    24964, 24965, 24966, 24967, 24968, 24969, 24970, 24971, 24972, 24973, 24974, 24975, 24976, 24977, 24978, 24979,
+    24980, 24981, 24982, 24983, 24984, 24985, 24986, 24987, 24988, 24989, 24990, 24991, 24992, 24993, 24994, 24995,
+    24996, 24997, 24998, 24999, 25000, 25001, 25002, 25003, 25004, 25005, 25006, 25007, 25008, 25009, 25010, 25011,
+    25012, 25013, 25014, 25015, 25016, 25017, 25018, 25019, 25020, 25021, 25022, 25023, 25024, 25025, 25026, 25027,
+    25028, 25029, 25030, 25031, 25032, 25033, 25034, 25035, 25036, 25037, 25038, 25039, 25040, 25041, 25042, 25043,
+    25044, 25045, 25046, 25047, 25048, 25049, 25050, 25051, 25052, 25053, 25054, 25055, 25056, 25057, 25058, 25059,
+    25060, 25061, 25062, 25063, 25064, 25065, 25066, 25067, 25068, 25069, 25070, 25071, 25072, 25073, 25074, 25075,
+    25076, 25077, 25078, 25079, 25080, 25081, 25082, 25083, 25084, 25085, 25086, 25087, 25088, 25089, 25090, 25091,
+    25092, 25092, 25092, 25092, 25092, 25092, 25092, 25092, 25092, 25092, 25092, 25092, 25092, 25092, 25092, 25092,
+    25092, 25092, 25092, 25092, 25092, 25092, 25092, 25092, 25092, 25092, 25092, 25092, 25092, 25092, 25092, 25092,
+    25092, 25092, 25092, 25092, 25092, 25092, 25092, 25092, 25092, 25092, 25092, 25092, 25092, 25092, 25092, 25092,
+    25092, 25092, 25092, 25092, 25092, 25092, 25092, 25092, 25092, 25092, 25092, 25092, 25092, 25092, 25092, 25092,
+    25092, 25093, 25094, 25095, 25096, 25097, 25098, 25099, 25100, 25101, 25102, 25103, 25104, 25105, 25106, 25107,
+    25108, 25109, 25110, 25111, 25112, 25113, 25114, 25115, 25116, 25117, 25118, 25119, 25120, 25121, 25122, 25123,
+    25124, 25125, 25126, 25127, 25128, 25129, 25130, 25131, 25132, 25133, 25134, 25135, 25136, 25137, 25138, 25139,
+    25140, 25141, 25142, 25143, 25144, 25145, 25146, 25147, 25148, 25149, 25150, 25151, 25152, 25153, 25154, 25155,
+    25156, 25157, 25158, 25159, 25160, 25161, 25162, 25163, 25164, 25165, 25166, 25167, 25168, 25169, 25170, 25171,
+    25172, 25173, 25174, 25175, 25176, 25177, 25178, 25179, 25180, 25181, 25182, 25183, 25184, 25185, 25186, 25187,
+    25188, 25189, 25190, 25191, 25192, 25193, 25194, 25195, 25196, 25197, 25198, 25199, 25200, 25201, 25202, 25203,
+    25204, 25205, 25206, 25207, 25208, 25209, 25210, 25211, 25212, 25213, 25214, 25215, 25216, 25217, 25218, 25219,
+    25220, 25221, 25222, 25223, 25224, 25225, 25226, 25227, 25228, 25229, 25230, 25231, 25232, 25233, 25234, 25235,
+    25236, 25237, 25238, 25239, 25240, 25241, 25242, 25243, 25244, 25245, 25246, 25247, 25248, 25249, 25250, 25251,
+    25252, 25253, 25254, 25255, 25256, 25257, 25258, 25259, 25260, 25261, 25262, 25263, 25264, 25265, 25266, 25267,
+    25268, 25269, 25270, 25271, 25272, 25273, 25274, 25275, 25276, 25277, 25278, 25279, 25280, 25281, 25282, 25283,
+    25284, 25284, 25284, 25284, 25284, 25284, 25284, 25284, 25284, 25284, 25284, 25284, 25284, 25284, 25284, 25284,
+    25284, 25284, 25284, 25284, 25284, 25284, 25284, 25284, 25284, 25284, 25284, 25284, 25284, 25284, 25284, 25284,
+    25284, 25284, 25284, 25284, 25284, 25284, 25284, 25284, 25284, 25284, 25284, 25284, 25284, 25284, 25284, 25284,
+    25284, 25284, 25284, 25284, 25284, 25284, 25284, 25284, 25284, 25284, 25284, 25284, 25284, 25284, 25284, 25284,
+    25284, 25284, 25284, 25284, 25284, 25284, 25284, 25284, 25284, 25284, 25284, 25284, 25284, 25284, 25284, 25284,
+    25284, 25284, 25284, 25284, 25284, 25284, 25284, 25284, 25284, 25284, 25284, 25284, 25284, 25284, 25284, 25284,
+    25284, 25284, 25284, 25284, 25284, 25284, 25284, 25284, 25284, 25284, 25284, 25284, 25284, 25284, 25284, 25284,
+    25284, 25284, 25284, 25284, 25284, 25284, 25284, 25284, 25284, 25284, 25284, 25284, 25284, 25284, 25284, 25284,
+    25284, 25285, 25286, 25287, 25288, 25289, 25290, 25291, 25292, 25293, 25294, 25295, 25296, 25297, 25298, 25299,
+    25300, 25301, 25302, 25303, 25304, 25305, 25306, 25307, 25308, 25309, 25310, 25311, 25312, 25313, 25314, 25315,
+    25316, 25317, 25318, 25319, 25320, 25321, 25322, 25323, 25324, 25325, 25326, 25327, 25328, 25329, 25330, 25331,
+    25332, 25333, 25334, 25335, 25336, 25337, 25338, 25339, 25340, 25341, 25342, 25343, 25344, 25345, 25346, 25347,
+    25348, 25349, 25350, 25351, 25352, 25353, 25354, 25355, 25356, 25357, 25358, 25359, 25360, 25361, 25362, 25363,
+    25364, 25365, 25366, 25367, 25368, 25369, 25370, 25371, 25372, 25373, 25374, 25375, 25376, 25377, 25378, 25379,
+    25380, 25381, 25382, 25383, 25384, 25385, 25386, 25387, 25388, 25389, 25390, 25391, 25392, 25393, 25394, 25395,
+    25396, 25397, 25398, 25399, 25400, 25401, 25402, 25403, 25404, 25405, 25406, 25407, 25408, 25409, 25410, 25411,
+    25412, 25412, 25412, 25412, 25412, 25412, 25412, 25412, 25412, 25412, 25412, 25412, 25412, 25412, 25412, 25412,
+    25412, 25412, 25412, 25412, 25412, 25412, 25412, 25412, 25412, 25412, 25412, 25412, 25412, 25412, 25412, 25412,
+    25412, 25412, 25412, 25412, 25412, 25412, 25412, 25412, 25412, 25412, 25412, 25412, 25412, 25412, 25412, 25412,
+    25412, 25412, 25412, 25412, 25412, 25412, 25412, 25412, 25412, 25412, 25412, 25412, 25412, 25412, 25412, 25412,
+    25412, 25413, 25414, 25415, 25416, 25417, 25418, 25419, 25420, 25421, 25422, 25423, 25424, 25425, 25426, 25427,
+    25428, 25429, 25430, 25431, 25432, 25433, 25434, 25435, 25436, 25437, 25438, 25439, 25440, 25441, 25442, 25443,
+    25444, 25445, 25446, 25447, 25448, 25449, 25450, 25451, 25452, 25453, 25454, 25455, 25456, 25457, 25458, 25459,
+    25460, 25461, 25462, 25463, 25464, 25465, 25466, 25467, 25468, 25469, 25470, 25471, 25472, 25473, 25474, 25475,
+    25476,
 ]
 
 /// the rows to try, the first that matches wins
-pub const TRY: [u16; 20290] = [
+pub const TRY: [u16; 25476] = [
     4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19,
     20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35,
     32, 33, 34, 35, 32, 33, 34, 35, 32, 33, 34, 35, 32, 33, 34, 35,
@@ -2747,11 +3062,335 @@ pub const TRY: [u16; 20290] = [
     636, 636, 636, 636, 636, 636, 636, 636, 636, 636, 636, 636, 636, 636, 636, 636,
     636, 636, 636, 636, 636, 636, 636, 636, 636, 636, 636, 636, 636, 636, 636, 636,
     636, 636, 636, 636, 636, 636, 636, 636, 636, 636, 636, 636, 636, 636, 636, 636,
-    636, 636,
+    636, 636, 737, 738, 739, 740, 741, 742, 743, 744, 745, 746, 782, 747, 748, 749,
+    750, 769, 770, 771, 751, 752, 753, 754, 778, 779, 780, 781, 755, 756, 757, 758,
+    759, 760, 761, 762, 763, 764, 765, 766, 767, 768, 783, 784, 785, 786, 787, 788,
+    772, 773, 774, 775, 776, 777, 789, 790, 791, 792, 793, 794, 795, 796, 797, 798,
+    799, 800, 801, 802, 789, 790, 791, 792, 793, 794, 795, 796, 797, 798, 799, 800,
+    801, 802, 789, 790, 791, 792, 793, 794, 795, 796, 797, 798, 799, 800, 801, 802,
+    789, 790, 791, 792, 793, 794, 795, 796, 797, 798, 799, 800, 801, 802, 789, 790,
+    791, 792, 793, 794, 795, 796, 797, 798, 799, 800, 801, 802, 789, 790, 791, 792,
+    793, 794, 795, 796, 797, 798, 799, 800, 801, 802, 789, 790, 791, 792, 793, 794,
+    795, 796, 797, 798, 799, 800, 801, 802, 789, 790, 791, 792, 793, 794, 795, 796,
+    797, 798, 799, 800, 801, 802, 789, 790, 791, 792, 793, 794, 795, 796, 797, 798,
+    799, 800, 801, 802, 789, 790, 791, 792, 793, 794, 795, 796, 797, 798, 799, 800,
+    801, 802, 789, 790, 791, 792, 793, 794, 795, 796, 797, 798, 799, 800, 801, 802,
+    789, 790, 791, 792, 793, 794, 795, 796, 797, 798, 799, 800, 801, 802, 789, 790,
+    791, 792, 793, 794, 795, 796, 797, 798, 799, 800, 801, 802, 789, 790, 791, 792,
+    793, 794, 795, 796, 797, 798, 799, 800, 801, 802, 789, 790, 791, 792, 793, 794,
+    795, 796, 797, 798, 799, 800, 801, 802, 789, 790, 791, 792, 793, 794, 795, 796,
+    797, 798, 799, 800, 801, 802, 789, 790, 791, 792, 793, 794, 795, 796, 797, 798,
+    799, 800, 801, 802, 789, 790, 791, 792, 793, 794, 795, 796, 797, 798, 799, 800,
+    801, 802, 789, 790, 791, 792, 793, 794, 795, 796, 797, 798, 799, 800, 801, 802,
+    789, 790, 791, 792, 793, 794, 795, 796, 797, 798, 799, 800, 801, 802, 789, 790,
+    791, 792, 793, 794, 795, 796, 797, 798, 799, 800, 801, 802, 789, 790, 791, 792,
+    793, 794, 795, 796, 797, 798, 799, 800, 801, 802, 789, 790, 791, 792, 793, 794,
+    795, 796, 797, 798, 799, 800, 801, 802, 789, 790, 791, 792, 793, 794, 795, 796,
+    797, 798, 799, 800, 801, 802, 789, 790, 791, 792, 793, 794, 795, 796, 797, 798,
+    799, 800, 801, 802, 789, 790, 791, 792, 793, 794, 795, 796, 797, 798, 799, 800,
+    801, 802, 789, 790, 791, 792, 793, 794, 795, 796, 797, 798, 799, 800, 801, 802,
+    789, 790, 791, 792, 793, 794, 795, 796, 797, 798, 799, 800, 801, 802, 789, 790,
+    791, 792, 793, 794, 795, 796, 797, 798, 799, 800, 801, 802, 789, 790, 791, 792,
+    793, 794, 795, 796, 797, 798, 799, 800, 801, 802, 789, 790, 791, 792, 793, 794,
+    795, 796, 797, 798, 799, 800, 801, 802, 789, 790, 791, 792, 793, 794, 795, 796,
+    797, 798, 799, 800, 801, 802, 789, 790, 791, 792, 793, 794, 795, 796, 797, 798,
+    799, 800, 801, 802, 789, 790, 791, 792, 793, 794, 795, 796, 797, 798, 799, 800,
+    801, 802, 789, 790, 791, 792, 793, 794, 795, 796, 797, 798, 799, 800, 801, 802,
+    789, 790, 791, 792, 793, 794, 795, 796, 797, 798, 799, 800, 801, 802, 789, 790,
+    791, 792, 793, 794, 795, 796, 797, 798, 799, 800, 801, 802, 789, 790, 791, 792,
+    793, 794, 795, 796, 797, 798, 799, 800, 801, 802, 789, 790, 791, 792, 793, 794,
+    795, 796, 797, 798, 799, 800, 801, 802, 789, 790, 791, 792, 793, 794, 795, 796,
+    797, 798, 799, 800, 801, 802, 789, 790, 791, 792, 793, 794, 795, 796, 797, 798,
+    799, 800, 801, 802, 789, 790, 791, 792, 793, 794, 795, 796, 797, 798, 799, 800,
+    801, 802, 789, 790, 791, 792, 793, 794, 795, 796, 797, 798, 799, 800, 801, 802,
+    789, 790, 791, 792, 793, 794, 795, 796, 797, 798, 799, 800, 801, 802, 789, 790,
+    791, 792, 793, 794, 795, 796, 797, 798, 799, 800, 801, 802, 789, 790, 791, 792,
+    793, 794, 795, 796, 797, 798, 799, 800, 801, 802, 789, 790, 791, 792, 793, 794,
+    795, 796, 797, 798, 799, 800, 801, 802, 789, 790, 791, 792, 793, 794, 795, 796,
+    797, 798, 799, 800, 801, 802, 789, 790, 791, 792, 793, 794, 795, 796, 797, 798,
+    799, 800, 801, 802, 789, 790, 791, 792, 793, 794, 795, 796, 797, 798, 799, 800,
+    801, 802, 789, 790, 791, 792, 793, 794, 795, 796, 797, 798, 799, 800, 801, 802,
+    789, 790, 791, 792, 793, 794, 795, 796, 797, 798, 799, 800, 801, 802, 789, 790,
+    791, 792, 793, 794, 795, 796, 797, 798, 799, 800, 801, 802, 789, 790, 791, 792,
+    793, 794, 795, 796, 797, 798, 799, 800, 801, 802, 789, 790, 791, 792, 793, 794,
+    795, 796, 797, 798, 799, 800, 801, 802, 789, 790, 791, 792, 793, 794, 795, 796,
+    797, 798, 799, 800, 801, 802, 789, 790, 791, 792, 793, 794, 795, 796, 797, 798,
+    799, 800, 801, 802, 789, 790, 791, 792, 793, 794, 795, 796, 797, 798, 799, 800,
+    801, 802, 789, 790, 791, 792, 793, 794, 795, 796, 797, 798, 799, 800, 801, 802,
+    789, 790, 791, 792, 793, 794, 795, 796, 797, 798, 799, 800, 801, 802, 789, 790,
+    791, 792, 793, 794, 795, 796, 797, 798, 799, 800, 801, 802, 789, 790, 791, 792,
+    793, 794, 795, 796, 797, 798, 799, 800, 801, 802, 789, 790, 791, 792, 793, 794,
+    795, 796, 797, 798, 799, 800, 801, 802, 789, 790, 791, 792, 793, 794, 795, 796,
+    797, 798, 799, 800, 801, 802, 805, 805, 805, 805, 805, 805, 805, 805, 805, 805,
+    805, 805, 805, 805, 805, 805, 805, 805, 805, 805, 805, 805, 805, 805, 805, 805,
+    805, 805, 805, 805, 805, 805, 805, 805, 805, 805, 805, 805, 805, 805, 805, 805,
+    805, 805, 805, 805, 805, 805, 805, 805, 805, 805, 805, 805, 805, 805, 805, 805,
+    805, 805, 805, 805, 805, 805, 806, 806, 806, 806, 806, 806, 806, 806, 806, 806,
+    806, 806, 806, 806, 806, 806, 806, 806, 806, 806, 806, 806, 806, 806, 806, 806,
+    806, 806, 806, 806, 806, 806, 806, 806, 806, 806, 806, 806, 806, 806, 806, 806,
+    806, 806, 806, 806, 806, 806, 806, 806, 806, 806, 806, 806, 806, 806, 806, 806,
+    806, 806, 806, 806, 806, 806, 807, 807, 807, 807, 807, 807, 807, 807, 807, 807,
+    807, 807, 807, 807, 807, 807, 807, 807, 807, 807, 807, 807, 807, 807, 807, 807,
+    807, 807, 807, 807, 807, 807, 807, 807, 807, 807, 807, 807, 807, 807, 807, 807,
+    807, 807, 807, 807, 807, 807, 807, 807, 807, 807, 807, 807, 807, 807, 807, 807,
+    807, 807, 807, 807, 807, 807, 808, 808, 808, 808, 808, 808, 808, 808, 808, 808,
+    808, 808, 808, 808, 808, 808, 808, 808, 808, 808, 808, 808, 808, 808, 808, 808,
+    808, 808, 808, 808, 808, 808, 808, 808, 808, 808, 808, 808, 808, 808, 808, 808,
+    808, 808, 808, 808, 808, 808, 808, 808, 808, 808, 808, 808, 808, 808, 808, 808,
+    808, 808, 808, 808, 808, 808, 809, 809, 809, 809, 809, 809, 809, 809, 809, 809,
+    809, 809, 809, 809, 809, 809, 809, 809, 809, 809, 809, 809, 809, 809, 809, 809,
+    809, 809, 809, 809, 809, 809, 809, 809, 809, 809, 809, 809, 809, 809, 809, 809,
+    809, 809, 809, 809, 809, 809, 809, 809, 809, 809, 809, 809, 809, 809, 809, 809,
+    809, 809, 809, 809, 809, 809, 810, 810, 810, 810, 810, 810, 810, 810, 810, 810,
+    810, 810, 810, 810, 810, 810, 810, 810, 810, 810, 810, 810, 810, 810, 810, 810,
+    810, 810, 810, 810, 810, 810, 810, 810, 810, 810, 810, 810, 810, 810, 810, 810,
+    810, 810, 810, 810, 810, 810, 810, 810, 810, 810, 810, 810, 810, 810, 810, 810,
+    810, 810, 810, 810, 810, 810, 811, 811, 811, 811, 811, 811, 811, 811, 811, 811,
+    811, 811, 811, 811, 811, 811, 811, 811, 811, 811, 811, 811, 811, 811, 811, 811,
+    811, 811, 811, 811, 811, 811, 811, 811, 811, 811, 811, 811, 811, 811, 811, 811,
+    811, 811, 811, 811, 811, 811, 811, 811, 811, 811, 811, 811, 811, 811, 811, 811,
+    811, 811, 811, 811, 811, 811, 812, 812, 812, 812, 812, 812, 812, 812, 812, 812,
+    812, 812, 812, 812, 812, 812, 812, 812, 812, 812, 812, 812, 812, 812, 812, 812,
+    812, 812, 812, 812, 812, 812, 812, 812, 812, 812, 812, 812, 812, 812, 812, 812,
+    812, 812, 812, 812, 812, 812, 812, 812, 812, 812, 812, 812, 812, 812, 812, 812,
+    812, 812, 812, 812, 812, 812, 813, 813, 813, 813, 813, 813, 813, 813, 813, 813,
+    813, 813, 813, 813, 813, 813, 813, 813, 813, 813, 813, 813, 813, 813, 813, 813,
+    813, 813, 813, 813, 813, 813, 813, 813, 813, 813, 813, 813, 813, 813, 813, 813,
+    813, 813, 813, 813, 813, 813, 813, 813, 813, 813, 813, 813, 813, 813, 813, 813,
+    813, 813, 813, 813, 813, 813, 814, 814, 814, 814, 814, 814, 814, 814, 814, 814,
+    814, 814, 814, 814, 814, 814, 814, 814, 814, 814, 814, 814, 814, 814, 814, 814,
+    814, 814, 814, 814, 814, 814, 814, 814, 814, 814, 814, 814, 814, 814, 814, 814,
+    814, 814, 814, 814, 814, 814, 814, 814, 814, 814, 814, 814, 814, 814, 814, 814,
+    814, 814, 814, 814, 814, 814, 815, 815, 815, 815, 815, 815, 815, 815, 815, 815,
+    815, 815, 815, 815, 815, 815, 815, 815, 815, 815, 815, 815, 815, 815, 815, 815,
+    815, 815, 815, 815, 815, 815, 815, 815, 815, 815, 815, 815, 815, 815, 815, 815,
+    815, 815, 815, 815, 815, 815, 815, 815, 815, 815, 815, 815, 815, 815, 815, 815,
+    815, 815, 815, 815, 815, 815, 816, 816, 816, 816, 816, 816, 816, 816, 816, 816,
+    816, 816, 816, 816, 816, 816, 816, 816, 816, 816, 816, 816, 816, 816, 816, 816,
+    816, 816, 816, 816, 816, 816, 816, 816, 816, 816, 816, 816, 816, 816, 816, 816,
+    816, 816, 816, 816, 816, 816, 816, 816, 816, 816, 816, 816, 816, 816, 816, 816,
+    816, 816, 816, 816, 816, 816, 817, 817, 817, 817, 817, 817, 817, 817, 817, 817,
+    817, 817, 817, 817, 817, 817, 817, 817, 817, 817, 817, 817, 817, 817, 817, 817,
+    817, 817, 817, 817, 817, 817, 817, 817, 817, 817, 817, 817, 817, 817, 817, 817,
+    817, 817, 817, 817, 817, 817, 817, 817, 817, 817, 817, 817, 817, 817, 817, 817,
+    817, 817, 817, 817, 817, 817, 818, 818, 818, 818, 818, 818, 818, 818, 818, 818,
+    818, 818, 818, 818, 818, 818, 818, 818, 818, 818, 818, 818, 818, 818, 818, 818,
+    818, 818, 818, 818, 818, 818, 818, 818, 818, 818, 818, 818, 818, 818, 818, 818,
+    818, 818, 818, 818, 818, 818, 818, 818, 818, 818, 818, 818, 818, 818, 818, 818,
+    818, 818, 818, 818, 818, 818, 729, 730, 731, 732, 735, 722, 729, 730, 731, 732,
+    735, 723, 729, 730, 731, 732, 735, 729, 730, 731, 732, 735, 729, 730, 731, 732,
+    735, 729, 730, 731, 732, 735, 724, 729, 730, 731, 732, 735, 729, 730, 731, 732,
+    735, 725, 729, 730, 731, 732, 735, 729, 730, 731, 732, 735, 729, 730, 731, 732,
+    735, 729, 730, 731, 732, 735, 729, 730, 731, 732, 735, 729, 730, 731, 732, 735,
+    729, 730, 731, 732, 735, 729, 730, 731, 732, 735, 729, 730, 731, 732, 727, 729,
+    730, 731, 732, 728, 729, 730, 731, 732, 728, 729, 730, 731, 732, 729, 730, 731,
+    732, 733, 729, 730, 731, 732, 733, 729, 730, 731, 732, 733, 729, 730, 731, 732,
+    733, 726, 729, 730, 731, 732, 734, 729, 730, 731, 732, 734, 729, 730, 731, 732,
+    734, 729, 730, 731, 732, 734, 729, 730, 731, 732, 734, 729, 730, 731, 732, 734,
+    729, 730, 731, 732, 734, 729, 730, 731, 732, 734, 729, 730, 731, 732, 736, 729,
+    730, 731, 732, 736, 729, 730, 731, 732, 736, 729, 730, 731, 732, 736, 729, 730,
+    731, 732, 736, 729, 730, 731, 732, 736, 729, 730, 731, 732, 736, 729, 730, 731,
+    732, 736, 729, 730, 731, 732, 736, 729, 730, 731, 732, 736, 729, 730, 731, 732,
+    736, 729, 730, 731, 732, 736, 729, 730, 731, 732, 736, 729, 730, 731, 732, 736,
+    729, 730, 731, 732, 736, 729, 730, 731, 732, 736, 729, 730, 731, 732, 736, 729,
+    730, 731, 732, 736, 729, 730, 731, 732, 736, 729, 730, 731, 732, 736, 729, 730,
+    731, 732, 736, 729, 730, 731, 732, 736, 729, 730, 731, 732, 736, 729, 730, 731,
+    732, 736, 729, 730, 731, 732, 736, 729, 730, 731, 732, 736, 729, 730, 731, 732,
+    736, 729, 730, 731, 732, 736, 729, 730, 731, 732, 736, 729, 730, 731, 732, 736,
+    729, 730, 731, 732, 736, 729, 730, 731, 732, 736, 637, 669, 711, 712, 713, 714,
+    715, 716, 717, 718, 719, 720, 721, 638, 670, 711, 712, 713, 714, 715, 716, 717,
+    718, 719, 720, 721, 639, 671, 711, 712, 713, 714, 715, 716, 717, 718, 719, 720,
+    721, 640, 672, 711, 712, 713, 714, 715, 716, 717, 718, 719, 720, 721, 641, 673,
+    711, 712, 713, 714, 715, 716, 717, 718, 719, 720, 721, 642, 674, 711, 712, 713,
+    714, 715, 716, 717, 718, 719, 720, 721, 643, 675, 711, 712, 713, 714, 715, 716,
+    717, 718, 719, 720, 721, 644, 676, 711, 712, 713, 714, 715, 716, 717, 718, 719,
+    720, 721, 645, 677, 711, 712, 713, 714, 715, 716, 717, 718, 719, 720, 721, 646,
+    678, 711, 712, 713, 714, 715, 716, 717, 718, 719, 720, 721, 647, 679, 711, 712,
+    713, 714, 715, 716, 717, 718, 719, 720, 721, 648, 680, 711, 712, 713, 714, 715,
+    716, 717, 718, 719, 720, 721, 649, 681, 711, 712, 713, 714, 715, 716, 717, 718,
+    719, 720, 721, 650, 682, 711, 712, 713, 714, 715, 716, 717, 718, 719, 720, 721,
+    651, 683, 711, 712, 713, 714, 715, 716, 717, 718, 719, 720, 721, 652, 684, 711,
+    712, 713, 714, 715, 716, 717, 718, 719, 720, 721, 711, 712, 713, 714, 715, 716,
+    717, 718, 719, 720, 721, 711, 712, 713, 714, 715, 716, 717, 718, 719, 720, 721,
+    711, 712, 713, 714, 715, 716, 717, 718, 719, 720, 721, 711, 712, 713, 714, 715,
+    716, 717, 718, 719, 720, 721, 711, 712, 713, 714, 715, 716, 717, 718, 719, 720,
+    721, 711, 712, 713, 714, 715, 716, 717, 718, 719, 720, 721, 711, 712, 713, 714,
+    715, 716, 717, 718, 719, 720, 721, 711, 712, 713, 714, 715, 716, 717, 718, 719,
+    720, 721, 711, 712, 713, 714, 715, 716, 717, 718, 719, 720, 721, 711, 712, 713,
+    714, 715, 716, 717, 718, 719, 720, 721, 711, 712, 713, 714, 715, 716, 717, 718,
+    719, 720, 721, 711, 712, 713, 714, 715, 716, 717, 718, 719, 720, 721, 711, 712,
+    713, 714, 715, 716, 717, 718, 719, 720, 721, 711, 712, 713, 714, 715, 716, 717,
+    718, 719, 720, 721, 711, 712, 713, 714, 715, 716, 717, 718, 719, 720, 721, 711,
+    712, 713, 714, 715, 716, 717, 718, 719, 720, 721, 701, 702, 703, 711, 712, 713,
+    714, 715, 716, 717, 718, 719, 720, 721, 704, 705, 706, 711, 712, 713, 714, 715,
+    716, 717, 718, 719, 720, 721, 711, 712, 713, 714, 715, 716, 717, 718, 719, 720,
+    721, 711, 712, 713, 714, 715, 716, 717, 718, 719, 720, 721, 707, 708, 711, 712,
+    713, 714, 715, 716, 717, 718, 719, 720, 721, 709, 710, 711, 712, 713, 714, 715,
+    716, 717, 718, 719, 720, 721, 711, 712, 713, 714, 715, 716, 717, 718, 719, 720,
+    721, 711, 712, 713, 714, 715, 716, 717, 718, 719, 720, 721, 711, 712, 713, 714,
+    715, 716, 717, 718, 719, 720, 721, 711, 712, 713, 714, 715, 716, 717, 718, 719,
+    720, 721, 711, 712, 713, 714, 715, 716, 717, 718, 719, 720, 721, 711, 712, 713,
+    714, 715, 716, 717, 718, 719, 720, 721, 711, 712, 713, 714, 715, 716, 717, 718,
+    719, 720, 721, 711, 712, 713, 714, 715, 716, 717, 718, 719, 720, 721, 711, 712,
+    713, 714, 715, 716, 717, 718, 719, 720, 721, 711, 712, 713, 714, 715, 716, 717,
+    718, 719, 720, 721, 653, 685, 711, 712, 713, 714, 715, 716, 717, 718, 719, 720,
+    721, 654, 686, 711, 712, 713, 714, 715, 716, 717, 718, 719, 720, 721, 655, 687,
+    711, 712, 713, 714, 715, 716, 717, 718, 719, 720, 721, 656, 688, 711, 712, 713,
+    714, 715, 716, 717, 718, 719, 720, 721, 657, 689, 711, 712, 713, 714, 715, 716,
+    717, 718, 719, 720, 721, 658, 690, 711, 712, 713, 714, 715, 716, 717, 718, 719,
+    720, 721, 659, 691, 711, 712, 713, 714, 715, 716, 717, 718, 719, 720, 721, 660,
+    692, 711, 712, 713, 714, 715, 716, 717, 718, 719, 720, 721, 661, 693, 711, 712,
+    713, 714, 715, 716, 717, 718, 719, 720, 721, 662, 694, 711, 712, 713, 714, 715,
+    716, 717, 718, 719, 720, 721, 663, 695, 711, 712, 713, 714, 715, 716, 717, 718,
+    719, 720, 721, 664, 696, 711, 712, 713, 714, 715, 716, 717, 718, 719, 720, 721,
+    665, 697, 711, 712, 713, 714, 715, 716, 717, 718, 719, 720, 721, 666, 698, 711,
+    712, 713, 714, 715, 716, 717, 718, 719, 720, 721, 667, 699, 711, 712, 713, 714,
+    715, 716, 717, 718, 719, 720, 721, 668, 700, 711, 712, 713, 714, 715, 716, 717,
+    718, 719, 720, 721, 844, 844, 844, 844, 844, 844, 844, 844, 844, 844, 844, 844,
+    844, 844, 844, 844, 844, 844, 844, 844, 844, 844, 844, 844, 844, 844, 844, 844,
+    844, 844, 844, 844, 844, 844, 844, 844, 844, 844, 844, 844, 844, 844, 844, 844,
+    844, 844, 844, 844, 844, 844, 844, 844, 844, 844, 844, 844, 844, 844, 844, 844,
+    844, 844, 844, 844, 845, 845, 845, 845, 845, 845, 845, 845, 845, 845, 845, 845,
+    845, 845, 845, 845, 845, 845, 845, 845, 845, 845, 845, 845, 845, 845, 845, 845,
+    845, 845, 845, 845, 845, 845, 845, 845, 845, 845, 845, 845, 845, 845, 845, 845,
+    845, 845, 845, 845, 845, 845, 845, 845, 845, 845, 845, 845, 845, 845, 845, 845,
+    845, 845, 845, 845, 846, 846, 846, 846, 846, 846, 846, 846, 846, 846, 846, 846,
+    846, 846, 846, 846, 846, 846, 846, 846, 846, 846, 846, 846, 846, 846, 846, 846,
+    846, 846, 846, 846, 846, 846, 846, 846, 846, 846, 846, 846, 846, 846, 846, 846,
+    846, 846, 846, 846, 846, 846, 846, 846, 846, 846, 846, 846, 846, 846, 846, 846,
+    846, 846, 846, 846, 847, 847, 847, 847, 847, 847, 847, 847, 847, 847, 847, 847,
+    847, 847, 847, 847, 847, 847, 847, 847, 847, 847, 847, 847, 847, 847, 847, 847,
+    847, 847, 847, 847, 847, 847, 847, 847, 847, 847, 847, 847, 847, 847, 847, 847,
+    847, 847, 847, 847, 847, 847, 847, 847, 847, 847, 847, 847, 847, 847, 847, 847,
+    847, 847, 847, 847, 842, 842, 842, 842, 842, 842, 842, 842, 842, 842, 842, 842,
+    842, 842, 842, 842, 842, 842, 842, 842, 842, 842, 842, 842, 842, 842, 842, 842,
+    842, 842, 842, 842, 842, 842, 842, 842, 842, 842, 842, 842, 842, 842, 842, 842,
+    842, 842, 842, 842, 842, 842, 842, 842, 842, 842, 842, 842, 842, 842, 842, 842,
+    842, 842, 842, 842, 843, 843, 843, 843, 843, 843, 843, 843, 843, 843, 843, 843,
+    843, 843, 843, 843, 843, 843, 843, 843, 843, 843, 843, 843, 843, 843, 843, 843,
+    843, 843, 843, 843, 843, 843, 843, 843, 843, 843, 843, 843, 843, 843, 843, 843,
+    843, 843, 843, 843, 843, 843, 843, 843, 843, 843, 843, 843, 843, 843, 843, 843,
+    843, 843, 843, 843, 831, 831, 831, 831, 831, 831, 831, 831, 831, 831, 831, 831,
+    831, 831, 831, 831, 831, 831, 831, 831, 831, 831, 831, 831, 831, 831, 831, 831,
+    831, 831, 831, 831, 831, 831, 831, 831, 831, 831, 831, 831, 831, 831, 831, 831,
+    831, 831, 831, 831, 831, 831, 831, 831, 831, 831, 831, 831, 831, 831, 831, 831,
+    831, 831, 831, 831, 832, 832, 832, 832, 832, 832, 832, 832, 832, 832, 832, 832,
+    832, 832, 832, 832, 832, 832, 832, 832, 832, 832, 832, 832, 832, 832, 832, 832,
+    832, 832, 832, 832, 832, 832, 832, 832, 832, 832, 832, 832, 832, 832, 832, 832,
+    832, 832, 832, 832, 832, 832, 832, 832, 832, 832, 832, 832, 832, 832, 832, 832,
+    832, 832, 832, 832, 819, 819, 819, 819, 819, 819, 819, 819, 819, 819, 819, 819,
+    819, 819, 819, 819, 819, 819, 819, 819, 819, 819, 819, 819, 819, 819, 819, 819,
+    819, 819, 819, 819, 819, 819, 819, 819, 819, 819, 819, 819, 819, 819, 819, 819,
+    819, 819, 819, 819, 819, 819, 819, 819, 819, 819, 819, 819, 819, 819, 819, 819,
+    819, 819, 819, 819, 820, 820, 820, 820, 820, 820, 820, 820, 820, 820, 820, 820,
+    820, 820, 820, 820, 820, 820, 820, 820, 820, 820, 820, 820, 820, 820, 820, 820,
+    820, 820, 820, 820, 820, 820, 820, 820, 820, 820, 820, 820, 820, 820, 820, 820,
+    820, 820, 820, 820, 820, 820, 820, 820, 820, 820, 820, 820, 820, 820, 820, 820,
+    820, 820, 820, 820, 821, 821, 821, 821, 821, 821, 821, 821, 821, 821, 821, 821,
+    821, 821, 821, 821, 821, 821, 821, 821, 821, 821, 821, 821, 821, 821, 821, 821,
+    821, 821, 821, 821, 821, 821, 821, 821, 821, 821, 821, 821, 821, 821, 821, 821,
+    821, 821, 821, 821, 821, 821, 821, 821, 821, 821, 821, 821, 821, 821, 821, 821,
+    821, 821, 821, 821, 822, 822, 822, 822, 822, 822, 822, 822, 822, 822, 822, 822,
+    822, 822, 822, 822, 822, 822, 822, 822, 822, 822, 822, 822, 822, 822, 822, 822,
+    822, 822, 822, 822, 822, 822, 822, 822, 822, 822, 822, 822, 822, 822, 822, 822,
+    822, 822, 822, 822, 822, 822, 822, 822, 822, 822, 822, 822, 822, 822, 822, 822,
+    822, 822, 822, 822, 823, 823, 823, 823, 823, 823, 823, 823, 823, 823, 823, 823,
+    823, 823, 823, 823, 823, 823, 823, 823, 823, 823, 823, 823, 823, 823, 823, 823,
+    823, 823, 823, 823, 823, 823, 823, 823, 823, 823, 823, 823, 823, 823, 823, 823,
+    823, 823, 823, 823, 823, 823, 823, 823, 823, 823, 823, 823, 823, 823, 823, 823,
+    823, 823, 823, 823, 824, 824, 824, 824, 824, 824, 824, 824, 824, 824, 824, 824,
+    824, 824, 824, 824, 824, 824, 824, 824, 824, 824, 824, 824, 824, 824, 824, 824,
+    824, 824, 824, 824, 824, 824, 824, 824, 824, 824, 824, 824, 824, 824, 824, 824,
+    824, 824, 824, 824, 824, 824, 824, 824, 824, 824, 824, 824, 824, 824, 824, 824,
+    824, 824, 824, 824, 825, 825, 825, 825, 825, 825, 825, 825, 825, 825, 825, 825,
+    825, 825, 825, 825, 825, 825, 825, 825, 825, 825, 825, 825, 825, 825, 825, 825,
+    825, 825, 825, 825, 825, 825, 825, 825, 825, 825, 825, 825, 825, 825, 825, 825,
+    825, 825, 825, 825, 825, 825, 825, 825, 825, 825, 825, 825, 825, 825, 825, 825,
+    825, 825, 825, 825, 833, 833, 833, 833, 833, 833, 833, 833, 833, 833, 833, 833,
+    833, 833, 833, 833, 833, 833, 833, 833, 833, 833, 833, 833, 833, 833, 833, 833,
+    833, 833, 833, 833, 833, 833, 833, 833, 833, 833, 833, 833, 833, 833, 833, 833,
+    833, 833, 833, 833, 833, 833, 833, 833, 833, 833, 833, 833, 833, 833, 833, 833,
+    833, 833, 833, 833, 826, 826, 826, 826, 826, 826, 826, 826, 826, 826, 826, 826,
+    826, 826, 826, 826, 826, 826, 826, 826, 826, 826, 826, 826, 826, 826, 826, 826,
+    826, 826, 826, 826, 826, 826, 826, 826, 826, 826, 826, 826, 826, 826, 826, 826,
+    826, 826, 826, 826, 826, 826, 826, 826, 826, 826, 826, 826, 826, 826, 826, 826,
+    826, 826, 826, 826, 827, 827, 827, 827, 827, 827, 827, 827, 827, 827, 827, 827,
+    827, 827, 827, 827, 827, 827, 827, 827, 827, 827, 827, 827, 827, 827, 827, 827,
+    827, 827, 827, 827, 827, 827, 827, 827, 827, 827, 827, 827, 827, 827, 827, 827,
+    827, 827, 827, 827, 827, 827, 827, 827, 827, 827, 827, 827, 827, 827, 827, 827,
+    827, 827, 827, 827, 828, 828, 828, 828, 828, 828, 828, 828, 828, 828, 828, 828,
+    828, 828, 828, 828, 828, 828, 828, 828, 828, 828, 828, 828, 828, 828, 828, 828,
+    828, 828, 828, 828, 828, 828, 828, 828, 828, 828, 828, 828, 828, 828, 828, 828,
+    828, 828, 828, 828, 828, 828, 828, 828, 828, 828, 828, 828, 828, 828, 828, 828,
+    828, 828, 828, 828, 829, 829, 829, 829, 829, 829, 829, 829, 829, 829, 829, 829,
+    829, 829, 829, 829, 829, 829, 829, 829, 829, 829, 829, 829, 829, 829, 829, 829,
+    829, 829, 829, 829, 829, 829, 829, 829, 829, 829, 829, 829, 829, 829, 829, 829,
+    829, 829, 829, 829, 829, 829, 829, 829, 829, 829, 829, 829, 829, 829, 829, 829,
+    829, 829, 829, 829, 834, 834, 834, 834, 834, 834, 834, 834, 834, 834, 834, 834,
+    834, 834, 834, 834, 834, 834, 834, 834, 834, 834, 834, 834, 834, 834, 834, 834,
+    834, 834, 834, 834, 834, 834, 834, 834, 834, 834, 834, 834, 834, 834, 834, 834,
+    834, 834, 834, 834, 834, 834, 834, 834, 834, 834, 834, 834, 834, 834, 834, 834,
+    834, 834, 834, 834, 835, 835, 835, 835, 835, 835, 835, 835, 835, 835, 835, 835,
+    835, 835, 835, 835, 835, 835, 835, 835, 835, 835, 835, 835, 835, 835, 835, 835,
+    835, 835, 835, 835, 835, 835, 835, 835, 835, 835, 835, 835, 835, 835, 835, 835,
+    835, 835, 835, 835, 835, 835, 835, 835, 835, 835, 835, 835, 835, 835, 835, 835,
+    835, 835, 835, 835, 830, 830, 830, 830, 830, 830, 830, 830, 830, 830, 830, 830,
+    830, 830, 830, 830, 830, 830, 830, 830, 830, 830, 830, 830, 830, 830, 830, 830,
+    830, 830, 830, 830, 830, 830, 830, 830, 830, 830, 830, 830, 830, 830, 830, 830,
+    830, 830, 830, 830, 830, 830, 830, 830, 830, 830, 830, 830, 830, 830, 830, 830,
+    830, 830, 830, 830, 803, 804, 803, 804, 803, 804, 803, 804, 803, 804, 803, 804,
+    803, 804, 803, 804, 803, 804, 803, 804, 803, 804, 803, 804, 803, 804, 803, 804,
+    803, 804, 803, 804, 803, 804, 803, 804, 803, 804, 803, 804, 803, 804, 803, 804,
+    803, 804, 803, 804, 803, 804, 803, 804, 803, 804, 803, 804, 803, 804, 803, 804,
+    803, 804, 803, 804, 803, 804, 803, 804, 803, 804, 803, 804, 803, 804, 803, 804,
+    803, 804, 803, 804, 803, 804, 803, 804, 803, 804, 803, 804, 803, 804, 803, 804,
+    803, 804, 803, 804, 803, 804, 803, 804, 803, 804, 803, 804, 803, 804, 803, 804,
+    803, 804, 803, 804, 803, 804, 803, 804, 803, 804, 803, 804, 803, 804, 803, 804,
+    803, 804, 803, 804, 836, 836, 836, 836, 836, 836, 836, 836, 836, 836, 836, 836,
+    836, 836, 836, 836, 836, 836, 836, 836, 836, 836, 836, 836, 836, 836, 836, 836,
+    836, 836, 836, 836, 836, 836, 836, 836, 836, 836, 836, 836, 836, 836, 836, 836,
+    836, 836, 836, 836, 836, 836, 836, 836, 836, 836, 836, 836, 836, 836, 836, 836,
+    836, 836, 836, 836, 848, 848, 848, 848, 848, 848, 848, 848, 848, 848, 848, 848,
+    848, 848, 848, 848, 848, 848, 848, 848, 848, 848, 848, 848, 848, 848, 848, 848,
+    848, 848, 848, 848, 848, 848, 848, 848, 848, 848, 848, 848, 848, 848, 848, 848,
+    848, 848, 848, 848, 848, 848, 848, 848, 848, 848, 848, 848, 848, 848, 848, 848,
+    848, 848, 848, 848, 837, 837, 837, 837, 837, 837, 837, 837, 837, 837, 837, 837,
+    837, 837, 837, 837, 837, 837, 837, 837, 837, 837, 837, 837, 837, 837, 837, 837,
+    837, 837, 837, 837, 837, 837, 837, 837, 837, 837, 837, 837, 837, 837, 837, 837,
+    837, 837, 837, 837, 837, 837, 837, 837, 837, 837, 837, 837, 837, 837, 837, 837,
+    837, 837, 837, 837, 849, 849, 849, 849, 849, 849, 849, 849, 849, 849, 849, 849,
+    849, 849, 849, 849, 849, 849, 849, 849, 849, 849, 849, 849, 849, 849, 849, 849,
+    849, 849, 849, 849, 849, 849, 849, 849, 849, 849, 849, 849, 849, 849, 849, 849,
+    849, 849, 849, 849, 849, 849, 849, 849, 849, 849, 849, 849, 849, 849, 849, 849,
+    849, 849, 849, 849, 838, 838, 838, 838, 838, 838, 838, 838, 838, 838, 838, 838,
+    838, 838, 838, 838, 838, 838, 838, 838, 838, 838, 838, 838, 838, 838, 838, 838,
+    838, 838, 838, 838, 838, 838, 838, 838, 838, 838, 838, 838, 838, 838, 838, 838,
+    838, 838, 838, 838, 838, 838, 838, 838, 838, 838, 838, 838, 838, 838, 838, 838,
+    838, 838, 838, 838, 839, 839, 839, 839, 839, 839, 839, 839, 839, 839, 839, 839,
+    839, 839, 839, 839, 839, 839, 839, 839, 839, 839, 839, 839, 839, 839, 839, 839,
+    839, 839, 839, 839, 839, 839, 839, 839, 839, 839, 839, 839, 839, 839, 839, 839,
+    839, 839, 839, 839, 839, 839, 839, 839, 839, 839, 839, 839, 839, 839, 839, 839,
+    839, 839, 839, 839, 850, 850, 850, 850, 850, 850, 850, 850, 850, 850, 850, 850,
+    850, 850, 850, 850, 850, 850, 850, 850, 850, 850, 850, 850, 850, 850, 850, 850,
+    850, 850, 850, 850, 850, 850, 850, 850, 850, 850, 850, 850, 850, 850, 850, 850,
+    850, 850, 850, 850, 850, 850, 850, 850, 850, 850, 850, 850, 850, 850, 850, 850,
+    850, 850, 850, 850, 840, 840, 840, 840, 840, 840, 840, 840, 840, 840, 840, 840,
+    840, 840, 840, 840, 840, 840, 840, 840, 840, 840, 840, 840, 840, 840, 840, 840,
+    840, 840, 840, 840, 840, 840, 840, 840, 840, 840, 840, 840, 840, 840, 840, 840,
+    840, 840, 840, 840, 840, 840, 840, 840, 840, 840, 840, 840, 840, 840, 840, 840,
+    840, 840, 840, 840, 851, 851, 851, 851, 851, 851, 851, 851, 851, 851, 851, 851,
+    851, 851, 851, 851, 851, 851, 851, 851, 851, 851, 851, 851, 851, 851, 851, 851,
+    851, 851, 851, 851, 851, 851, 851, 851, 851, 851, 851, 851, 851, 851, 851, 851,
+    851, 851, 851, 851, 851, 851, 851, 851, 851, 851, 851, 851, 851, 851, 851, 851,
+    851, 851, 851, 851, 841, 841, 841, 841, 841, 841, 841, 841, 841, 841, 841, 841,
+    841, 841, 841, 841, 841, 841, 841, 841, 841, 841, 841, 841, 841, 841, 841, 841,
+    841, 841, 841, 841, 841, 841, 841, 841, 841, 841, 841, 841, 841, 841, 841, 841,
+    841, 841, 841, 841, 841, 841, 841, 841, 841, 841, 841, 841, 841, 841, 841, 841,
+    841, 841, 841, 841,
 ]
 
 /// the bits that must match
-pub const ROW_MASK: [u32; 637] = [
+pub const ROW_MASK: [u32; 852] = [
     4294967295, 4261412927, 4292870144, 4292870144, 4227858495, 4227858495, 4227858495, 4227858495, 4227858495, 4227858495, 4227858495, 4227858495, 4227858495, 4227858495, 4227858495, 4227858495,
     4227858495, 4227858495, 4227858495, 4227858495, 4227858495, 4227858495, 4227858495, 4227858495, 4227858495, 4227858495, 4227858495, 4227858495, 4227858495, 4227858495, 4227858495, 4227858495,
     4229890048, 4229890048, 4229890048, 4229890048, 4292870144, 4292870144, 4292870144, 4292870144, 4261412864, 4227858432, 4227858432, 4227858432, 4227858432, 4227858432, 4227858432, 4227858432,
@@ -2791,11 +3430,25 @@ pub const ROW_MASK: [u32; 637] = [
     4286578688, 4286578688, 4286578688, 4286578688, 4286578688, 4286578688, 4286578688, 4286578688, 4286578688, 4286578688, 4286578688, 4286578688, 4286578688, 4286578688, 4278190080, 4278190080,
     4278190080, 4227858434, 4227858434, 4227858434, 4227858434, 4227858432, 4227858432, 4227858432, 4227858432, 4227858432, 4227858432, 4227858432, 4227858432, 4227858432, 4227858432, 4227858432,
     4227858432, 4227858432, 4227858432, 4227858432, 4227858432, 4227858432, 4227858432, 4227858432, 4227858432, 4227858432, 4227858432, 4227858432, 4227858432, 4227858432, 4227858432, 4227858432,
-    4227858432, 4227858432, 4227858432, 4227858432, 4227858432, 4227858432, 4227858432, 4227858432, 4227858432, 4227858432, 4227858432, 4227858432, 4227858432,
+    4227858432, 4227858432, 4227858432, 4227858432, 4227858432, 4227858432, 4227858432, 4227858432, 4227858432, 4227858432, 4227858432, 4227858432, 4227858432, 4292870207, 4292870207, 4292870207,
+    4292870207, 4292870207, 4292870207, 4292870207, 4292870207, 4292870207, 4292870207, 4292870207, 4292870207, 4292870207, 4292870207, 4292870207, 4292870207, 4292870207, 4292870207, 4292870207,
+    4292870207, 4292870207, 4292870207, 4292870207, 4292870207, 4292870207, 4292870207, 4292870207, 4292870207, 4292870207, 4292870207, 4292870207, 4292870207, 4292870207, 4292870207, 4292870207,
+    4292870207, 4292870207, 4292870207, 4292870207, 4292870207, 4292870207, 4292870207, 4292870207, 4292870207, 4292870207, 4292870207, 4292870207, 4292870207, 4292870207, 4292870207, 4292870207,
+    4292870207, 4292870207, 4292870207, 4292870207, 4292870207, 4292870207, 4292870207, 4292870207, 4292870207, 4292870207, 4292870207, 4292870207, 4292870207, 4292870207, 4292870207, 4292870207,
+    4292870207, 4292870207, 4292870207, 4292870207, 4292870207, 4292870207, 4292870207, 4293066752, 4293066752, 4293066752, 4293066752, 4292870144, 4292870144, 4292870144, 4292870144, 4292870144,
+    4292870144, 4261412864, 4261412927, 4261412927, 4261412927, 4261412927, 4261412927, 4261412927, 4261412926, 4292870144, 4292870144, 4292870144, 4292870144, 4261412924, 4261412920, 4261412912,
+    4261412896, 4227858495, 4227858495, 4227858495, 4227858495, 4227858495, 4227858495, 4227858495, 4227858495, 4227858495, 4227858495, 4227858495, 4227858495, 4227858495, 4227858495, 4227858495,
+    4227858495, 4227858495, 4227858495, 4227858495, 4227858495, 4227858495, 4227858495, 4227858495, 4227858495, 4227858495, 4227858495, 4227858495, 4227858495, 4227858495, 4227858495, 4227858495,
+    4227858495, 4227858495, 4227858495, 4227858495, 4227858495, 4227858495, 4227858495, 4227858495, 4227858495, 4227858495, 4227858495, 4227858495, 4227858495, 4227858495, 4227858495, 4227858495,
+    4227858495, 4227858495, 4227858495, 4227858495, 4227858495, 4229890048, 4229890048, 4229890048, 4229890048, 4229890048, 4229890048, 4229890048, 4229890048, 4229890048, 4229890048, 4229890048,
+    4229890048, 4229890048, 4229890048, 4228055040, 4227858432, 4227858432, 4227858432, 4227858432, 4227858432, 4227858432, 4227858432, 4227858432, 4227858432, 4227858432, 4227858432, 4227858432,
+    4227858432, 4227858432, 4227858432, 4227858432, 4227858432, 4227858432, 4227858432, 4227858432, 4227858432, 4227858432, 4227858432, 4227858432, 4227858432, 4227858432, 4227858432, 4227858432,
+    4227858432, 4227858432, 4227858432, 4227858432, 4227858432, 4227858432, 4227858432, 4227858432, 4227858432, 4227858432, 4227858432, 4227858432, 4227858432, 4227858432, 4227858432, 4227858432,
+    4227858432, 4227858432, 4227858432, 4227858432,
 ]
 
 /// 
-pub const ROW_MATCH: [u32; 637] = [
+pub const ROW_MATCH: [u32; 852] = [
     0, 1107296272, 1073741824, 1082130432, 0, 2, 3, 4, 6, 7, 8, 9, 12, 13, 16, 17,
     18, 19, 24, 25, 26, 27, 32, 33, 34, 35, 36, 37, 38, 39, 42, 43,
     67108864, 67174400, 68157440, 68222976, 1207959552, 1212153856, 1216348160, 1220542464, 1241513984, 134217728, 201326592, 268435456, 335544320, 402653184, 469762048, 536870912,
@@ -2835,55 +3488,83 @@ pub const ROW_MATCH: [u32; 637] = [
     1677721600, 1686110208, 1694498816, 1711276032, 1719664640, 1728053248, 1811939328, 1828716544, 1837105152, 1853882368, 1862270976, 1870659584, 3741319168, 3749707776, 3690987520, 3707764736,
     3724541952, 3556769792, 3556769794, 4093640704, 4093640706, 134217728, 201326592, 268435456, 335544320, 402653184, 469762048, 536870912, 603979776, 671088640, 738197504, 805306368,
     872415232, 939524096, 1006632960, 2147483648, 2214592512, 2281701376, 2348810240, 2415919104, 2483027968, 2550136832, 2684354560, 2751463424, 2818572288, 2885681152, 3087007744, 1342177280,
-    1409286144, 1476395008, 1543503872, 3221225472, 3758096384, 3154116608, 3288334336, 3825205248, 3355443200, 3892314112, 3623878656, 4160749568, 4227858432,
+    1409286144, 1476395008, 1543503872, 3221225472, 3758096384, 3154116608, 3288334336, 3825205248, 3355443200, 3892314112, 3623878656, 4160749568, 4227858432, 1174405120, 1174405121, 1174405122,
+    1174405123, 1174405124, 1174405125, 1174405126, 1174405127, 1174405128, 1174405129, 1174405130, 1174405131, 1174405132, 1174405133, 1174405134, 1174405135, 1174405168, 1174405169, 1174405170,
+    1174405171, 1174405172, 1174405173, 1174405174, 1174405175, 1174405176, 1174405177, 1174405178, 1174405179, 1174405180, 1174405181, 1174405182, 1174405183, 1176502272, 1176502273, 1176502274,
+    1176502275, 1176502276, 1176502277, 1176502278, 1176502279, 1176502280, 1176502281, 1176502282, 1176502283, 1176502284, 1176502285, 1176502286, 1176502287, 1176502320, 1176502321, 1176502322,
+    1176502323, 1176502324, 1176502325, 1176502326, 1176502327, 1176502328, 1176502329, 1176502330, 1176502331, 1176502332, 1176502333, 1176502334, 1176502335, 1176502304, 1182793760, 1184890912,
+    1174405153, 1182793761, 1184890913, 1174405156, 1176502308, 1174405157, 1176502309, 1157627904, 1157693440, 1157758976, 1157824512, 1140850688, 1142947840, 1145044992, 1149239296, 1151336448,
+    1153433600, 1174405120, 1107296257, 1107296258, 1107296262, 1107296264, 1107296280, 1107296273, 1107296274, 1073741824, 1075838976, 1082130432, 1084227584, 1107296276, 1107296280, 1107296256,
+    1107296288, 0, 2, 3, 4, 6, 7, 8, 9, 12, 13, 16, 17, 18, 19, 24,
+    25, 26, 27, 32, 33, 34, 35, 36, 37, 38, 39, 42, 43, 44, 45, 46,
+    47, 20, 22, 23, 56, 58, 59, 60, 62, 63, 28, 29, 30, 31, 15, 48,
+    49, 50, 51, 52, 54, 67108864, 67174400, 68157440, 68222976, 67239936, 67305472, 68288512, 68354048, 67633152, 67698688, 67764224,
+    67829760, 67895296, 68026368, 3154116608, 3154116608, 134217728, 201326592, 268435456, 335544320, 402653184, 469762048, 536870912, 603979776, 671088640, 738197504, 805306368,
+    872415232, 939524096, 1006632960, 2147483648, 2214592512, 2281701376, 2348810240, 2415919104, 2483027968, 2550136832, 2684354560, 2751463424, 2818572288, 2885681152, 3087007744, 1744830464,
+    1811939328, 2617245696, 2952790016, 3019898880, 3221225472, 3489660928, 3690987520, 3758096384, 4026531840, 4227858432, 1610612736, 1677721600, 1342177280, 1409286144, 1476395008, 1543503872,
+    3288334336, 3556769792, 3825205248, 4093640704,
 ]
 
 /// its instruction (OP_...)
-pub const ROW_OP: [u16; 637] = [
-    0, 275, 140, 160, 288, 300, 298, 289, 301, 299, 110, 109, 317, 41, 143, 163,
-    146, 166, 175, 177, 84, 88, 3, 9, 302, 306, 10, 183, 430, 182, 290, 293,
-    35, 26, 36, 27, 142, 69, 162, 74, 72, 107, 108, 24, 39, 33, 30, 7,
-    8, 291, 292, 11, 184, 431, 121, 111, 116, 129, 126, 112, 117, 130, 280, 287,
-    314, 311, 315, 128, 313, 275, 140, 160, 288, 300, 298, 289, 301, 299, 110, 109,
-    317, 41, 143, 163, 146, 166, 175, 177, 84, 88, 3, 9, 302, 306, 10, 183,
-    430, 182, 290, 293, 35, 26, 36, 27, 107, 108, 24, 39, 33, 30, 7, 8,
-    291, 292, 11, 184, 431, 121, 111, 116, 129, 126, 112, 117, 130, 280, 287, 314,
-    311, 315, 195, 270, 203, 230, 188, 263, 202, 229, 187, 262, 201, 191, 266, 217,
-    249, 190, 265, 216, 248, 189, 264, 215, 247, 214, 246, 186, 200, 235, 196, 185,
-    199, 234, 198, 194, 269, 220, 193, 268, 219, 192, 267, 218, 272, 228, 254, 260,
-    237, 231, 233, 224, 243, 209, 205, 226, 221, 197, 271, 236, 222, 212, 251, 241,
-    207, 213, 252, 227, 257, 238, 240, 223, 242, 208, 206, 245, 244, 210, 204, 211,
-    132, 136, 225, 144, 164, 147, 167, 176, 178, 86, 89, 133, 137, 232, 239, 253,
-    259, 256, 255, 261, 258, 325, 326, 327, 324, 102, 101, 83, 12, 14, 13, 15,
-    140, 160, 5, 304, 173, 87, 297, 2, 153, 180, 279, 6, 305, 174, 134, 157,
-    135, 158, 78, 139, 151, 63, 62, 65, 64, 77, 16, 18, 17, 19, 141, 68,
-    161, 73, 20, 22, 21, 23, 273, 69, 274, 74, 423, 288, 300, 298, 289, 301,
-    299, 110, 109, 155, 154, 317, 41, 316, 143, 163, 146, 166, 92, 98, 95, 175,
-    177, 84, 88, 3, 9, 302, 306, 10, 183, 430, 182, 148, 168, 290, 293, 79,
-    82, 99, 100, 320, 323, 328, 331, 318, 332, 90, 96, 93, 91, 97, 94, 35,
-    26, 38, 29, 321, 322, 329, 330, 319, 333, 36, 27, 37, 28, 169, 170, 107,
-    108, 24, 39, 33, 30, 7, 8, 291, 292, 11, 184, 431, 121, 25, 40, 34,
-    31, 80, 81, 114, 115, 119, 294, 111, 116, 129, 126, 112, 117, 130, 131, 280,
-    287, 314, 311, 283, 284, 315, 66, 127, 250, 113, 312, 282, 120, 295, 4, 303,
-    172, 85, 296, 1, 152, 179, 278, 334, 67, 104, 76, 47, 61, 46, 58, 55,
-    60, 54, 59, 57, 52, 56, 51, 49, 50, 48, 53, 75, 16, 18, 17, 19,
-    141, 68, 161, 73, 378, 335, 383, 367, 400, 401, 427, 387, 391, 398, 408, 344,
-    351, 370, 411, 337, 384, 385, 392, 396, 395, 393, 394, 352, 360, 403, 369, 424,
-    341, 425, 399, 365, 362, 366, 364, 412, 413, 339, 340, 386, 410, 357, 338, 414,
-    415, 407, 372, 380, 417, 418, 419, 347, 354, 356, 355, 353, 363, 342, 426, 285,
-    286, 428, 429, 32, 103, 106, 181, 375, 373, 382, 377, 397, 376, 420, 421, 422,
-    379, 346, 276, 277, 288, 300, 298, 289, 301, 299, 110, 109, 317, 41, 143, 163,
-    146, 166, 175, 177, 84, 88, 3, 9, 302, 306, 10, 183, 430, 182, 290, 293,
-    316, 155, 154, 71, 70, 132, 136, 156, 159, 138, 150, 42, 44, 43, 45, 149,
-    171, 105, 145, 165, 35, 26, 36, 27, 38, 29, 37, 28, 336, 416, 402, 349,
-    381, 350, 404, 361, 345, 348, 343, 374, 371, 405, 406, 409, 368, 358, 389, 390,
-    388, 124, 125, 309, 310, 107, 108, 24, 39, 33, 30, 7, 8, 291, 292, 11,
-    184, 431, 121, 111, 116, 129, 126, 112, 117, 130, 280, 287, 314, 311, 315, 25,
-    40, 34, 31, 118, 281, 66, 127, 312, 123, 308, 122, 307, 359,
+pub const ROW_OP: [u16; 852] = [
+    0, 323, 185, 206, 341, 354, 352, 342, 355, 353, 153, 152, 372, 43, 188, 209,
+    191, 212, 222, 224, 116, 121, 4, 11, 356, 361, 12, 231, 488, 230, 343, 346,
+    37, 28, 38, 29, 187, 90, 208, 96, 94, 150, 151, 26, 41, 35, 32, 9,
+    10, 344, 345, 13, 232, 489, 166, 154, 160, 174, 171, 155, 161, 175, 331, 340,
+    369, 366, 370, 173, 368, 323, 185, 206, 341, 354, 352, 342, 355, 353, 153, 152,
+    372, 43, 188, 209, 191, 212, 222, 224, 116, 121, 4, 11, 356, 361, 12, 231,
+    488, 230, 343, 346, 37, 28, 38, 29, 150, 151, 26, 41, 35, 32, 9, 10,
+    344, 345, 13, 232, 489, 166, 154, 160, 174, 171, 155, 161, 175, 331, 340, 369,
+    366, 370, 243, 318, 251, 278, 236, 311, 250, 277, 235, 310, 249, 239, 314, 265,
+    297, 238, 313, 264, 296, 237, 312, 263, 295, 262, 294, 234, 248, 283, 244, 233,
+    247, 282, 246, 242, 317, 268, 241, 316, 267, 240, 315, 266, 320, 276, 302, 308,
+    285, 279, 281, 272, 291, 257, 253, 274, 269, 245, 319, 284, 270, 260, 299, 289,
+    255, 261, 300, 275, 305, 286, 288, 271, 290, 256, 254, 293, 292, 258, 252, 259,
+    177, 181, 273, 189, 210, 192, 213, 223, 225, 119, 122, 178, 182, 280, 287, 301,
+    307, 304, 303, 309, 306, 380, 381, 382, 379, 141, 140, 115, 14, 16, 15, 17,
+    185, 206, 7, 359, 220, 120, 351, 3, 199, 228, 330, 8, 360, 221, 179, 203,
+    180, 204, 108, 184, 196, 81, 80, 83, 82, 107, 18, 20, 19, 21, 186, 89,
+    207, 95, 22, 24, 23, 25, 321, 90, 322, 96, 481, 341, 354, 352, 342, 355,
+    353, 153, 152, 201, 200, 372, 43, 371, 188, 209, 191, 212, 131, 137, 134, 222,
+    224, 116, 121, 4, 11, 356, 361, 12, 231, 488, 230, 193, 214, 343, 346, 109,
+    112, 138, 139, 375, 378, 383, 386, 373, 387, 129, 135, 132, 130, 136, 133, 37,
+    28, 40, 31, 376, 377, 384, 385, 374, 388, 38, 29, 39, 30, 215, 216, 150,
+    151, 26, 41, 35, 32, 9, 10, 344, 345, 13, 232, 489, 166, 27, 42, 36,
+    33, 110, 111, 158, 159, 164, 347, 154, 160, 174, 171, 155, 161, 175, 176, 331,
+    340, 369, 366, 336, 337, 370, 84, 172, 298, 156, 367, 334, 165, 348, 6, 358,
+    219, 118, 350, 2, 198, 227, 329, 392, 88, 146, 106, 51, 79, 49, 73, 67,
+    77, 65, 75, 71, 61, 69, 59, 55, 57, 53, 63, 104, 18, 20, 19, 21,
+    186, 89, 207, 95, 436, 393, 441, 425, 458, 459, 485, 445, 449, 456, 466, 402,
+    409, 428, 469, 395, 442, 443, 450, 454, 453, 451, 452, 410, 418, 461, 427, 482,
+    399, 483, 457, 423, 420, 424, 422, 470, 471, 397, 398, 444, 468, 415, 396, 472,
+    473, 465, 430, 438, 475, 476, 477, 405, 412, 414, 413, 411, 421, 400, 484, 338,
+    339, 486, 487, 34, 142, 149, 229, 433, 431, 440, 435, 455, 434, 478, 479, 480,
+    437, 404, 324, 325, 341, 354, 352, 342, 355, 353, 153, 152, 372, 43, 188, 209,
+    191, 212, 222, 224, 116, 121, 4, 11, 356, 361, 12, 231, 488, 230, 343, 346,
+    371, 201, 200, 92, 91, 177, 181, 202, 205, 183, 195, 44, 46, 45, 47, 194,
+    217, 148, 190, 211, 37, 28, 38, 29, 40, 31, 39, 30, 394, 474, 460, 407,
+    439, 408, 462, 419, 403, 406, 401, 432, 429, 463, 464, 467, 426, 416, 447, 448,
+    446, 169, 170, 364, 365, 150, 151, 26, 41, 35, 32, 9, 10, 344, 345, 13,
+    232, 489, 166, 154, 160, 174, 171, 155, 161, 175, 331, 340, 369, 366, 370, 27,
+    42, 36, 33, 162, 332, 84, 172, 367, 168, 363, 167, 362, 417, 6, 358, 219,
+    118, 350, 2, 198, 227, 327, 390, 86, 144, 329, 392, 88, 146, 51, 79, 49,
+    73, 67, 77, 65, 75, 71, 61, 69, 59, 55, 57, 53, 63, 5, 357, 218,
+    117, 349, 1, 197, 226, 326, 389, 85, 143, 328, 391, 87, 145, 50, 78, 48,
+    72, 66, 76, 64, 74, 70, 60, 68, 58, 54, 56, 52, 62, 102, 104, 103,
+    98, 99, 97, 106, 105, 101, 100, 18, 20, 19, 21, 186, 124, 89, 207, 126,
+    95, 147, 380, 381, 382, 379, 141, 93, 93, 185, 123, 206, 125, 93, 93, 93,
+    93, 341, 354, 352, 342, 355, 353, 153, 152, 372, 43, 188, 209, 191, 212, 222,
+    224, 116, 121, 4, 11, 356, 361, 12, 231, 488, 230, 343, 346, 109, 112, 138,
+    139, 131, 137, 134, 129, 135, 132, 130, 136, 133, 127, 128, 113, 114, 371, 375,
+    378, 383, 386, 373, 387, 37, 28, 38, 29, 40, 31, 39, 30, 376, 377, 384,
+    385, 374, 388, 84, 84, 150, 151, 26, 41, 35, 32, 9, 10, 344, 345, 13,
+    232, 489, 166, 154, 160, 174, 171, 155, 161, 175, 331, 340, 369, 366, 370, 158,
+    159, 176, 336, 337, 162, 163, 156, 332, 333, 334, 110, 111, 27, 42, 36, 33,
+    172, 157, 367, 335,
 ]
 
 /// FL_...
-pub const ROW_FLOW: [u8; 637] = [
+pub const ROW_FLOW: [u8; 852] = [
     0, 8, 0, 8, 0, 0, 0, 0, 0, 0, 4, 5, 6, 6, 0, 0,
     0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
     1, 1, 1, 1, 0, 0, 0, 0, 0, 2, 3, 1, 1, 1, 1, 0,
@@ -2923,11 +3604,25 @@ pub const ROW_FLOW: [u8; 637] = [
     0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
     0, 0, 0, 0, 0, 2, 3, 1, 1, 1, 1, 0, 0, 0, 0, 0,
     0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1,
-    1, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    1, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 0, 0, 0, 0, 0,
+    0, 0, 8, 8, 8, 0, 7, 0, 0, 0, 0, 8, 8, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 4, 5, 6, 6, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 1, 1, 1, 1, 1, 1, 1, 1, 0, 0, 0,
+    0, 0, 0, 8, 0, 2, 3, 1, 1, 1, 1, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1,
+    0, 0, 0, 0,
 ]
 
 /// registers it reads: 1 rs, 2 rt, 4 rd
-pub const ROW_READS: [u8; 637] = [
+pub const ROW_READS: [u8; 852] = [
     0, 0, 0, 2, 2, 2, 2, 3, 3, 3, 1, 1, 0, 0, 0, 1,
     0, 1, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3,
     1, 1, 1, 1, 0, 0, 2, 2, 0, 0, 0, 3, 3, 1, 1, 1,
@@ -2967,11 +3662,25 @@ pub const ROW_READS: [u8; 637] = [
     0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
     0, 1, 1, 1, 1, 0, 0, 3, 3, 1, 1, 1, 1, 1, 1, 1,
     1, 1, 0, 1, 1, 1, 1, 1, 1, 1, 3, 3, 3, 3, 3, 3,
-    3, 1, 1, 1, 3, 1, 1, 1, 1, 1, 1, 1, 0,
+    3, 1, 1, 1, 3, 1, 1, 1, 1, 1, 1, 1, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2, 2,
+    2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2, 2, 0, 0, 0,
+    0, 2, 2, 2, 3, 3, 3, 1, 1, 0, 0, 0, 1, 0, 1, 3,
+    3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3,
+    3, 3, 3, 3, 2, 2, 2, 2, 2, 2, 3, 3, 3, 3, 0, 3,
+    3, 3, 3, 3, 3, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+    1, 1, 1, 1, 1, 0, 0, 3, 3, 1, 1, 1, 1, 1, 1, 1,
+    1, 1, 0, 1, 1, 1, 1, 1, 1, 1, 3, 3, 3, 3, 3, 1,
+    1, 1, 3, 3, 1, 1, 1, 3, 3, 3, 1, 1, 3, 3, 1, 1,
+    1, 1, 1, 1,
 ]
 
 /// the one it writes: 1 rs, 2 rt, 3 rd, 4 r31
-pub const ROW_WRITES: [u8; 637] = [
+pub const ROW_WRITES: [u8; 852] = [
     0, 0, 0, 0, 3, 3, 3, 3, 3, 3, 0, 3, 0, 0, 3, 0,
     3, 0, 0, 0, 0, 0, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3,
     0, 0, 4, 4, 0, 0, 0, 0, 0, 0, 4, 0, 0, 0, 0, 2,
@@ -3011,11 +3720,25 @@ pub const ROW_WRITES: [u8; 637] = [
     0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
     0, 0, 0, 0, 0, 0, 4, 0, 0, 0, 0, 2, 2, 2, 2, 2,
     2, 2, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-    0, 0, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 3, 3, 3, 3, 3, 3, 0, 3, 0, 0, 3, 0, 3, 0, 0,
+    0, 0, 0, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3,
+    3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 4, 4, 0, 0, 4, 4, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 4, 0, 0, 0, 0, 2, 2, 2, 2, 2,
+    2, 2, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 2, 2, 0, 2, 2, 0, 0, 0, 0,
+    0, 0, 0, 0,
 ]
 
 /// the one it writes an instruction later
-pub const ROW_DELAYED: [u8; 637] = [
+pub const ROW_DELAYED: [u8; 852] = [
     0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
     0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
     0, 0, 0, 0, 2, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
@@ -3055,11 +3778,25 @@ pub const ROW_DELAYED: [u8; 637] = [
     0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
     0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
     0, 0, 0, 2, 2, 2, 2, 2, 2, 2, 0, 0, 0, 0, 0, 0,
-    0, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2, 2, 2, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 2, 2, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 2, 2, 2, 2, 2, 2, 2, 0, 0, 0, 0, 0, 2,
+    2, 2, 0, 0, 2, 2, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0,
 ]
 
 /// relocations it can have: 1 hi, 2 lo, 4 16, 8 26
-pub const ROW_FIELDS: [u8; 637] = [
+pub const ROW_FIELDS: [u8; 852] = [
     0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
     0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
     0, 0, 0, 0, 0, 0, 0, 0, 0, 8, 8, 0, 0, 0, 0, 6,
@@ -3099,11 +3836,25 @@ pub const ROW_FIELDS: [u8; 637] = [
     0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
     0, 6, 6, 6, 6, 8, 8, 0, 0, 0, 0, 6, 6, 6, 6, 6,
     6, 6, 1, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 0,
-    0, 0, 0, 6, 6, 0, 6, 6, 6, 6, 6, 6, 0,
+    0, 0, 0, 6, 6, 0, 6, 6, 6, 6, 6, 6, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 8, 8, 0, 0, 0, 0, 6, 6, 6, 6, 6,
+    6, 6, 1, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6,
+    6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 0, 0, 0, 0,
+    6, 6, 6, 6,
 ]
 
 /// cycles
-pub const ROW_COST: [u8; 637] = [
+pub const ROW_COST: [u8; 852] = [
     0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
     1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
     1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
@@ -3143,11 +3894,25 @@ pub const ROW_COST: [u8; 637] = [
     2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2,
     2, 2, 2, 2, 2, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
     1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
-    1, 1, 1, 1, 1, 1, 1, 1, 2, 2, 2, 2, 2,
+    1, 1, 1, 1, 1, 1, 1, 1, 2, 2, 2, 2, 2, 1, 1, 1,
+    1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+    1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+    1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+    1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+    1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+    1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+    1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+    1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+    1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+    1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+    1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+    1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+    1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+    1, 1, 1, 1,
 ]
 
 /// bytes of its memory access
-pub const ROW_MEM: [u8; 637] = [
+pub const ROW_MEM: [u8; 852] = [
     0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
     0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
     0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
@@ -3187,11 +3952,25 @@ pub const ROW_MEM: [u8; 637] = [
     0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
     0, 16, 16, 16, 16, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
     0, 0, 0, 1, 2, 4, 4, 1, 2, 4, 1, 2, 4, 4, 4, 0,
-    0, 0, 0, 4, 4, 0, 4, 4, 4, 4, 16, 16, 0,
+    0, 0, 0, 4, 4, 0, 4, 4, 4, 4, 16, 16, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 1, 2, 4, 4, 1, 2, 4, 1, 2, 4, 4, 4, 8,
+    8, 4, 8, 8, 4, 8, 8, 4, 8, 8, 0, 0, 0, 0, 0, 0,
+    4, 8, 4, 8,
 ]
 
 /// its coprocessor, or 255
-pub const ROW_COP: [u8; 637] = [
+pub const ROW_COP: [u8; 852] = [
     0, 0, 0, 0, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
     255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
     255, 255, 255, 255, 2, 2, 2, 2, 2, 255, 255, 255, 255, 255, 255, 255,
@@ -3231,56 +4010,142 @@ pub const ROW_COP: [u8; 637] = [
     255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
     255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
     255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
-    255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
+    255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 1, 1, 1,
+    1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+    1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+    1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+    1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+    1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+    1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
+    255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
+    255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
+    255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
+    255, 255, 255, 0, 0, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
+    255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
+    255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
+    1, 1, 1, 1,
 ]
 
-/// 1 likely, 2 traps, 4 memory, 8 store, 16 unsigned immediate, 32 form d,s,t, 64 time shows, 128 may be a jump always, 256 EE waiting, 512 vector, 1024 float
-pub const ROW_FLAGS: [u16; 637] = [
-    0, 64, 64, 64, 0, 0, 0, 0, 0, 0, 0, 0, 64, 64, 64, 64,
-    64, 64, 64, 64, 64, 64, 34, 32, 34, 32, 32, 32, 32, 32, 32, 32,
-    0, 128, 0, 0, 64, 64, 64, 64, 64, 0, 0, 128, 0, 128, 0, 2,
-    0, 0, 0, 16, 16, 16, 0, 68, 68, 68, 68, 68, 68, 68, 76, 76,
-    76, 76, 76, 68, 76, 64, 64, 64, 0, 0, 0, 0, 0, 0, 0, 0,
-    64, 64, 64, 64, 64, 64, 64, 64, 64, 64, 34, 32, 34, 32, 32, 32,
-    32, 32, 32, 32, 0, 128, 0, 0, 0, 0, 128, 0, 128, 0, 2, 0,
-    0, 0, 16, 16, 16, 0, 68, 68, 68, 68, 68, 68, 68, 76, 76, 76,
-    76, 76, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+/// 1 likely, 2 traps, 4 memory, 8 store, 16 unsigned immediate, 32 form d,s,t, 64 time shows, 128 may be a jump always, 256 EE waiting, 512 vector, 1024 float; 2048 its result goes to rd (else rt), 4096 one nobody can see is no instruction, 8192 may be at an odd distance, 16384 links
+pub const ROW_FLAGS: [u16; 852] = [
+    0, 64, 64, 64, 14336, 14336, 6144, 6144, 6144, 6144, 0, 16384, 64, 64, 6208, 64,
+    6208, 64, 64, 64, 64, 64, 6178, 6176, 6178, 6176, 6176, 6176, 14368, 14368, 6176, 6176,
+    0, 128, 16384, 16384, 64, 64, 64, 64, 64, 0, 24576, 128, 0, 128, 0, 4098,
+    4096, 4096, 4096, 4112, 4112, 4112, 4096, 4164, 4164, 12356, 4164, 4164, 4164, 12356, 76, 76,
+    8268, 76, 8268, 68, 76, 64, 64, 64, 14336, 14336, 6144, 6144, 6144, 6144, 0, 16384,
+    64, 64, 6208, 64, 6208, 64, 64, 64, 64, 64, 6178, 6176, 6178, 6176, 6176, 6176,
+    14368, 14368, 6176, 6176, 0, 128, 16384, 16384, 0, 24576, 128, 0, 128, 0, 4098, 4096,
+    4096, 4096, 4112, 4112, 4112, 4096, 4164, 4164, 12356, 4164, 4164, 4164, 12356, 76, 76, 8268,
+    76, 8268, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
     0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
     0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
     0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 8192, 0, 0, 0, 0,
+    0, 0, 0, 6144, 0, 6144, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
     0, 0, 0, 0, 0, 0, 0, 0, 0, 64, 64, 0, 0, 0, 1, 1,
     0, 64, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
     0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 0, 0,
-    0, 0, 0, 0, 1, 1, 2, 2, 2, 2, 2, 256, 256, 256, 0, 0,
-    0, 0, 0, 32, 32, 64, 64, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-    0, 0, 0, 34, 288, 34, 288, 288, 288, 288, 288, 0, 0, 288, 288, 34,
-    288, 34, 288, 2, 2, 2, 2, 2, 2, 256, 256, 256, 256, 256, 256, 256,
-    384, 257, 257, 2, 2, 2, 2, 2, 2, 0, 0, 1, 1, 0, 0, 0,
-    0, 384, 256, 384, 256, 2, 256, 256, 256, 272, 272, 272, 256, 257, 257, 257,
-    257, 2, 256, 68, 68, 324, 76, 324, 324, 68, 324, 324, 324, 68, 324, 76,
-    76, 76, 76, 76, 76, 76, 0, 68, 0, 324, 76, 76, 70, 78, 1024, 1024,
+    0, 0, 0, 0, 1, 1, 2, 2, 2, 2, 2, 14592, 14592, 6400, 6144, 6144,
+    6144, 0, 16384, 6176, 6176, 64, 64, 0, 6144, 0, 6144, 0, 6144, 6144, 6144, 0,
+    0, 0, 0, 6178, 6432, 6178, 6432, 6432, 6432, 14624, 14624, 6144, 0, 6432, 6432, 6178,
+    6432, 6178, 6432, 2, 2, 2, 2, 2, 2, 6400, 6400, 6400, 6400, 6400, 6400, 256,
+    384, 257, 257, 2, 2, 2, 2, 2, 2, 16384, 16384, 16385, 16385, 0, 0, 0,
+    24576, 384, 256, 384, 256, 4098, 4352, 4352, 4352, 4368, 4368, 4368, 4352, 257, 257, 257,
+    257, 4098, 4352, 12356, 12356, 4420, 76, 4420, 4420, 12356, 4420, 4420, 4420, 12356, 4420, 76,
+    76, 8268, 76, 8268, 8268, 8268, 0, 68, 0, 4420, 76, 76, 70, 78, 1024, 1024,
     1024, 1024, 1024, 1024, 1024, 1024, 1024, 1024, 1024, 1024, 1024, 1024, 1024, 1024, 1024, 1024,
     1024, 1024, 1024, 1024, 1024, 1024, 1024, 1024, 1024, 1024, 1024, 1024, 1024, 1024, 1025, 1025,
     1024, 1024, 1024, 1024, 512, 512, 512, 512, 512, 512, 512, 512, 512, 512, 512, 512,
     512, 512, 512, 512, 512, 512, 512, 512, 512, 512, 512, 512, 512, 512, 512, 512,
     512, 512, 512, 512, 512, 512, 512, 512, 512, 512, 512, 512, 512, 512, 512, 512,
-    512, 512, 512, 512, 512, 512, 512, 512, 512, 512, 512, 512, 512, 512, 512, 0,
-    0, 0, 0, 0, 0, 0, 0, 512, 512, 512, 512, 512, 512, 512, 512, 512,
-    512, 512, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 64, 64, 64, 64,
-    64, 64, 64, 64, 64, 64, 34, 32, 34, 32, 32, 32, 32, 32, 32, 32,
-    0, 0, 0, 0, 0, 64, 64, 64, 64, 32, 32, 512, 512, 513, 513, 512,
-    512, 64, 0, 64, 0, 128, 0, 0, 1, 1, 1, 1, 512, 512, 512, 512,
+    512, 512, 512, 512, 512, 512, 512, 512, 512, 512, 512, 512, 512, 512, 512, 6144,
+    6144, 6144, 6144, 6144, 4096, 4096, 0, 512, 512, 512, 512, 512, 512, 512, 512, 512,
+    512, 512, 6144, 6144, 14336, 14336, 6144, 6144, 6144, 6144, 0, 16384, 64, 64, 6208, 64,
+    6208, 64, 64, 64, 64, 64, 6178, 6176, 6178, 6176, 6176, 6176, 14368, 14368, 6176, 6176,
+    0, 6144, 6144, 6144, 6144, 64, 64, 64, 64, 6176, 6176, 512, 512, 513, 513, 512,
+    512, 64, 0, 64, 0, 128, 16384, 16384, 1, 1, 16385, 16385, 512, 512, 512, 512,
     512, 512, 512, 512, 512, 512, 512, 512, 512, 512, 512, 512, 512, 512, 512, 512,
-    512, 580, 580, 588, 588, 0, 0, 128, 0, 128, 0, 2, 0, 0, 0, 16,
-    16, 16, 0, 68, 68, 68, 68, 68, 68, 68, 76, 76, 76, 76, 76, 1,
-    1, 1, 1, 68, 76, 0, 1092, 1100, 580, 588, 580, 588, 512,
+    512, 580, 580, 588, 588, 0, 24576, 128, 0, 128, 0, 4098, 4096, 4096, 4096, 4112,
+    4112, 4112, 4096, 4164, 4164, 12356, 4164, 4164, 4164, 12356, 76, 76, 8268, 76, 8268, 1,
+    1, 1, 1, 4164, 4172, 0, 1092, 1100, 580, 588, 580, 588, 512, 66, 66, 66,
+    66, 66, 66, 64, 66, 66, 66, 66, 66, 66, 66, 66, 66, 66, 66, 66,
+    66, 66, 66, 66, 66, 66, 66, 66, 66, 66, 66, 66, 66, 66, 66, 66,
+    66, 66, 66, 64, 66, 66, 66, 66, 66, 66, 66, 66, 66, 66, 66, 66,
+    66, 66, 66, 66, 66, 66, 66, 66, 66, 66, 66, 66, 66, 66, 66, 66,
+    66, 66, 66, 66, 66, 66, 66, 64, 64, 65, 65, 64, 64, 64, 64, 64,
+    64, 66, 64, 64, 64, 64, 64, 64, 64, 64, 64, 64, 64, 64, 64, 64,
+    64, 14336, 14336, 6144, 6144, 6144, 6144, 0, 16384, 64, 64, 6208, 64, 6208, 64, 64,
+    64, 64, 64, 6178, 6176, 6178, 6176, 6176, 6176, 14368, 14368, 6176, 6176, 6178, 6176, 6178,
+    6176, 6144, 6144, 6144, 6144, 6144, 6144, 6144, 6144, 6144, 64, 64, 64, 64, 0, 2,
+    2, 2, 2, 2, 2, 0, 128, 16384, 16384, 1, 1, 16385, 16385, 2, 2, 2,
+    2, 2, 2, 64, 64, 0, 24576, 128, 0, 128, 0, 4098, 4096, 4096, 4096, 4112,
+    4112, 4112, 4096, 4164, 4164, 12356, 4164, 4164, 4164, 12356, 76, 76, 8268, 76, 8268, 12356,
+    12356, 4164, 8268, 8268, 4164, 4164, 4164, 76, 76, 76, 4098, 4096, 1, 1, 1, 1,
+    68, 68, 76, 76,
 ]
 
-/// 1 load delay, 2 waits, 4 whole stores, 8 loose REGIMM, 16 a likely branch pays for the slot it skips
-pub const VARIANT_FLAGS: [u8; 4] = [
-    15, 9, 0, 16,
+/// the bits an assembler leaves 0 (VR4300)
+pub const ROW_UNUSED: [u32; 852] = [
+    0, 33554368, 2047, 2047, 65011712, 65011712, 65011712, 1984, 1984, 1984, 2097088, 2033600, 0, 0, 67045312, 2097088,
+    67045312, 2097088, 65472, 65472, 65472, 65472, 1984, 1984, 1984, 1984, 1984, 1984, 1984, 1984, 1984, 1984,
+    0, 0, 0, 0, 2047, 2047, 2047, 2047, 0, 0, 0, 0, 0, 2031616, 2031616, 0,
+    0, 0, 0, 0, 0, 0, 65011712, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 33554368, 2047, 2047, 65011712, 65011712, 65011712, 1984, 1984, 1984, 2097088, 2033600,
+    0, 0, 67045312, 2097088, 67045312, 2097088, 65472, 65472, 65472, 65472, 1984, 1984, 1984, 1984, 1984, 1984,
+    1984, 1984, 1984, 1984, 0, 0, 0, 0, 0, 0, 0, 0, 2031616, 2031616, 0, 0,
+    0, 0, 0, 0, 0, 65011712, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 67045312, 2097088, 67045312, 2097088, 0, 0, 65472, 65472, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 2097088, 2097088, 2097088, 2097088, 2097088, 2097088, 2097088, 65535, 65535, 65535, 65535,
+    2047, 2047, 2097088, 2097088, 2097088, 2097088, 2097088, 2097088, 2097088, 2097088, 2097088, 2097088, 2097088, 2097088, 2097088, 2097088,
+    2097088, 2097088, 2097088, 2097088, 2097088, 2097088, 2097088, 2097088, 2097088, 2097088, 65535, 65535, 65535, 65535, 2047, 2047,
+    2047, 2047, 65535, 65535, 65535, 65535, 2047, 2047, 2047, 2047, 33554431, 65011712, 65011712, 65011712, 1984, 1984,
+    1984, 2097088, 2033600, 1984, 1984, 0, 0, 67108800, 67045312, 2097088, 67045312, 2097088, 1984, 1984, 1984, 0,
+    0, 65472, 65472, 1984, 1984, 1984, 1984, 1984, 1984, 1984, 1984, 67045312, 2097088, 1984, 1984, 1984,
+    1984, 1984, 1984, 0, 0, 0, 0, 0, 0, 65011712, 65011712, 65011712, 65011712, 65011712, 65011712, 0,
+    0, 0, 0, 65077247, 65077247, 65077247, 65077247, 65077247, 65077247, 0, 0, 0, 0, 2097088, 2097088, 0,
+    0, 0, 0, 2031616, 2031616, 0, 0, 0, 0, 0, 0, 0, 65011712, 0, 0, 2031616,
+    2031616, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 67108863, 0, 67108863, 0, 0, 0, 0, 0, 2097088, 2097088,
+    2097088, 2097088, 2097088, 2097088, 2097088, 2097088, 2097088, 2097088, 2097088, 2097088, 2097088, 2097088, 2097088, 2097088, 2097088, 2097088,
+    2097088, 2097088, 2097088, 2097088, 2097088, 2097088, 2097088, 2097088, 2097088, 2097088, 2097088, 2097088, 1835008, 1835008, 1835008, 1835008,
+    0, 0, 0, 0, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535,
+    65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535,
+    65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535,
+    65535, 65535, 65535, 65535, 65535, 65535, 65535, 2097151, 2097151, 2097151, 2097151, 2097151, 2097151, 2097151, 16777215, 0,
+    0, 0, 0, 0, 0, 0, 67108800, 1114111, 1114111, 1114111, 1114111, 2097151, 8388607, 8388607, 8388607, 8388607,
+    8388607, 8388607, 65011712, 1984, 65011712, 65011712, 65011712, 1984, 1984, 1984, 2097088, 2033600, 0, 0, 67045312, 2097088,
+    67045312, 2097088, 65472, 65472, 65472, 65472, 1984, 1984, 1984, 1984, 1984, 1984, 1984, 1984, 1984, 1984,
+    67108800, 0, 0, 0, 0, 65472, 65472, 65472, 65472, 1984, 1984, 0, 0, 0, 0, 0,
+    0, 67108800, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 8388607, 8388607, 8388607, 8388607,
+    8388607, 8388607, 8388607, 8388607, 8388607, 8388607, 8388607, 8388607, 8388607, 8388607, 8388607, 8388607, 8388607, 8388607, 16777215, 16777215,
+    16777215, 0, 0, 0, 0, 0, 0, 0, 0, 2031616, 2031616, 0, 0, 0, 0, 0,
+    0, 0, 65011712, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 2031616, 2031616, 0, 0, 0, 0, 0, 0, 0, 0, 0, 67108863, 0, 0, 0,
+    0, 2031616, 2031616, 2031616, 2031616, 2031616, 2031616, 2031616, 2031616, 2031616, 2031616, 2031616, 2031616, 1984, 1984, 1984,
+    1984, 1984, 1984, 1984, 1984, 1984, 1984, 1984, 1984, 1984, 1984, 1984, 1984, 0, 0, 0,
+    0, 2031616, 2031616, 2031616, 2031616, 2031616, 2031616, 2031616, 2031616, 2031616, 2031616, 2031616, 2031616, 1984, 1984, 1984,
+    1984, 1984, 1984, 1984, 1984, 1984, 1984, 1984, 1984, 1984, 1984, 1984, 1984, 2031616, 2031616, 2031616,
+    2031616, 2031616, 2031616, 2031616, 2031616, 2031616, 2031616, 1835008, 1835008, 1835008, 1835008, 2047, 2047, 2047, 2047, 2047,
+    2047, 2031616, 33554368, 33554368, 33554368, 33554368, 33554368, 33554368, 33554369, 2047, 2047, 2047, 2047, 33554371, 33554375, 33554383,
+    33554399, 65011712, 65011712, 65011712, 1984, 1984, 1984, 2097088, 2033600, 0, 0, 67045312, 2097088, 67045312, 2097088, 65472,
+    65472, 65472, 65472, 1984, 1984, 1984, 1984, 1984, 1984, 1984, 1984, 1984, 1984, 1984, 1984, 1984,
+    1984, 1984, 1984, 1984, 65011712, 65011712, 65011712, 65011712, 65011712, 65011712, 65472, 65472, 65472, 65472, 67108800, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 2031616, 2031616, 0, 0, 0, 0, 0,
+    0, 0, 65011712, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2031616, 2031616,
+    0, 0, 0, 0,
+]
+
+/// 1 load delay, 2 waits, 4 whole stores, 8 loose REGIMM, 16 a likely branch pays for the slot it skips, 32 big-endian
+pub const VARIANT_FLAGS: [u8; 5] = [
+    15, 9, 0, 16, 32,
 ]
 
 pub const K_SHIFT: u8 = 1
@@ -3290,15 +4155,18 @@ pub const K_LOAD: u8 = 4
 pub const K_STORE: u8 = 5
 
 /// which of the tables below (semantics.py) has its text
-pub const MEANING: [u8; 432] = [
-    0, 0, 0, 0, 0, 0, 0, 0, 0, 2, 3, 3, 0, 0, 0, 0,
+pub const MEANING: [u8; 490] = [
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2, 3, 3, 0, 0,
     0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
     0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
     0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
     0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
     0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 4,
-    4, 0, 0, 0, 4, 4, 0, 0, 0, 0, 0, 0, 0, 0, 4, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 4, 4, 0, 0, 0, 0,
+    4, 4, 0, 0, 0, 0, 0, 0, 0, 0, 0, 4, 0, 0, 0, 0,
     0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
     0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
     0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
@@ -3308,20 +4176,23 @@ pub const MEANING: [u8; 432] = [
     0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
     0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
     0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-    0, 0, 0, 0, 0, 0, 0, 0, 5, 0, 0, 0, 0, 0, 0, 5,
-    1, 0, 3, 3, 3, 3, 0, 0, 0, 0, 1, 0, 1, 0, 0, 0,
-    0, 0, 2, 0, 0, 0, 0, 5, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 5, 0, 0, 0, 0,
+    0, 0, 0, 0, 5, 1, 0, 3, 3, 3, 3, 0, 0, 0, 0, 0,
+    1, 0, 1, 0, 0, 0, 0, 0, 0, 2, 0, 0, 0, 0, 5, 0,
     0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
     0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
     0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
     0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
     0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
     0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 3,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 3, 3,
 ]
 
 /// semantics.SHIFT, THREE, FULL, LOADS, STORES
-pub const TEXT: [str; 432] = [
+pub const TEXT: [str; 490] = [
+    "",
+    "",
     "",
     "",
     "",
@@ -3433,8 +4304,50 @@ pub const TEXT: [str; 432] = [
     "",
     "",
     "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
     "(uint32_t)(int32_t)(int8_t)MIPS_LD8",
     "MIPS_LD8",
+    "",
     "",
     "",
     "",
@@ -3448,7 +4361,11 @@ pub const TEXT: [str; 432] = [
     "",
     "",
     "",
+    "",
     "MIPS_LD32",
+    "",
+    "",
+    "",
     "",
     "",
     "",
@@ -3602,7 +4519,12 @@ pub const TEXT: [str; 432] = [
     "",
     "",
     "",
+    "",
+    "",
+    "",
     "MIPS_ST8",
+    "",
+    "",
     "",
     "",
     "",
@@ -3620,9 +4542,11 @@ pub const TEXT: [str; 432] = [
     "",
     "",
     "",
+    "",
     "(uint32_t)((int32_t){t} >> {n})",
     "",
     "{t} >> {n}",
+    "",
     "",
     "",
     "",
@@ -3752,12 +4676,66 @@ pub const TEXT: [str; 432] = [
     "",
     "",
     "",
+    "",
+    "",
+    "",
     "{s} ^ {t}",
     "{s} ^ {i}",
 ]
 
 /// what cuts a stored value to its size
-pub const STORE_CUT: [str; 432] = [
+pub const STORE_CUT: [str; 490] = [
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
     "",
     "",
     "",
@@ -4045,7 +5023,14 @@ pub const STORE_CUT: [str; 432] = [
     "",
     "",
     "",
+    "",
+    "",
     " & 0xFFFFu",
+    "",
+    "",
+    "",
+    "",
+    "",
     "",
     "",
     "",
@@ -4193,7 +5178,9 @@ pub const STORE_CUT: [str; 432] = [
 ]
 
 /// a branch's condition
-pub const CONDITION: [str; 432] = [
+pub const CONDITION: [str; 490] = [
+    "",
+    "",
     "",
     "",
     "",
@@ -4235,6 +5222,62 @@ pub const CONDITION: [str; 432] = [
     "(MipsSigned){s} < 0",
     "{s} != {t}",
     "{s} != {t}",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
     "",
     "",
     "",
@@ -4629,11 +5672,13 @@ pub const CONDITION: [str; 432] = [
 ]
 
 /// mnemonics
-pub const OP_NAME: [str; 432] = [
+pub const OP_NAME: [str; 490] = [
     "none",
+    "abs.d",
     "abs.s",
     "abs_s",
     "add",
+    "add.d",
     "add.s",
     "add_s",
     "adda_s",
@@ -4676,36 +5721,64 @@ pub const OP_NAME: [str; 432] = [
     "bvfl",
     "bvt",
     "bvtl",
+    "c.eq.d",
     "c.eq.s",
+    "c.f.d",
     "c.f.s",
+    "c.le.d",
     "c.le.s",
+    "c.lt.d",
     "c.lt.s",
+    "c.nge.d",
     "c.nge.s",
+    "c.ngl.d",
     "c.ngl.s",
+    "c.ngle.d",
     "c.ngle.s",
+    "c.ngt.d",
     "c.ngt.s",
+    "c.ole.d",
     "c.ole.s",
+    "c.olt.d",
     "c.olt.s",
+    "c.seq.d",
     "c.seq.s",
+    "c.sf.d",
     "c.sf.s",
+    "c.ueq.d",
     "c.ueq.s",
+    "c.ule.d",
     "c.ule.s",
+    "c.ult.d",
     "c.ult.s",
+    "c.un.d",
     "c.un.s",
     "c_eq_s",
     "c_f_s",
     "c_le_s",
     "c_lt_s",
     "cache",
+    "ceil.l.d",
+    "ceil.l.s",
+    "ceil.w.d",
     "ceil.w.s",
     "cfc1",
     "cfc2",
     "clo",
     "clz",
+    "cop0.none",
     "cop2",
     "ctc1",
     "ctc2",
+    "cvt.d.l",
+    "cvt.d.s",
+    "cvt.d.w",
+    "cvt.l.d",
+    "cvt.l.s",
+    "cvt.s.d",
+    "cvt.s.l",
     "cvt.s.w",
+    "cvt.w.d",
     "cvt.w.s",
     "cvt_s_w",
     "cvt_w_s",
@@ -4713,13 +5786,22 @@ pub const OP_NAME: [str; 432] = [
     "daddi",
     "daddiu",
     "daddu",
+    "ddiv",
+    "ddivu",
     "di",
     "div",
+    "div.d",
     "div.s",
     "div1",
     "div_s",
     "divu",
     "divu1",
+    "dmfc0",
+    "dmfc1",
+    "dmtc0",
+    "dmtc1",
+    "dmult",
+    "dmultu",
     "dsll",
     "dsll32",
     "dsllv",
@@ -4734,7 +5816,11 @@ pub const OP_NAME: [str; 432] = [
     "ei",
     "eret",
     "ext",
+    "floor.l.d",
+    "floor.l.s",
+    "floor.w.d",
     "floor.w.s",
+    "fp.unimplemented",
     "halt",
     "ins",
     "j",
@@ -4744,11 +5830,13 @@ pub const OP_NAME: [str; 432] = [
     "lb",
     "lbu",
     "ld",
+    "ldc1",
     "ldl",
     "ldr",
     "lh",
     "lhu",
     "ll",
+    "lld",
     "lq",
     "lqc2",
     "lui",
@@ -4782,6 +5870,7 @@ pub const OP_NAME: [str; 432] = [
     "mfv",
     "min",
     "min_s",
+    "mov.d",
     "mov.s",
     "mov_s",
     "movn",
@@ -4802,6 +5891,7 @@ pub const OP_NAME: [str; 432] = [
     "mtsab",
     "mtsah",
     "mtv",
+    "mul.d",
     "mul.s",
     "mul_s",
     "mula_s",
@@ -4809,6 +5899,7 @@ pub const OP_NAME: [str; 432] = [
     "mult1",
     "multu",
     "multu1",
+    "neg.d",
     "neg.s",
     "neg_s",
     "nop3",
@@ -4908,11 +5999,16 @@ pub const OP_NAME: [str; 432] = [
     "rfe",
     "rotr",
     "rotrv",
+    "round.l.d",
+    "round.l.s",
+    "round.w.d",
     "round.w.s",
     "rsqrt_s",
     "sb",
     "sc",
+    "scd",
     "sd",
+    "sdc1",
     "sdl",
     "sdr",
     "seb",
@@ -4926,6 +6022,7 @@ pub const OP_NAME: [str; 432] = [
     "sltu",
     "sq",
     "sqc2",
+    "sqrt.d",
     "sqrt.s",
     "sqrt_s",
     "sra",
@@ -4933,6 +6030,7 @@ pub const OP_NAME: [str; 432] = [
     "srl",
     "srlv",
     "sub",
+    "sub.d",
     "sub.s",
     "sub_s",
     "suba_s",
@@ -4964,6 +6062,9 @@ pub const OP_NAME: [str; 432] = [
     "tltu",
     "tne",
     "tnei",
+    "trunc.l.d",
+    "trunc.l.s",
+    "trunc.w.d",
     "trunc.w.s",
     "vabs",
     "vadd",
@@ -5065,12 +6166,59 @@ pub const OP_NAME: [str; 432] = [
 ]
 
 /// float instructions with two operands
-pub const FLOAT_TWO: [str; 432] = [
+pub const FLOAT_TWO: [str; 490] = [
+    "",
+    "",
     "",
     "",
     "",
     "",
     "fp_add",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
     "",
     "",
     "",
@@ -5369,7 +6517,18 @@ pub const FLOAT_TWO: [str; 432] = [
     "",
     "",
     "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
     "fp_sub",
+    "",
+    "",
+    "",
     "",
     "",
     "",
@@ -5501,7 +6660,28 @@ pub const FLOAT_TWO: [str; 432] = [
 ]
 
 /// how a conversion to a whole number rounds
-pub const TO_INT: [str; 432] = [
+pub const TO_INT: [str; 490] = [
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
     "",
     "",
     "",
@@ -5578,6 +6758,15 @@ pub const TO_INT: [str; 432] = [
     "",
     "",
     "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
     "MIPS_FCR31",
     "",
     "",
@@ -5606,7 +6795,28 @@ pub const TO_INT: [str; 432] = [
     "",
     "",
     "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
     "3u",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
     "",
     "",
     "",
@@ -5836,6 +7046,13 @@ pub const TO_INT: [str; 432] = [
     "",
     "",
     "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
     "1u",
     "",
     "",
@@ -5943,7 +7160,7 @@ pub const L_LAST_NO_SIGN: u8 = 4
 pub const L_SORT: u8 = 5
 
 /// how a vector instruction goes over its lanes
-pub const LANE_KIND: [u8; 432] = [
+pub const LANE_KIND: [u8; 490] = [
     0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
     0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
     0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
@@ -5965,16 +7182,78 @@ pub const LANE_KIND: [u8; 432] = [
     0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
     0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
     0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-    1, 3, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0, 0, 0, 0, 3,
     0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-    0, 0, 3, 1, 0, 0, 1, 0, 0, 0, 0, 0, 0, 1, 0, 0,
-    4, 4, 0, 0, 0, 0, 0, 3, 4, 0, 0, 0, 0, 0, 3, 0,
-    0, 0, 0, 0, 0, 1, 2, 0, 3, 2, 0, 3, 5, 5, 5, 5,
-    1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 3, 0, 0, 0, 0,
+    0, 0, 3, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 1, 0, 0,
+    1, 0, 0, 0, 0, 0, 0, 1, 0, 0, 4, 4, 0, 0, 0, 0,
+    0, 3, 4, 0, 0, 0, 0, 0, 3, 0, 0, 0, 0, 0, 0, 1,
+    2, 0, 3, 2, 0, 3, 5, 5, 5, 5, 1, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
 ]
 
 /// what it does with one
-pub const LANE_TEXT: [str; 432] = [
+pub const LANE_TEXT: [str; 490] = [
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
     "",
     "",
     "",
@@ -6410,7 +7689,65 @@ pub const LANE_TEXT: [str; 432] = [
 ]
 
 /// what a lane that is missing counts as
-pub const LANE_INVALID: [str; 432] = [
+pub const LANE_INVALID: [str; 490] = [
+    "0x7F800000u",
+    "0x7F800000u",
+    "0x7F800000u",
+    "0x7F800000u",
+    "0x7F800000u",
+    "0x7F800000u",
+    "0x7F800000u",
+    "0x7F800000u",
+    "0x7F800000u",
+    "0x7F800000u",
+    "0x7F800000u",
+    "0x7F800000u",
+    "0x7F800000u",
+    "0x7F800000u",
+    "0x7F800000u",
+    "0x7F800000u",
+    "0x7F800000u",
+    "0x7F800000u",
+    "0x7F800000u",
+    "0x7F800000u",
+    "0x7F800000u",
+    "0x7F800000u",
+    "0x7F800000u",
+    "0x7F800000u",
+    "0x7F800000u",
+    "0x7F800000u",
+    "0x7F800000u",
+    "0x7F800000u",
+    "0x7F800000u",
+    "0x7F800000u",
+    "0x7F800000u",
+    "0x7F800000u",
+    "0x7F800000u",
+    "0x7F800000u",
+    "0x7F800000u",
+    "0x7F800000u",
+    "0x7F800000u",
+    "0x7F800000u",
+    "0x7F800000u",
+    "0x7F800000u",
+    "0x7F800000u",
+    "0x7F800000u",
+    "0x7F800000u",
+    "0x7F800000u",
+    "0x7F800000u",
+    "0x7F800000u",
+    "0x7F800000u",
+    "0x7F800000u",
+    "0x7F800000u",
+    "0x7F800000u",
+    "0x7F800000u",
+    "0x7F800000u",
+    "0x7F800000u",
+    "0x7F800000u",
+    "0x7F800000u",
+    "0x7F800000u",
+    "0x7F800000u",
+    "0x7F800000u",
     "0x7F800000u",
     "0x7F800000u",
     "0x7F800000u",
@@ -6846,7 +8183,7 @@ pub const LANE_INVALID: [str; 432] = [
 ]
 
 /// the lanes of the second operand of a sort
-pub const SORT_SWAP: [u32; 432] = [
+pub const SORT_SWAP: [u32; 490] = [
     0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
     0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
     0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
@@ -6872,12 +8209,16 @@ pub const SORT_SWAP: [u32; 432] = [
     0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
     0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
     0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 177, 27, 177, 27,
     0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 177, 27, 177, 27, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
 ]
 
 /// which lanes of a sort keep the higher one
-pub const SORT_HIGH: [u8; 432] = [
+pub const SORT_HIGH: [u8; 490] = [
     0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
     0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
     0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
@@ -6903,39 +8244,47 @@ pub const SORT_HIGH: [u8; 432] = [
     0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
     0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
     0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 10, 12, 5, 3,
     0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 10, 12, 5, 3, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
 ]
 
 /// 1: leaves a waiting prefix waiting
-pub const KEEP_PREFIX: [u8; 432] = [
+pub const KEEP_PREFIX: [u8; 490] = [
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
     0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
     0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
     0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 0, 0,
     0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
     0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
     0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0,
+    0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 1, 1,
+    1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
     0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 0, 0,
-    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-    0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0,
-    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-    0, 0, 0, 1, 1, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-    0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0,
-    0, 0, 0, 0, 1, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
 ]
 
 /// the constants a prefix can put in
