@@ -53,3 +53,17 @@ pub fn probe(d: [u8]) -> std.bytes.Bytes fails { lift.BadJob } {
     out.push_bytes(texts.view_of())
     out
 }
+
+/// Job: "ARS1", numbers of 64 bits, each once. Result: the same in python_order()'s order.
+pub fn order(d: [u8]) -> std.bytes.Bytes fails { lift.BadJob } {
+    let r = lift.Reader { at: 0 }
+    if r.u32(d)? != 0x3153_5241 { fail lift.BadJob { at: 0 } }
+    let keys: Vec<i64> = []
+    while r.at < d.len() {
+        let low = r.u32(d)?.to_u64()
+        keys.push((r.u32(d)?.to_u64() << 32 | low).to_i64())
+    }
+    let out = std.bytes.Bytes.new()
+    for k in python_order(keys.view_of()) { out.push_u64_le(k.to_u64()) }
+    out
+}

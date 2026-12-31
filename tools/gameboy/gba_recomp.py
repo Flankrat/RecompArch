@@ -155,7 +155,6 @@ def recompile(rom, name, out_dir, missed=(), max_function=1500, per_file=6000, e
     head = ('#define GBA_EVERY\n' if every else '') + HEAD
     groups = code.groups(max_function)
     symbol = lambda a, t: f'{name}_{emit_blocks.name_of(a, t)}'
-    places = emit_blocks.places_of(groups, symbol)
     os.makedirs(out_dir, exist_ok=True)
     names = [symbol(g[0], thumb) for thumb, g in groups]
     header = f'{name}_code.h'
@@ -170,8 +169,8 @@ def recompile(rom, name, out_dir, missed=(), max_function=1500, per_file=6000, e
                                    f'{{ [0 ... {longest - 1}] = 1 }};\n\n{text}')
             files.append(path)
         text, size, longest = '', 0, 1
-    for (thumb, g), n in zip(groups, names):
-        text += emit_blocks.emit(code, (thumb, g), places, name=symbol)
+    for (thumb, g), n, function in zip(groups, names, emit_blocks.emit_all(code, groups, symbol)):
+        text += function
         text += f'static const uint32_t {n}_at[] = {{ {", ".join(hex(a - ROM) for a in g)} }};\n'
         text += f'const RetroFunc {n}_entry = {{ (RetroFn){n}, {n}_at, {"s_thumb" if thumb else "0"}, {len(g)} }};\n\n'
         size += len(g)

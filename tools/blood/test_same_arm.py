@@ -6,9 +6,12 @@
   python tools/blood/test_same_arm.py --help
 
 decode: every Thumb halfword, and random words aimed at every instruction, for every version of the processor and
-some odd mixes of features: all fields of the decoded instruction, the registers it reads and writes, NEON's C++.
-find: --rounds times 100 random programs (arm_programs.py), and every --object (a linked ELF file): all of Program,
-and then every file emit_functions.write() makes of it, with random options.
+some odd mixes of features (and the order Python goes through sets of numbers, which the finder needs): all fields of the decoded instruction, the registers it reads and writes, NEON's C++.
+find: --rounds times 100 random programs (arm_programs.py), and every --object (a linked ELF file): all of Program.
+write: the same, and every file emit_functions.write() makes of what Blood found, with random options.
+blocks: the Game Boy Advance's C (emit_blocks.py) of random programs and of random instructions of every kind.
+damaged: job files cut off and with words changed: refused or answered in time, a cut one never answered; results cut off or
+changed: never an error in the bridge, and the Python side does the work.
 Stops at the first difference and prints it.
 """
 import argparse
@@ -33,7 +36,7 @@ os.environ['RECOMP_BLOOD'] = '0'
 import arm_programs  # noqa: E402
 import blood_arm    # noqa: E402
 import blood_run    # noqa: E402
-from arm import emit_functions, flow, isa, neon, thumb2, v5te, v6k   # noqa: E402
+from arm import emit_blocks, emit_functions, flow, isa, neon, thumb2, v5te, v6k   # noqa: E402
 
 FEATURES = {'THUMB': 1, 'V5': 2, 'BLX': 4, 'V6': 8, 'HINTS': 16, 'UNALIGNED': 32, 'V7': 64, 'THUMB2': 128, 'DIV': 256}
 ARCHES = {**isa.ARCHES, 'v7a+div': isa.V7A | {'DIV'}}
@@ -43,6 +46,11 @@ FLOWS = (None, 'jump', 'call', 'callx', 'return', 'computed', 'computed-call', '
 EXTS = (None, 'v5te', 'v6k', 'v7a')
 SHIFTS = (None, 'lsl', 'lsr', 'asr', 'ror', 'rrx')
 features = lambda arch: sum(b for n, b in FEATURES.items() if n in arch)
+
+
+def stop(why):
+    print('DIFFERENT:', why, flush=True)
+    sys.exit(1)
 
 
 def blood(what, data):
@@ -112,16 +120,31 @@ def decode_all(words, thumb, arch, label):
             texts += 4 + n
         if python is None:
             if op:
-                sys.exit(f'{label} {w:08x}: Python has none, Blood {NAMES[op]}')
+                stop(f'{label} {w:08x}: Python has none, Blood {NAMES[op]}')
             continue
         if python.op == 'UNDEF':
             small[10] = small[19] = 0
         want = as_blood(python)
         if NAMES[op] != name_of(python) or (small, big, imm) != want or text is not None and text != python.code:
-            sys.exit(f'{label} {w:08x}: Python {python}\n{want}\n{python.code if text else ""}\nBlood {NAMES[op]}\n{(small, big, imm)}\n{text}')
+            stop(f'{label} {w:08x}: Python {python}\n{want}\n{python.code if text else ""}\nBlood {NAMES[op]}\n{(small, big, imm)}\n{text}')
+
+
+def test_order(rng):
+    for _ in range(o.rounds * 5):
+        base, step = rng.choice((0, 0x100000, 0x8000000, -200)), rng.choice((1, 4, 4, 1024))
+        numbers = list(dict.fromkeys(base + step * rng.randrange(rng.choice((10, 300, 100000))) for _ in range(rng.choice((3, 6, 20, 80, 500, 9000)))))
+        if rng.random() < .3:
+            numbers.append(-1)
+        want = set()
+        for n in numbers:
+            want.add(n)
+        got = blood('arm-order', struct.pack(f'<I{len(numbers)}q', 0x31535241, *numbers))
+        if list(struct.unpack(f'<{len(numbers)}q', got)) != list(want) or blood_arm.python_order(numbers) != list(want):
+            stop(f'the order of a set of {len(numbers)} numbers')
 
 
 def test_decode(rng):
+    test_order(rng)
     for name, arch in ARCHES.items():
         if 'THUMB' in arch:
             decode_all([h << 16 | rng.choice((0xF800, 0xE800, 0xF801, 0xE801, rng.getrandbits(16))) for h in range(0x10000)], True, arch, f'{name} Thumb')
@@ -163,10 +186,10 @@ def find_both(arch, made, entries, options, label):
     if done is None or isinstance(python, Exception):
         if done is None and isinstance(python, Exception):
             return None
-        sys.exit(f'{label}: Python {python!r:.300}, Blood {done!r:.300}')
+        stop(f'{label}: Python {python!r:.300}, Blood {done!r:.300}')
     why = blood_arm.difference(python, done) or image.written != other.written and 'written'
     if why:
-        sys.exit(f'{label}: {why:.3000}')
+        stop(f'{label}: {why:.3000}')
     return done
 
 
@@ -184,22 +207,26 @@ def write_both(program, options, label):
     put, emit_functions._put = emit_functions._put, lambda path, text: python.__setitem__(path, text)
     try:
         emit_functions.python_write(program, '', options)
+    except KeyError:                    # (a function with no instruction at its start, only at places for exceptions)
+        if all(f.entry in f.code for f in program.functions.values()):
+            raise
+        python = None
     finally:
         emit_functions._put = put
     os.environ['RECOMP_BLOOD'] = '1'
     texts = blood_arm.write(program, options, None, '')
     os.environ['RECOMP_BLOOD'] = '0'
     if texts is None:
-        if not program.functions:
+        if not program.functions or python is None:
             return
-        sys.exit(f'{label}: not written, {options}')
+        stop(f'{label}: not written, {options}')
     if [n for n, _ in texts] != list(python):
-        sys.exit(f'{label}: files {[n for n, _ in texts]} and {list(python)}, {options}')
+        stop(f'{label}: files {[n for n, _ in texts]} and {list(python)}, {options}')
     for name, text in texts:
         if text != python[name]:
             a, b = python[name].split('\n'), text.split('\n')
             k = next((k for k, (x, y) in enumerate(zip(a, b)) if x != y), min(len(a), len(b)))
-            sys.exit(f'{label}: {name}, line {k + 1}, {options}\nPython {a[max(0, k - 2):k + 2]}\nBlood  {b[max(0, k - 2):k + 2]}')
+            stop(f'{label}: {name}, line {k + 1}, {options}\nPython {a[max(0, k - 2):k + 2]}\nBlood  {b[max(0, k - 2):k + 2]}')
     SEEN['instructions written'] = SEEN.get('instructions written', 0) + sum(f.size() for f in program.functions.values())
 
 
@@ -219,33 +246,151 @@ def count(program):
         SEEN[name] = SEEN.get(name, 0) + len(getattr(program, name))
 
 
+def some_programs(rng):
+    """(what it is, arguments of find_both()) of the random programs"""
+    compiled = arm_programs.bases()
+    for _ in range(o.rounds * 100):
+        seed = rng.getrandbits(48)
+        yield f'program {seed}', arm_programs.program(random.Random(seed), compiled)
+
+
 def test_find(rng):
     sys.stderr = open(os.devnull, 'w')      # (blood_arm.py tells of every run)
-    refused, compiled = 0, arm_programs.bases()
-    for r in range(o.rounds * 100):
-        seed = rng.getrandbits(48)
-        made = arm_programs.program(random.Random(seed), compiled)
-        done = find_both(*made, f'program {seed}')
+    refused = 0
+    for label, made in some_programs(rng):
+        done = find_both(*made, label)
         if done is None:
             refused += 1
         else:
             count(done)
-            write_both(done, some_options(rng, done.image), f'program {seed}')
     for path in o.object:
-        arch, made, entries = read_elf(path)
-        done = find_both(arch, made, entries, {}, path)
-        count(done)
-        for _ in range(3):
-            write_both(done, some_options(rng, done.image), path)
+        count(find_both(*read_elf(path), {}, path))
     sys.stderr = sys.__stderr__
     print(f'find: {o.rounds * 100} random programs and {len(o.object)} compiled ones the same, {refused} an error on both sides')
     print('  ' + ', '.join(f'{k}: {v}' for k, v in sorted(SEEN.items())))
 
 
-TESTS = {'decode': test_decode, 'find': test_find}
+def test_write(rng):
+    sys.stderr = open(os.devnull, 'w')
+    for label, (arch, made, entries, options) in [*some_programs(rng), *((path, (*read_elf(path), {})) for path in o.object)]:
+        image = arm_programs.image_of(made)
+        os.environ['RECOMP_BLOOD'] = '1'
+        done = blood_arm.discover(image, entries, ARCHES[arch], progress=None, python=None, **{'pointers': True, 'gaps': True, 'hints': (), **options})
+        os.environ['RECOMP_BLOOD'] = '0'
+        for _ in range(3 if label in o.object else 1):
+            if done is not None:
+                write_both(done, some_options(rng, image), label)
+    sys.stderr = sys.__stderr__
+    print(f'write: {SEEN["instructions written"]} instructions of {o.rounds * 100} random programs and {len(o.object)} compiled ones the same')
+
+
+def test_blocks(rng):
+    sys.stderr = open(os.devnull, 'w')
+    compiled, done = arm_programs.bases(), 0
+    for r in range(o.rounds * 20):
+        seed = rng.getrandbits(48)
+        own = random.Random(seed)
+        arch = own.choice((isa.V4T, isa.V4T, isa.V4))
+        pieces, places = [], []
+        for thumb in (False, True)[:1 + (arch is isa.V4T)]:         # words as they come, but for the ones that are none
+            step, base = (2, 0x8010000) if thumb else (4, 0x8000000 + own.choice((0, 4)))
+            words = [own.getrandbits(16) if thumb else arm_programs.some_words(own, 1, arm_programs.RARE[-1:] if own.random() < .1 else arm_programs.RARE)[0] & 0xEFFFFFFF
+                     for _ in range(own.randrange(1, 400))]
+            pieces.append(flow.Segment(base, b''.join(w.to_bytes(step, 'little') for w in words), code=True))
+            places += [(base + step * k, thumb) for k in range(len(words)) if own.random() < .7]
+        image = flow.Image(pieces)
+        code = emit_blocks.Code(lambda a: image.read(a, 2), lambda a: image.read(a, 4), arch)
+        if own.random() < .5:
+            _, made, entries, options = arm_programs.program(own, compiled)
+            image = arm_programs.image_of(made)
+            code.take(flow.python_discover(image, [e for e in entries if arch is isa.V4T or not e[1]], arch, **options))
+        code.follow(places)
+        groups = code.groups(own.choice((1, 7, 100, 1500)))
+        name = lambda a, t: f'game_{emit_blocks.name_of(a, t)}'
+        names = emit_blocks.places_of(groups, name)
+        os.environ['RECOMP_BLOOD'] = '1'
+        texts = blood_arm.blocks(code, groups, name, None)
+        os.environ['RECOMP_BLOOD'] = '0'
+        if groups and texts is None:
+            stop(f'blocks {seed}: not written')
+        for group, text in zip(groups, texts or ()):
+            python = emit_blocks.emit(code, group, names, name=name)
+            if text != python:
+                a, b = next((x, y) for x, y in zip(python.split('\n') + [''], text.split('\n') + ['']) if x != y)
+                stop(f'blocks {seed}: {name(group[1][0], group[0])}\nPython {a}\nBlood  {b}')
+            done += len(group[1])
+    sys.stderr = sys.__stderr__
+    print(f'blocks: {done} instructions the same')
+
+
+def test_damaged(rng):
+    sys.stderr = open(os.devnull, 'w')
+    jobs, results, start = [], [], blood_run.start
+
+    def kept(what, data):
+        out = start(what, data)
+        jobs.append((what, data))
+        results.append((what, out))
+        return out
+    os.environ['RECOMP_BLOOD'] = '1'
+    blood_run.start = kept
+    compiled = arm_programs.bases()
+    for name, entry, segments in rng.sample(compiled, 3):
+        image = arm_programs.image_of((segments, [segments[0][0] + 64]))
+        program = flow.discover(image, [(entry & ~1, bool(entry & 1))], isa.V6K, hints=[entry])
+        blood_arm.write(program, emit_functions.Options(header='x.h'), None, '')
+        code = emit_blocks.Code(lambda a: image.read(a, 2), lambda a: image.read(a, 4), isa.V4T)
+        code.take(program)
+        blood_arm.blocks(code, code.groups(200), emit_blocks.name_of, None)
+    for segments in ([], [flow.Segment(0x100000, b'', code=True)], [flow.Segment(0x100001, b'\x1e', code=True)], [flow.Segment(0x100002, b'\x1e\xff\x2f', code=True)]):
+        image = flow.Image(segments)
+        for entries in ([], [(0x100000, False)], [(0x100001, True)], [(0x100002, True)], [(0xFFFFFFFE, True)]):
+            a, b = flow.python_discover(image, entries, isa.V7A), flow.discover(image, entries, isa.V7A)
+            if blood_arm.difference(a, b):
+                stop(f'tiny program {segments} {entries}: {blood_arm.difference(a, b)}')
+    if any(out is None for _, out in results):
+        stop(f'a job was refused: {[what for what, out in results if out is None]}')
+    blood_run.start, blood_run.TIME_LIMIT = start, 60
+    answered = 0
+    for k in range(o.rounds * 10):
+        what, data = rng.choice(jobs)
+        started = time.time()
+        if k & 1:
+            cut = data[:rng.choice((rng.randrange(len(data)), 4 * rng.randrange(len(data) // 4), rng.randrange(min(200, len(data))), len(data) - 1, len(data) - 4))]
+            if blood_run.start(what, cut) is not None:
+                stop(f'{what}: a job cut to {len(cut)} of {len(data)} bytes was answered')
+        else:
+            data = bytearray(data)
+            for _ in range(rng.choice((1, 1, 5, 50))):
+                at = rng.choice((4 * rng.randrange(1, len(data) // 4 - 1), 4 * rng.randrange(1, 40)))
+                data[at:at + 4] = rng.choice((0, 1, 2, 0x7FFFFFFF, 0xFFFFFFFF, 0x80000000, rng.getrandbits(32), rng.getrandbits(16), 0x100000)).to_bytes(4, 'little')
+            answered += blood_run.start(what, bytes(data)) is not None
+        if time.time() - started > 50:
+            stop(f'{what}: a damaged job took too long')
+    image = arm_programs.image_of((compiled[0][2], []))
+    entries = [(compiled[0][1] & ~1, bool(compiled[0][1] & 1))]
+    right = flow.discover(image, entries, isa.V6K)
+    options = emit_functions.Options(header='x.h')
+    for k in range(o.rounds * 5):
+        cut = rng.random()
+        blood_run.start = lambda what, data: (lambda out: out[:int(len(out) * cut)])(start(what, data))
+        if blood_arm.difference(right, flow.discover(image, entries, isa.V6K)):
+            stop(f'a finder result cut at {cut} was believed')
+        if blood_arm.write(right, options, None, '') is not None:
+            stop(f'a writer result cut at {cut} was believed')
+    blood_run.start = start
+    os.environ['RECOMP_BLOOD'] = '0'
+    sys.stderr = sys.__stderr__
+    print(f'damaged: {o.rounds * 5} cut jobs refused, {o.rounds * 5} changed ones refused or answered ({answered}), {o.rounds * 5} cut results left to Python')
+
+
+TESTS = {'decode': test_decode, 'find': test_find, 'write': test_write, 'blocks': test_blocks, 'damaged': test_damaged}
 if __name__ == '__main__':
     for name, test in TESTS.items():
         if not o.only or name in o.only:
             started = time.time()
-            test(random.Random(f'{name} {o.seed}'))
+            try:
+                test(random.Random(f'{name} {o.seed}'))
+            finally:
+                sys.stderr = sys.__stderr__     # (an error in here must be seen)
             print(f'  {name}: {time.time() - started:.0f} s')

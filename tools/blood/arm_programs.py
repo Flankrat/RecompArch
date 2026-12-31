@@ -180,7 +180,7 @@ class Arm:
             self.data(13, a, 0, b)
 
     def idiom(self):
-        rng, k = self.rng, self.rng.randrange(27)
+        rng, k = self.rng, self.rng.randrange(34)
         r, t = rng.sample(range(8), 2)
         n = rng.choice((1, 2, 3, 4, 7, 8, 15))
         if k == 0:              # a table of branches
@@ -299,9 +299,46 @@ class Arm:
                 self.ordinary()
             self.branch(top)
         elif k == 25:           # MOVW: a limit that doesn't fit
-            self.w(0xE3000000 | t << 12 | rng.choice((3, 5, 1003, 1024)), 0xE1500000 | r << 16 | t)
+            self.w(0xE3000000 | t << 12 | rng.choice((3, 5, 1003, 1023, 1023, 1024)), 0xE1500000 | r << 16 | t)
             self.branch(self.here + 40, cond=8)
             self.w(0xE08FF100 | r, 0xE1A00000)
+            for to in self.table_row(8):
+                self.branch(to)
+        elif k in (26, 27, 28):     # few values, and what happens to them depends on a comparison
+            self.w(0xE2000000 | r << 16 | t << 12 | rng.choice((3, 7, 7, 15)))
+            for _ in range(rng.randrange(1, 4)):
+                other = rng.choice((t, r))
+                self.w(rng.choice((0xE3500000 | t << 16 | n, 0xE3500000 | t << 16 | n, 0xE2500000 | t << 16 | other << 12 | n, 0xE3100000 | t << 16 | n, 0xE1B00000 | other << 12 | t,
+                                   0xE1500000 | t << 16 | other, 0xE2100000 | t << 16 | other << 12 | n)))
+                self.w(rng.randrange(14) << 28 | rng.choice((0x3A00000, 0x2800000 | t << 16, 0x2400000 | t << 16, 0x1A00000 | r, 0x3E00000, 0x2600000 | t << 16)) & ~(0xFF if False else 0) | t << 12 | rng.randrange(8))
+            self.w(rng.choice((0xE2000007, 0xE1A00000, 0xE0200000 | r, 0xE3C00001, 0xE0800000 | t)) & ~(15 << 16) | (t << 16) | t << 12 | (t if rng.random() < .3 else 0))
+            self.w(0xE08FF100 | t, 0xE1A00000)
+            for to in self.table_row(16):
+                self.branch(to)
+        elif k == 29:           # a function that begins late, and never ends
+            self.fixups.append((self.here, self.here + 4, 0))
+            self.w(0)
+            for _ in range(rng.choice((3, 4, 5, 5, 6))):
+                self.w(0xE1A00000 | self.reg() << 12 | self.reg() << 0 | 0x20)
+            self.w(rng.choice((0xE92D4010, 0xE52DE004)))
+            self.w(0xE2800001 | r << 16 | r << 12)
+            self.branch(self.here - 4)
+        elif k == 30:           # signed bytes and halfwords out of a table, or kept words
+            self.w(0xE2000003 | r << 16 | t << 12, 0xE28F0000 | r << 12 | 16)
+            self.w(rng.choice((0xE19000D0, 0xE0D000B2, 0xE0C000D0, 0xE1B000F2, 0xE4900004, 0xE5B00004)) | r << 16 | t << 12 if rng.random() < .3 else 0xE19000D0 | r << 16 | t << 12 | t)
+            self.w(0xE08FF100 | t)
+            self.w(0xE1A00000, 0xE1A00000, *(rng.choice((0x01FF02FE, 0x0203FE01, 0x05040302, 0xFFFE0104)) for _ in range(3)))
+            self.ordinary()
+        elif k in (31, 32):     # the number goes by way of memory, and its place may change
+            b = rng.choice([x for x in range(8) if x not in (r, t)] + [SP])
+            self.w(0xE2000007 | r << 16 | t << 12)
+            for _ in range(rng.choice((1, 1, 2))):
+                self.w(0xE5800004 | b << 16 | t << 12)
+            for _ in range(rng.choice((0, 1, 1, 2))):
+                self.w(rng.choice((0xE2800004 | b << 16 | b << 12, 0xE2400004 | b << 16 | b << 12, 0xE5900000 | b << 16 | b << 12, 0xE5C00004 | b << 16 | r << 12, 0xE5800004 | b << 16 | r << 12,
+                                   0xE1C000B4 | b << 16 | r << 12, 0xE5800008 | b << 16 | r << 12, 0xE5D00004 | b << 16 | t << 12, 0xE2800000 | b << 16 | r << 12, 0xE1A00000 | r << 12 | t)))
+            self.w(0xE5900000 | b << 16 | t << 12 | rng.choice((4, 4, 4, 0, 8)))
+            self.w(0xE08FF100 | rng.choice((t, t, r)), 0xE1A00000)
             for to in self.table_row(8):
                 self.branch(to)
         else:
@@ -584,7 +621,7 @@ def pointers(rng, count, places):
 
 def program(rng, compiled):
     """-> (arch name, Image's arguments, entries, options)"""
-    if compiled and rng.random() < .35:                     # a compiled one, spoiled
+    if compiled and rng.random() < .1:                     # a compiled one, spoiled
         name, entry, segments = rng.choice(compiled)
         arch = rng.choice([a for a in ('v4t', 'v5te', 'v6k', 'v7a') if a in name] or ('v6k', 'v6k', 'v7a', 'v5te'))
         segments = [(a, spoil(rng, d, rng.choice((0, 1, 5, 20))) if c else d, c, k) for a, d, c, k in segments]
@@ -600,12 +637,12 @@ def program(rng, compiled):
         places = [base + (rng.randrange(len(segments[0][1])) & ~3) for _ in range(20)]
     else:
         arch = rng.choice(('v4', 'v4t', 'v4t', 'v5te', 'v6k', 'v6k', 'v7a', 'v7a'))
-        both, size, base = 'THUMB' in isa.ARCHES[arch], rng.choice((64, 256, 1024, 1024, 3000, 6000)) & ~3, rng.choice((0x100000, 0x8000000, 0, 0xFFF00000))
+        both, size, base = 'THUMB' in isa.ARCHES[arch], rng.choice((64, 256, 256, 500, 500, 1024, 1024, 1024, 5000)) & ~3, rng.choice((0x100000, 0x8000000, 0, 0xFFF00000))
         first = both and rng.random() < .5
         data = code_of(rng, isa.ARCHES[arch], base, size, first)
         states = [(base, size, first)]
         if both and rng.random() < .5:                      # the other state behind it
-            more = rng.choice((200, 1000)) & ~3
+            more = rng.choice((200, 200, 600)) & ~3
             data += code_of(rng, isa.ARCHES[arch], base + size, more, not first)
             states.append((base + size, more, not first))
         data = spoil(rng, data, rng.choice((0, 0, 0, 2, 9)))
@@ -617,7 +654,7 @@ def program(rng, compiled):
         entries = [(base, first)] + [(b + (rng.randrange(n) & ~(1 if t else 3)), t) for b, n, t in states for _ in range(rng.choice((0, 1, 3)))]
         at = base + len(data) + 3 & ~3
         if rng.random() < .5 and at < 0xFFFFF000:
-            segments.append((at + 0x100, exception_tables(rng, at + 0x100, base, len(data) or 4, first), rng.random() < .1, True))
+            segments.append((at + 0x100, exception_tables(rng, at + 0x100, base, max(4, len(data)), first), rng.random() < .1, True))
             at += 0x100 + len(segments[-1][1]) + 0x40
         if rng.random() < .7 and at < 0xFFFFF000:
             segments.append((at + rng.randrange(4), pointers(rng, rng.randrange(1, 40), places), False, rng.random() < .3))

@@ -308,10 +308,8 @@ fn cover(m: Image, mut covered: Vec<u8>, f: Func) {
 }
 
 fn cover_code(m: Image, mut covered: Vec<u8>, a: i64, size: u8, what: u8) {
-    let p = cover_place(m, a)
-    if p < 0 { return }
-    covered[p.to_u64()] = what
-    if size == 4 { covered[p.to_u64() + 2] = what }
+    mark(m, mut covered, a, what)
+    if size == 4 { mark(m, mut covered, a + 2, what) }      // (its second half may lie past the end)
 }
 
 fn cover_words(m: Image, mut covered: Vec<u8>, literals: Ints) {

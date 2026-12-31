@@ -4,6 +4,7 @@
   discover(...)   what tools/arm/flow.py discover() finds: the same Program. It asks here first, and does the work itself when
                   the answer is None: no program, something it leaves to Python, a damaged result.
   write(...)      the files of tools/arm/emit_functions.py write(), for a Program that discover() here has found.
+  blocks(...)     the C functions of tools/arm/emit_blocks.py emit_all() (Game Boy Advance).
 
 An instruction is worked out from its word by tools/arm/isa.py, as always, and only when somebody asks for a function's
 `code`: the writer in Blood needs none of them.
@@ -99,6 +100,8 @@ class _Decoded:
         while not s.address <= address < s.end:         # (an empty one at the same address)
             k -= 1
             s = self.image.segments[k]
+        if address + size > s.end:                      # (its second half is in the next piece, or nowhere)
+            return s.data[address - s.address:], self.image.read(address + 2, 2)
         return int.from_bytes(s.data[address - s.address:address - s.address + size], 'little')
 
     def _decode(self, address, tag, thumb):
@@ -352,6 +355,44 @@ def write(program, options, python, folder):
                 sys.exit(f'ARM writers differ: {name}, line {k + 1}\n--- python\n' + '\n'.join(a[max(0, k - 3):k + 2]) + '\n--- blood\n' + '\n'.join(b[max(0, k - 3):k + 2]))
         note = ', all the same'
     print(f'blood ARM writer: {len(texts)} files, {time.perf_counter() - started:.2f} s{note}', file=sys.stderr)
+    return texts
+
+
+def blocks(code, groups, name, python):
+    """emit_blocks.emit_all(), or None: then Python does it. python() does it in any case (RECOMP_BLOOD=check)"""
+    if blood_run.program() is None or not groups or not code.arch <= {'V4', 'THUMB'} or sum(len(g) for _, g in groups) != len(code):
+        return None
+    started = time.perf_counter()
+    job = blood_run.Job()
+    job.u32(0x31425241, _features(code.arch), len(groups))
+    try:
+        for thumb, addresses in groups:
+            job.text(name(addresses[0], thumb))
+            job.u32(int(thumb))
+            job.list(addresses)
+            insns = code.insns[thumb]
+            job.list(insns[a].word for a in addresses)
+    except (struct.error, KeyError):
+        return None
+    data = blood_run.start('arm-blocks', job.data())
+    if data is None:
+        return None
+    texts, at = [], 4
+    while at < len(data):
+        n = int.from_bytes(data[at:at + 4], 'little')
+        texts.append(data[at + 4:at + 4 + n].decode('utf-8', 'replace'))
+        at += 4 + n
+    if data[:4] != b'ARC1' or at != len(data) or len(texts) != len(groups):
+        print('blood ARM block writer not used (a damaged result); the Python one does the work', file=sys.stderr)
+        return None
+    note = ''
+    if blood_run.checking():
+        for (thumb, addresses), a, b in zip(groups, python(), texts):
+            if a != b:
+                line = next((x, y) for x, y in zip(a.split('\n'), b.split('\n')) if x != y) if a.split('\n') != b.split('\n') else ''
+                sys.exit(f'ARM block writers differ: {name(addresses[0], thumb)}\n--- python, blood\n{line}')
+        note = ', all the same'
+    print(f'blood ARM block writer: {len(texts)} functions, {time.perf_counter() - started:.2f} s{note}', file=sys.stderr)
     return texts
 
 
