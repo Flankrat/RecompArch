@@ -1,0 +1,279 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Writing the functions of a PlayStation 3 program as C++ (tools/ps3/ppu_translate.py write_function), and the
+// command tools/blood_ps3.py starts.
+namespace ps3
+
+/// The end of a line: the number of instructions not yet taken off the thread's budget.
+fn pay(mut o: superh.Out, mut done: u64) {
+    if done == 0 { return }
+    o.s("    c.budget -= ")
+    o.n(done)
+    o.s(";\n")
+    done = 0
+}
+
+/// A function being written.
+struct Writer {
+    /// by number of the instruction: whose it is (the number of the function + 1), and whether a label stands there
+    mine: Vec<u32>, label: Vec<u32>, number: u32,
+}
+
+fn hex(mut o: superh.Out, v: u64) { o.s("0x"); o.h8(v); o.s("u") }
+
+/// On to a place: in this function, another function, or wherever.
+fn Writer.jump(x: Writer, p: Prog, f: Finder, target: u64, mut o: superh.Out) {
+    let i = p.at(target)
+    if i != NONE && x.mine[i] == x.number {
+        o.s("goto L_")
+        o.h8(target)
+        o.s(";")
+    } else if i != NONE && f.is_start[i] {
+        o.s("PPU_TAIL ppu_")
+        o.h8(target)
+        o.s("(c);")
+    } else {
+        o.s("PPU_JUMP(")
+        hex(mut o, target)
+        o.s(")")
+    }
+}
+
+/// "if (the branch at w is taken) "
+fn if_taken(w: u32, mut o: superh.Out) { o.s("if (ps3::BranchTaken(c, "); hex(mut o, w.to_u64()); o.s(")) ") }
+
+fn write_function(p: Prog, f: Finder, n: u64, mut x: Writer, mut o: superh.Out) {
+    let start = f.firsts[n].to_u64()
+    x.number += 1
+    let order = f.codes[n].clone()
+    order.sort()
+    for i in order { x.mine[i.to_u64()] = x.number }
+    for i in order {
+        let w = p.words[i.to_u64()]
+        let op = p.ops[i.to_u64()]
+        if w & 1 != 0 { continue }
+        if op == I_B || op == I_BC { x.name(p, branch_target(w, p.address(i.to_u64()))) }
+        if op == I_BCCTR { for t in f.table(p.address(i.to_u64())) { x.name(p, t.to_u64()) } }
+    }
+    o.s("void ppu_")
+    o.h8(start)
+    o.s("(ps3::Ppu& c)\n{\n")
+    let done: u64 = 0
+    if p.address(order[0].to_u64()) != start {
+        x.name(p, start)
+        o.s("    ")
+        x.jump(p, f, start, mut o)
+        o.s("\n")
+    }
+    for k in 0..order.len() {
+        let i = order[k].to_u64()
+        let a = p.address(i)
+        if x.label[i] == x.number {
+            pay(mut o, mut done) // by those who come from above
+            o.s("L_")
+            o.h8(a)
+            o.s(":;\n")
+        }
+        done += 1
+        let op = p.ops[i]
+        if op <= I_MFSPR { pay(mut o, mut done) } // (none, the branches, sc, the traps, mftb and mfspr: gen_tables.py SPECIAL)
+        o.s("    ")
+        let falls = x.instruction(p, f, i, a, mut o)
+        o.s("\n")
+        if falls && (k + 1 == order.len() || p.address(order[k + 1].to_u64()) != a + 4) {
+            pay(mut o, mut done)
+            o.s("    ")
+            x.jump(p, f, a + 4, mut o)
+            o.s("\n")
+        }
+    }
+    o.s("}\n")
+}
+
+/// A label at a place, if that is in the function.
+fn Writer.name(mut x: Writer, p: Prog, a: u64) {
+    let i = p.at(a)
+    if i != NONE { x.label[i] = x.number }
+}
+
+fn Finder.table(f: Finder, a: u64) -> Vec<u32> { f.tables.lookup(a.to_u32()) ?? [] }
+
+/// One instruction's line; whether the next one may follow.
+fn Writer.instruction(x: Writer, p: Prog, f: Finder, i: u64, a: u64, mut o: superh.Out) -> bool {
+    let w = p.words[i]
+    let op = p.ops[i]
+    let word = w.to_u64()
+    let behind = a + 4
+    if op == 0 {
+        o.s("ps3::g_ppu_fault(c, ")
+        hex(mut o, a)
+        o.s(", ps3::PpuFault::NotAnInstruction);")
+        return true
+    }
+    if op == I_B || op == I_BC {
+        let target = branch_target(w, a)
+        let sure = op == I_B || always(w)
+        if w & 1 != 0 && target == behind {
+            if !sure { o.s("ps3::BranchTaken(c, "); hex(mut o, word); o.s("); ") }
+            o.s("c.lr = ")
+            hex(mut o, behind)
+            o.s(";")
+            return true
+        }
+        if w & 1 != 0 {
+            if !sure { if_taken(w, mut o) }
+            o.s("{ PPU_STOP_POINT PPU_CALL(")
+            let to = p.at(target)
+            if to != NONE && f.is_start[to] { o.s("ppu_"); o.h8(target); o.s("(c)") } else { o.s("ps3::Go(c, "); hex(mut o, target); o.s(")") }
+            o.s(", ")
+            hex(mut o, behind)
+            o.s(") }")
+            if !sure { not_taken(behind, mut o) }
+            return true
+        }
+        let braces = !sure || target <= a
+        if !sure { if_taken(w, mut o) }
+        if braces { o.s("{ ") }
+        if target <= a { o.s("PPU_STOP_POINT ") }
+        x.jump(p, f, target, mut o)
+        if braces { o.s(" }") }
+        return !sure
+    }
+    if op == I_BCLR || op == I_BCCTR {
+        let place = if op == I_BCLR { "uint32_t(c.lr) & ~3u" } else { "uint32_t(c.ctr) & ~3u" }
+        let sure = always(w)
+        if !sure { if_taken(w, mut o) }
+        if w & 1 != 0 {
+            o.s("{ const uint32_t to = $place; if (to != ")
+            hex(mut o, behind)
+            o.s(") PPU_STOP_POINT PPU_CALL(ps3::Go(c, to), ")
+            hex(mut o, behind)
+            o.s(") }")
+            if !sure { not_taken(behind, mut o) }
+            return true
+        }
+        if op == I_BCLR { o.s("PPU_RETURN"); return !sure }
+        o.s("{ const uint32_t to = $place; if (to <= ")
+        hex(mut o, a)
+        o.s(") PPU_STOP_POINT ")
+        let cases = f.table(a)
+        if !cases.is_empty() {
+            o.s("switch (to) { ")
+            for t in cases {
+                o.s("case ")
+                hex(mut o, t.to_u64())
+                o.s(": ")
+                x.jump(p, f, t.to_u64(), mut o)
+                o.s(" ")
+            }
+            o.s("} ")
+        }
+        o.s("PPU_JUMP(to) }")
+        return !sure
+    }
+    if op == I_SC { o.s("ps3::g_ppu_system_call(c);"); return true }
+    if op == I_TW || op == I_TWI || op == I_TD || op == I_TDI {
+        o.s("if (ps3::TrapStrikesHere(c, ")
+        hex(mut o, word)
+        o.s(")) ps3::g_ppu_fault(c, ")
+        hex(mut o, a)
+        o.s(", ps3::PpuFault::Trap);")
+        return true
+    }
+    o.s("ps3::op_")
+    o.s(NAME[op.to_u64()])
+    o.s("(c, ")
+    hex(mut o, word)
+    o.s(");")
+    true
+}
+
+fn not_taken(behind: u64, mut o: superh.Out) { o.s(" else c.lr = "); hex(mut o, behind); o.s(";") }
+
+const JOB: u32 = 0x314A5350 // "PSJ1"
+const RESULT: u32 = 0x31525350 // "PSR1"
+
+fn read_prog(mut r: lift.Reader, d: [u8]) -> Prog fails { lift.BadJob } {
+    let p = Prog { segments: [], code: [], words: [], ops: [] }
+    for _ in 0..r.count(d)? {
+        let addr = r.u32(d)?.to_u64()
+        let size = r.u32(d)?.to_u64()
+        let bytes = r.blob(d)?
+        p.segments.push(Segment { addr, size, at: bytes.at, len: bytes.len })
+    }
+    let n: u64 = 0
+    for _ in 0..r.count(d)? {
+        let from = r.u32(d)?.to_u64()
+        let end = r.u32(d)?.to_u64()
+        if from & 3 != 0 || end & 3 != 0 || end < from || end > 0xFFFF_F000 { fail lift.BadJob { at: r.at } }
+        if p.code.len() > 0 && p.code[p.code.len() - 1].end > from { fail lift.BadJob { at: r.at } }
+        p.code.push(Range { from, end, first: n })
+        n += (end - from) / 4
+    }
+    if n > 0x1000_0000 { fail lift.BadJob { at: r.at } }
+    let ops = decode_table()
+    p.words.reserve(n)
+    p.ops.reserve(n)
+    for k in 0..p.code.len() {
+        let a = p.code[k].from
+        while a < p.code[k].end {
+            let v = p.u32(d, a)
+            let w = if v == NONE { 0 } else { v.to_u32() }
+            p.words.push(w)
+            p.ops.push(ops[(w >> 26 << 11 | w & 0x7FF).to_u64()])
+            a += 4
+        }
+    }
+    p
+}
+
+/// The program, where functions start with register 2 there, and the finder's settings. The result: what
+/// ppu_translate.summary says, the functions by address, their text in files of per_file functions, and every order
+/// of a set that was used.
+pub fn job(d: [u8]) -> std.bytes.Bytes needs { std.tasks.Tasks } fails { lift.BadJob } {
+    let r = lift.Reader { at: 0 }
+    if r.u32(d)? != JOB { fail lift.BadJob { at: 0 } }
+    let p = read_prog(mut r, d)?
+    let tocs = r.list(d)?
+    let usual_toc = r.u32(d)?
+    let most = r.u32(d)?.to_u64()
+    let longest = r.u32(d)?.to_u64()
+    let gaps = r.u32(d)? != 0
+    let per_file = r.u32(d)?.to_u64()
+    if r.at != d.len() || per_file == 0 || tocs.len() % 2 != 0 { fail lift.BadJob { at: r.at } }
+    let f = find(p, d, tocs, usual_toc, most, longest, gaps)
+    let order: Vec<u64> = []
+    for i in 0..f.function.len() { if f.function[i] != 0 { order.push((f.function[i] - 1).to_u64()) } } // (by address)
+    let files: Vec<u64> = []
+    let k: u64 = 0
+    while k < order.len() { files.push(k); k += per_file }
+    let texts = std.tasks.par_map_dynamic(files, 1) { from =>
+        let o = superh.Out.new()
+        let x = Writer { mine: Vec.filled(p.words.len(), 0), label: Vec.filled(p.words.len(), 0), number: 0 }
+        for k in from..(if from + per_file < order.len() { from + per_file } else { order.len() }) {
+            write_function(p, f, order[k], mut x, mut o)
+        }
+        o.b
+    }
+    let covered = Vec.filled(p.words.len(), false)
+    let not_instructions: u32 = 0
+    for code in f.codes { for i in code { covered[i.to_u64()] = true; if p.ops[i.to_u64()] == 0 { not_instructions += 1 } } }
+    let instructions: u32 = 0
+    let from_gaps: u32 = 0
+    for i in 0..covered.len() {
+        if covered[i] { instructions += 1 }
+        if f.guessed[i] && f.function[i] != 0 { from_gaps += 1 }
+    }
+    let out = std.bytes.Bytes.with_capacity(65536)
+    for v in [RESULT, from_gaps, instructions, not_instructions, f.table_order.len().to_u32(), f.unresolved.len().to_u32(), order.len().to_u32()] {
+        out.push_u32_le(v)
+    }
+    for n in order { out.push_u32_le(f.firsts[n]) }
+    out.push_u32_le(f.orders.len().to_u32())
+    for v in f.orders { out.push_u32_le(v) }
+    out.push_u32_le(texts.len().to_u32())
+    for t in texts {
+        out.push_u32_le(t.len().to_u32())
+        out.push_bytes(t.view_of())
+    }
+    out
+}

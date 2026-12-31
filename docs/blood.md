@@ -10,6 +10,8 @@ The Python lifters stay. They say what is right, and they do the work when the p
 |---|---|---|---|
 | GameCube, Wii, Wii U: finding the functions | `tools/analyze.py` | `tools/blood/find.blood` | `tools/blood_find.py` |
 | GameCube, Wii, Wii U: translating them | `tools/recomp.py`, `tools/cafe_recomp.py` | the other files in `tools/blood/` | `tools/blood_lift.py` |
+| Dreamcast, Saturn: finding the functions and writing them | `tools/superh/flow.py`, `tools/superh/cgen.py` (`cost='exact'` only), `Piece` in `tools/saturn_sh2.py` | `tools/blood/superh/` | `tools/blood_superh.py` |
+| PlayStation 3: finding the functions and writing them | `tools/ps3/ppu_translate.py` | `tools/blood/ps3/` | `tools/blood_ps3.py` |
 
 ## Switches
 

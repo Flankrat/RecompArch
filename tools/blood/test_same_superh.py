@@ -341,11 +341,11 @@ class Maker:
         """Two ways to one switch, which may know different numbers of cases."""
         rng = self.rng
         n = rng.choice((2, 3))
-        a, b = n - 1 + rng.choice((0, 0, 1)), n - 1 + rng.choice((0, 0, 1, 2))
+        a, b = n - 1 + rng.choice((-1, 0, 0, 1)), n - 1 + rng.choice((-1, 0, 0, 1, 2))
         self.align()
         self.begin()
-        # tst; bt second; mov #a,r7; cmp/hi r7,r1; bra join; nop; second: mov #b,r7; cmp/hi r7,r1; join: a table of words
-        self.words(0x2228, 0x8903, 0xE700 | a, 0x3176, 0xA002, NOP, 0xE700 | b, 0x3176 if rng.random() < .8 else NOP)
+        # tst; bt second; mov #a,r7; cmp/hi r7,r1; bra join; nop; second: mov #b,r7; cmp/hi r7,r1; bra join; nop; join: a table of words
+        self.words(0x2228, 0x8903, 0xE700 | a, 0x3176, 0xA004, NOP, 0xE700 | b, 0x3176 if rng.random() < .8 else NOP, 0xA000, NOP)
         self.words(0x311C, 0xC702, 0x051D, 0x0523, NOP, NOP)
         origin = self.pc - 2
         room = len(self.data)
@@ -628,6 +628,9 @@ for arch, base in ((isa.SH4, 0x8C010000), (isa.SH2, 0x06004000)):
         compare_dreamcast(data, base, {base}, 24576, 'many pointers (Dreamcast)')
     else:
         compare_saturn([(base, data)], {base}, 'many pointers (Saturn)')
+# a function whose last branch has its slot in the next part, named by a pointer only
+split = [(0x06004000, struct.pack('>6H', RTS, NOP, 0x0600, 0x4008, 0xE101, RTS)), (0x0600400C, struct.pack('>2H', NOP, NOP))]
+compare_saturn(split, {0x06004000}, 'a slot in the next part')
 for wrong in ([(0xFFFF0000, bytes(2))], [(0, bytes(2))] * 65):
     if blood_superh.find(saturn_sh2.Image(wrong, []), wrong, {0}) is not None:
         sys.exit('an image Python has to do was done')
