@@ -126,16 +126,21 @@ def find_microcode(dol, limit=8):
     out = []
     for sec in dol.data + dol.text:
         n = sec.size // 2
-        words = [struct.unpack_from('>H', sec.data, i * 2)[0] for i in range(n)]
-        for i in range(0, n - 16, 16):
-            slots = [(words[i + 2 * k], words[i + 2 * k + 1]) for k in range(8)]
+        # (only places with a jump in them can be one, and few have: found by their bytes, then looked at)
+        jumps = (m.start() for m in re.finditer(b'\x02\x9f', sec.data))
+        for i in sorted({jump // 32 * 16 for jump in jumps if jump % 4 == 0}):
+            if i + 16 >= n:
+                break
+            words = struct.unpack_from('>16H', sec.data, i * 2)
+            slots = list(zip(words[::2], words[1::2]))
             if slots[0][0] not in (0x029F, 0x0000):
                 continue
             if not all((a == 0x029F and b < 0x1000) or (a in (0x02FF, 0x0021, 0x0000) and b == 0) for a, b in slots):
                 continue
             if sum(1 for a, _ in slots if a == 0x029F) < 2:
                 continue
-            out.append((sec.addr + i * 2, words[i:i + 0x1000]))
+            count = min(0x1000, n - i)
+            out.append((sec.addr + i * 2, list(struct.unpack_from(f'>{count}H', sec.data, i * 2))))
             if len(out) >= limit:
                 return out
     return out

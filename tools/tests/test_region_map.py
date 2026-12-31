@@ -374,6 +374,10 @@ class BranchTest(unittest.TestCase):
         self.assertEqual(norm(0x7C0802A6), 0x7C0802A6)                 # mflr: as is
         self.assertEqual(region_map.ADDR_IMM_OPS, {14, 15, 24, 25} | set(range(32, 56)))
 
+    def test_the_masks_are_norms(self):
+        self.assertTrue(all(norm(high << 16 | low) == (high << 16 | low) & region_map.NORM_MASKS[high]
+                            for high in range(1 << 16) for low in (0, 0xFFFF)))
+
     def test_absolute_branch_target_differs(self):
         # ba to another place in each release: the same masked code, an exact pair
         body = [0x7C0802A6] * 3

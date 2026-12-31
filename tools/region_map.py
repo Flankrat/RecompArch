@@ -57,6 +57,18 @@ def norm(w):
     return w
 
 
+def _norm_masks():
+    """What norm keeps of a word, by the word's upper half: it looks at the opcode and rA only."""
+    out = []
+    for op in range(64):
+        ones = [op << 26 | 31 << 21 | ra << 16 | 0xFFFF for ra in range(32)]
+        out += [norm(w) | w ^ MASK32 for w in ones] * 32       # (for every rD)
+    return out
+
+
+NORM_MASKS = _norm_masks()
+
+
 def load_funcs(path):
     """The (start, end) of every function in a functions.json, in file order."""
     with open(path, encoding='utf-8') as fp:
@@ -67,7 +79,7 @@ def _masked_words(dol, start, end):
     """The masked instruction words of dol from start up to end, as a tuple."""
     whole = dol.words_at(start, (end - start + 3) // 4) if end > start else ()
     if whole is not None:
-        return tuple(map(norm, whole))
+        return tuple([w & NORM_MASKS[w >> 16] for w in whole])
     out = []
     for addr in range(start, end, 4):
         w = dol.read32(addr)
@@ -180,26 +192,26 @@ class RegionMap:
         counts = {}     # section key -> {difference: number of examples}, in first-seen order
         examples = {}   # section key -> [(a address, difference)] in the order seen
         for fa, fb in self.exact.items():
-            upper_first_release, upper_second_release = {}, {}   # register -> high half it holds (per release, this function only)
-            for off in range(0, self._exact_len[fa], 4):
-                wa = self.a.read32(fa + off)
-                wb = self.b.read32(fb + off)
+            upper = {}   # register -> high half it holds in (a, b), this function only
+            for wa, wb in zip(self._words(self.a, fa, self._exact_len[fa]), self._words(self.b, fb, self._exact_len[fa])):
                 op = wa >> 26
+                # (nothing to follow until a lis)
+                if op != 15 and not upper:
+                    continue
                 rd = (wa >> 21) & 31
                 ra = (wa >> 16) & 31
                 # lis rD, hi: remember the high half in both releases
                 if op == 15 and ra == 0:
-                    upper_first_release[rd] = (wa & 0xFFFF) << 16
-                    upper_second_release[rd] = (wb & 0xFFFF) << 16
+                    upper[rd] = (wa & 0xFFFF) << 16, (wb & 0xFFFF) << 16
                     continue
                 # an address formed from a remembered high half and a low 16-bit immediate
-                if op in ADDR_IMM_OPS and ra in upper_first_release and ra not in FIXED_BASES:
+                if ra in upper and op in ADDR_IMM_OPS and ra not in FIXED_BASES:
                     lo_a, lo_b = wa & 0xFFFF, wb & 0xFFFF
                     if op not in (24, 25):   # (ori/oris take it unsigned, the rest signed)
                         lo_a = lo_a - 0x10000 if lo_a & 0x8000 else lo_a
                         lo_b = lo_b - 0x10000 if lo_b & 0x8000 else lo_b
-                    addr_a = (upper_first_release[ra] + lo_a) & MASK32
-                    addr_b = (upper_second_release[ra] + lo_b) & MASK32
+                    addr_a = (upper[ra][0] + lo_a) & MASK32
+                    addr_b = (upper[ra][1] + lo_b) & MASK32
                     key = self.section_key(addr_a)
                     if key is not None:
                         diff = (addr_b - addr_a) & MASK32
@@ -208,12 +220,10 @@ class RegionMap:
                         examples.setdefault(key, []).append((addr_a, diff))
                 # a load/store with update writes the address back to rA
                 if 32 <= op <= 55 and op & 1:
-                    upper_first_release.pop(ra, None)
-                    upper_second_release.pop(ra, None)
+                    upper.pop(ra, None)
                 # anything else that writes rD replaces what it held
-                if rd in upper_first_release and op not in STORE_OPS and op != 15:
-                    upper_first_release.pop(rd, None)
-                    upper_second_release.pop(rd, None)
+                if rd in upper and op not in STORE_OPS and op != 15:
+                    upper.pop(rd, None)
         for key, per in counts.items():
             self.shifts[key] = self._pick_shift(key, per, examples[key])
         # sections no address pointed into: same-sized sections at the same position move
@@ -221,6 +231,12 @@ class RegionMap:
         for (sa, ea, ka), (sb, eb, _) in zip(self._a_sections, _sections(self.b)):
             if ka not in self.shifts and ea - sa == eb - sb:
                 self.shifts[ka] = (sb - sa) & MASK32
+
+    @staticmethod
+    def _words(dol, start, size):
+        """The words of size bytes of code from start on (None for one no section holds)."""
+        whole = dol.words_at(start, (size + 3) // 4)
+        return whole if whole is not None else [dol.read32(a) for a in range(start, start + size, 4)]
 
     @staticmethod
     def _pick_shift(key, per, examples):
