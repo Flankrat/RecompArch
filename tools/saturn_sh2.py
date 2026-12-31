@@ -51,6 +51,8 @@ import sys
 
 if __package__ in (None, ''):
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import blood_run     # noqa: E402
+import blood_superh  # noqa: E402  (the slow part in Blood; falls back to what is here)
 from superh import cgen, flow, isa  # noqa: E402
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -110,6 +112,15 @@ def read_disc(path):
 def find(image, entries=()):
     """{start: Function}: everything flow.py finds from the entries, then from tables of functions."""
     known = set(image.entries) | set(entries)
+    made = blood_superh.find(image, image.parts, known) if type(image) is Image else None
+    if made is None:
+        return _search(image, known)
+    if blood_run.checking():
+        blood_superh.same_functions(_search(image, set(known)), made)
+    return made
+
+
+def _search(image, known):
     functions = flow.find(image, known)
     while True:
         more = {p for start, data in image.parts for p in flow.pointers(image, start, start + len(data), functions)} - known
@@ -422,9 +433,19 @@ def pieces(image, functions):
     return [p for p in out if p.entries]
 
 
+def written(image, functions):
+    """The same list, only to write it out: from the Blood program when it can be used."""
+    made = blood_superh.saturn(image, functions) if type(image) is Image else None
+    if made is None:
+        return pieces(image, functions)
+    if blood_run.checking():
+        blood_superh.same_texts(*([f'{len(p.order)} {p.row()}\n{p.emit()}{p.table()}' for p in x] for x in (pieces(image, functions), made)), 'function')
+    return made
+
+
 def generate(image, functions, files=1):
     """[text of a C file]: the pieces spread over `files` files of about equal size; the last has the table."""
-    todo = pieces(image, functions)
+    todo = written(image, functions)
     total = sum(len(p.order) for p in todo) or 1
     texts, size, k = [[HEAD]], 0, 0
     for p in todo:
@@ -458,7 +479,7 @@ def recompile(rom, out_dir, missed):
     except ValueError as e:
         raise OSError(str(e)) from e
     functions = find(image)
-    todo = pieces(image, functions)
+    todo = written(image, functions)
     count = sum(len(p.order) for p in todo)
     files = []
     for i, text in enumerate(generate(image, functions, files_for(count))):
@@ -475,7 +496,7 @@ CORE = {
     'export': EXPORT,
     'declare': '',
     'flags': ('-I' + os.path.join(ROOT, 'runtime', 'saturn', 'kit'), '-fwrapv'),
-    'files': ('tools/saturn_sh2.py', *(f'tools/superh/{n}.py' for n in ('__init__', 'cgen', 'flow', 'isa')),
+    'files': ('tools/saturn_sh2.py', 'tools/blood_run.py', 'tools/blood_superh.py', *(f'tools/superh/{n}.py' for n in ('__init__', 'cgen', 'flow', 'isa')),
               'runtime/saturn/sh2_code.h', 'runtime/saturn/kit/string.h', 'runtime/superh/sh_state.h'),
 }
 
@@ -530,7 +551,7 @@ def main(argv=None):
     except ValueError as e:
         raise SystemExit(f'saturn_sh2: {a.program}: {e}')
     functions = find(image, a.entry)
-    count = sum(len(p.order) for p in pieces(image, functions))
+    count = sum(len(p.order) for p in written(image, functions))
     texts = generate(image, functions, a.files or files_for(count)) + [LIBRARY_C]
     os.makedirs(a.out, exist_ok=True)
     names = [f'saturn_code_{i}.c' for i in range(len(texts) - 1)] + ['library.c']

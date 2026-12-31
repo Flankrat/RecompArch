@@ -336,6 +336,10 @@ def coverage(functions, first, last):
     """How many bytes of [first, last) are decoded instructions (each counted once)."""
     seen = set()
     for f in functions.values():
+        covered = getattr(f, 'covered', None)       # (blood_superh.py's functions know it without their instructions)
+        if covered:
+            seen.update(pc for pc in covered() if first <= pc < last)
+            continue
         for b in f.blocks.values():
             seen.update(pc for pc, insn in b.insns if insn is not None and first <= pc < last)
     return len(seen) * 2

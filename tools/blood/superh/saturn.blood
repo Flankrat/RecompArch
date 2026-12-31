@@ -1,0 +1,484 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+//
+// The clock rules: sh7095.inc, sh7095_ops.inc (Mednafen 1.32.1)
+//  Copyright (C) 2015-2020 Mednafen Team
+//
+// This program is free software; you can redistribute it and/or
+// modify it under the terms of the GNU General Public License
+// as published by the Free Software Foundation; either version 2
+// of the License, or (at your option) any later version.
+//
+// This program is distributed in the hope that it will be useful,
+// but WITHOUT ANY WARRANTY; without even the implied warranty of
+// MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+// GNU General Public License for more details.
+//
+// You should have received a copy of the GNU General Public License
+// along with this program; if not, write to the Free Software Foundation, Inc.,
+// 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA.
+//
+// Modified for RecompArch (Dec 2026): written again as a code generator.
+// And written again in Blood from tools/saturn_sh2.py, which stays the reference.
+
+// Writing SH-2 code as C with the Saturn's clock (tools/saturn_sh2.py Piece, which says what the lines are for).
+namespace superh
+
+const BEFORE: u64 = 1 // sh2_code.h, SatLeft
+const IN_SLOT: u64 = 2
+const GONE: u64 = 3
+const FETCHED: u64 = 4
+const HOLD: u64 = 5
+const GIVE: u64 = 6
+
+/// Facts about waiting: bits 0-15 a register that is loaded, and the memory stage being free.
+const MEMORY_FREE: u32 = 0x1_0000
+
+/// An address of a function that holds an instruction.
+@derive(Copy)
+struct Spot { pc: u32, word: u32, reached: bool, given: bool, entry: bool }
+
+struct Code { spots: Vec<Spot>, at: Map<u32, u32>, start: u64, words: u64 }
+
+fn Code.spot(c: Code, pc: u64) -> u64 { if c.at.get_view(pc.to_u32()) is .Some(i) { i.to_u64() } else { FAR } }
+
+/// Whether an address is run as an ordinary instruction (Piece.order).
+fn Code.ordered(c: Code, pc: u64) -> bool {
+    let i = c.spot(pc)
+    i != FAR && c.spots[i].reached
+}
+
+fn for_interpreter(x: Insn) -> bool { x.row == 0 || SAT[x.row] & S_GIVE != 0 }
+fn hold_bus(x: Insn) -> bool { x.has(F_HOLD) && x.has(F_MEM | F_SR) }
+
+/// Whether the interpreter has to do this one (Piece._own).
+fn Code.is_given(c: Code, p: Prog, x: Insn, pc: u64) -> bool {
+    if for_interpreter(x) { return true }
+    if !x.has(F_DELAYED) { return false }
+    let i = c.spot(pc + 2)
+    if i == FAR { return true }
+    let y = p.decode(c.spots[i].word)
+    for_interpreter(y) || !p.slot_ok(y) || hold_bus(y)
+}
+
+fn read_code(p: Prog, d: [u8], f: Piece) -> Code fails { lift.BadJob } {
+    let c = Code { spots: [], at: Map.new(), start: 0, words: 0 }
+    for b in f.blocks {
+        let words = block_words(p, d, b)?
+        for k in 0..words.len() {
+            let pc = b.start + 2 * k.to_u32()
+            if c.at.contains(pc) { continue }
+            c.at.insert(pc, c.spots.len().to_u32())
+            c.spots.push(Spot { pc, word: words[k], reached: false, given: false, entry: false })
+        }
+    }
+    let work: Vec<u64> = []
+    for s in f.starts {
+        let i = c.spot(s.to_u64())
+        if i != FAR { c.spots[i].entry = true }
+        work.push(s.to_u64())
+    }
+    while work.len() > 0 {
+        let pc = work[work.len() - 1]
+        work.truncate(work.len() - 1)
+        let i = c.spot(pc)
+        if i == FAR || c.spots[i].reached || p.word(d, pc + 2) == NONE { continue }
+        c.spots[i].reached = true
+        let x = p.decode(c.spots[i].word)
+        if c.is_given(p, x, pc) { c.spots[i].given = true; continue }
+        if x.flow() == FLOW_SEQ || x.flow() == FLOW_COND { work.push(pc + 2) }
+        let t = branch_target(x, pc)
+        let to = if t == FAR { FAR } else { c.spot(t) }
+        if to != FAR { c.spots[to].entry = true; work.push(t) }
+    }
+    c
+}
+
+/// What is known while one function is written.
+struct Sat {
+    lines: Out, cases: Out,
+    /// registers read, registers written, and control registers (CTL_...)
+    used: u32, written: u32, control: u8,
+    facts: u32,
+}
+
+/// (pc - start) / 2 with the kind of place, as the code's `at`.
+fn Out.place(mut o: Out, c: Code, pc: u64, kind: u64) { o.n((pc - c.start) / 2 * 8 + kind); o.b.push_byte('u') }
+
+fn Out.check_go(mut o: Out, c: Code, target: u64, kind: u64) {
+    if c.ordered(target) {
+        o.check(c, target, kind)
+        o.s("    goto L_")
+        o.h8(target)
+        o.s(";\n")
+    } else {
+        o.s("    c->PC = ")
+        o.hx(target + 4)
+        o.s(";\n    SAT_LEAVE(")
+        o.n(GONE)
+        o.s("u);\n")
+    }
+}
+
+fn Out.check(mut o: Out, c: Code, pc: u64, kind: u64) { o.s("    SAT_CHECK("); o.place(c, pc, kind); o.s(");\n") }
+
+/// "SAT_LEAVE(9u);" for a place in this function
+fn Out.leave(mut o: Out, c: Code, pc: u64, kind: u64) { o.s("SAT_LEAVE("); o.place(c, pc, kind); o.s(");") }
+
+/// The registers a mask of READS or WRITES means.
+fn registers(x: Insn, mask: u8) -> u32 {
+    let v: u32 = 0
+    if mask & 1 != 0 { v |= 1u32 << x.n }
+    if mask & 2 != 0 { v |= 1u32 << x.m }
+    if mask & 4 != 0 { v |= 1 }
+    if mask & 8 != 0 { v |= 0x8000 }
+    v
+}
+
+/// The registers an instruction needs (Piece._note).
+fn Sat.note(mut s: Sat, x: Insn) {
+    s.used |= registers(x, READS[x.row])
+    s.written |= registers(x, WRITES[x.row])
+    s.control |= CONTROL_SAT[x.row]
+}
+
+const WAITS_NEVER: u32 = 0
+const WAITS: u32 = 1
+const WAITS_BY_TARGET: u32 = 2
+
+/// One instruction with its clock (Piece.instruction).
+fn Sat.instruction(mut s: Sat, x: Insn, a: At, fetch: u32) {
+    s.note(x)
+    let row = x.row
+    let bits = SAT[row]
+    let cycles = CYCLES_SAT[row]
+    let mem = x.has(F_MEM)
+    if x.has(F_HOLD) { // these fetch after they have done their work
+        if bits & S_TICK_FIRST != 0 { s.lines.line("ts += 1;") }
+        s.body(x, a)
+        if x.has(F_SR) { s.lines.line("c->SR = cpu->sr; SAT_TO_BUS(); c->sr_written(c); SAT_FROM_BUS();") }
+        if bits & S_TICK_LAST != 0 { s.lines.line("ts += 1;") }
+        if mem { s.facts &= ~MEMORY_FREE }
+        s.fetched(fetch)
+        return
+    }
+    if cycles == 4 {
+        s.lines.line("ts += 1; SAT_MULTIPLY(4);")
+        s.facts &= ~MEMORY_FREE
+        s.fetched(fetch)
+        s.body(x, a)
+        return
+    }
+    s.fetched(fetch)
+    if cycles != 0 {
+        s.lines.line("SAT_MULTIPLY(2);")
+        s.body(x, a)
+        s.facts &= ~MEMORY_FREE
+        return
+    }
+    if !mem && x.has(F_BODY) { // arithmetic waits for registers still being loaded
+        if bits & S_USES_N != 0 { s.uses(x.n) }
+        if bits & S_USES_M != 0 { s.uses(x.m) }
+        if bits & S_USES_0 != 0 { s.uses(0) }
+    }
+    s.body(x, a)
+    if mem {
+        s.facts &= ~MEMORY_FREE
+        if bits & (S_LOADS_N | S_LOADS_0) != 0 {
+            let reg = if bits & S_LOADS_N != 0 { x.n } else { 0 }
+            s.lines.s("    SAT_LOADED(")
+            s.lines.n(reg.to_u64())
+            s.lines.s(");\n")
+            s.facts &= ~(1u32 << reg)
+        }
+    }
+}
+
+fn Sat.uses(mut s: Sat, reg: u32) {
+    if s.facts >> reg & 1 != 0 { return }
+    s.lines.s("    SAT_USES(")
+    s.lines.n(reg.to_u64())
+    s.lines.s(");\n")
+    s.facts |= 1u32 << reg
+}
+
+/// The next word is fetched; the first half of a long word waits for the memory stage.
+fn Sat.fetched(mut s: Sat, fetch: u32) {
+    if fetch != WAITS_NEVER && s.facts & MEMORY_FREE == 0 {
+        if fetch == WAITS { s.lines.line("SAT_WAIT(ma);"); s.facts |= MEMORY_FREE } else { s.lines.line("if (!((target + 2) & 2)) SAT_WAIT(ma);") }
+    }
+    s.lines.line("ts += 1;")
+}
+
+fn Sat.body(mut s: Sat, x: Insn, a: At) {
+    if !x.has(F_BODY) { return }
+    s.lines.s("    ")
+    s.lines.fill(if x.row == DIV1.to_u64() && x.n == x.m { DIV1_SAME } else { BODY_SAT[x.row] }, x, a)
+    s.lines.nl()
+}
+
+/// A delay slot still to be written: its branch, where that goes (FAR: `target`), and the facts there.
+@derive(Copy)
+struct Slot { pc: u64, target: u64, facts: u32 }
+
+/// One function's C (Piece.emit).
+fn write_sat(p: Prog, c: Code, order: Vec<u64>, start: u32) -> Out {
+    let s = Sat { lines: Out.new(), cases: Out.new(), used: 0, written: 0, control: 0, facts: 0 }
+    let slots: Vec<Slot> = []
+    for k in 0..order.len() {
+        let spot = c.spots[order[k]]
+        let pc = spot.pc.to_u64()
+        let x = p.decode(spot.word)
+        let flow = x.flow()
+        let fresh = spot.entry || k == 0
+        if !fresh {
+            let last = c.spots[order[k - 1]]
+            let before = p.decode(last.word).flow()
+            fresh = last.pc + 2 != spot.pc || last.given || (before != FLOW_SEQ && before != FLOW_COND)
+        }
+        if fresh { s.facts = 0 }
+        s.lines.s("L_")
+        s.lines.h8(pc)
+        s.lines.s(":; // ")
+        s.lines.assembler(x, pc)
+        s.lines.nl()
+        if spot.given {
+            s.lines.s("    ")
+            s.lines.leave(c, pc, GIVE)
+            s.lines.nl()
+            continue
+        }
+        s.cases.s("    case ")
+        s.cases.place(c, pc, BEFORE)
+        s.cases.s(": goto L_")
+        s.cases.h8(pc)
+        s.cases.s(";\n")
+        let follows = if k + 1 < order.len() { c.spots[order[k + 1]].pc.to_u64() } else { FAR }
+        let aligned = pc % 4 == 0
+        if flow == FLOW_SEQ {
+            s.lines.line("prev = ts; n++;")
+            s.instruction(x, at(pc), if aligned { WAITS } else { WAITS_NEVER })
+            s.lines.after(c, pc + 2, follows, if hold_bus(x) { HOLD } else { BEFORE })
+            continue
+        }
+        let target = branch_target(x, pc)
+        s.note(x)
+        if flow == FLOW_COND {
+            s.lines.line("prev = ts; n++;")
+            if aligned && s.facts & MEMORY_FREE == 0 {
+                s.lines.line("SAT_WAIT(ma);")
+                s.facts |= MEMORY_FREE
+            }
+            s.lines.s("    ts += 1;\n    if (")
+            s.lines.fill(COND_SAT[x.row], x, at(pc))
+            s.lines.s(") {\n    ")
+            if s.facts & MEMORY_FREE == 0 { s.lines.s("SAT_WAIT(ma); ") }
+            if x.has(F_DELAYED) {
+                s.lines.s("ts += 1;\n")
+                s.lines.to_slot(c, pc, target)
+                slots.push(Slot { pc, target, facts: s.facts | MEMORY_FREE })
+            } else {
+                s.lines.s("ts += 2;\n")
+                s.lines.check_go(c, target, BEFORE)
+            }
+            s.lines.line("}")
+            s.lines.after(c, pc + 2, follows, BEFORE)
+            continue
+        }
+        // always taken, with a delay slot
+        if target == FAR {
+            s.lines.s("    target = ")
+            s.lines.fill(TARGET_SAT[x.row], x, at(pc))
+            s.lines.s(";\n    if (SH_UNLIKELY(target & 1)) ")
+            s.lines.leave(c, pc, GIVE)
+            s.lines.nl()
+        }
+        s.lines.line("prev = ts; n++;")
+        s.lines.line("ts += 1; SAT_WAIT(ma); ts += 1;")
+        if x.has(F_BODY) {
+            s.lines.s("    ")
+            s.lines.fill(LINK_SAT[x.row], x, at(pc))
+            s.lines.nl()
+        }
+        s.lines.to_slot(c, pc, target)
+        slots.push(Slot { pc, target, facts: s.facts | MEMORY_FREE })
+    }
+    for slot in slots { s.slot(p, c, slot) }
+    s.function(c, start)
+}
+
+/// Behind an instruction: the time is looked at, then the next one.
+fn Out.after(mut o: Out, c: Code, next: u64, follows: u64, kind: u64) {
+    if !c.ordered(next) { o.check_go(c, next, BEFORE); return }
+    if follows == next { o.check(c, next, kind) } else { o.check_go(c, next, kind) }
+}
+
+/// From a branch to its slot, or out when the time is up.
+fn Out.to_slot(mut o: Out, c: Code, pc: u64, target: u64) {
+    o.s("    if (SH_UNLIKELY(ts >= stop)) { c->PC = ")
+    if target == FAR { o.s("target + 2") } else { o.hx(target + 2) }
+    o.s("; ")
+    o.leave(c, pc + 2, IN_SLOT)
+    o.s(" }\n    held = false; goto S_")
+    o.h8(pc)
+    o.s(";\n")
+}
+
+fn Sat.slot(mut s: Sat, p: Prog, c: Code, slot: Slot) {
+    let pc = slot.pc
+    let target = slot.target
+    let x = p.decode(c.spots[c.spot(pc + 2)].word)
+    s.facts = slot.facts
+    s.lines.s("S_")
+    s.lines.h8(pc)
+    s.lines.s(":; //   ")
+    s.lines.assembler(x, pc + 2)
+    s.lines.nl()
+    s.cases.s("    case ")
+    s.cases.place(c, pc + 2, IN_SLOT)
+    s.cases.s(if target != FAR { ": held = true; goto S_" } else { ": target = c->PC - 2; held = true; goto S_" })
+    s.cases.h8(pc)
+    s.cases.s(";\n")
+    let inside = target != FAR && c.ordered(target)
+    let mem = x.has(F_MEM)
+    s.lines.line("prev = ts; n++;")
+    if !inside && mem { // fetched before the access, which may change them
+        s.lines.s("    c->fetch(c, ")
+        s.lines.to(target)
+        s.lines.s(", held);\n")
+    }
+    let a = at(pc + 2)
+    let fetch = WAITS_BY_TARGET
+    if target == FAR { a.by_target = true } else {
+        a.pcb = target + 2
+        fetch = if (target + 2) % 4 == 0 { WAITS } else { WAITS_NEVER }
+    }
+    s.instruction(x, a, fetch)
+    if inside { s.lines.check_go(c, target, BEFORE); return }
+    s.lines.s("    c->PC = ")
+    s.lines.to(target)
+    s.lines.s(" + 4;\n")
+    if mem { s.lines.s("    SAT_LEAVE("); s.lines.n(FETCHED); s.lines.s("u);\n"); return }
+    s.lines.s("    if (held) { c->fetch(c, ")
+    s.lines.to(target)
+    s.lines.s(", true); SAT_LEAVE(")
+    s.lines.n(FETCHED)
+    s.lines.s("u); }\n    SAT_LEAVE(")
+    s.lines.n(GONE)
+    s.lines.s("u);\n")
+}
+
+fn Out.to(mut o: Out, target: u64) { if target == FAR { o.s("target") } else { o.hx(target) } }
+
+const FIELDS: [str; 5] = ["GBR", "VBR", "PR", "MACH", "MACL"]
+const SMALL: [str; 5] = ["gbr", "vbr", "pr", "mach", "macl"]
+const FIELD_BITS: [u8; 5] = [CTL_GBR, CTL_VBR, CTL_PR, CTL_MACH, CTL_MACL]
+
+/// The lines with their head and end (Piece._function).
+fn Sat.function(s: Sat, c: Code, start: u32) -> Out {
+    let o = Out.new()
+    let sr = s.control & (CTL_T | CTL_SR) != 0
+    o.s("// ")
+    o.h8(c.start)
+    o.s("-")
+    o.h8(c.start + c.words * 2)
+    o.s("\nvoid sat_")
+    o.h8(start.to_u64())
+    o.s("(Sh2* c, uint32_t at)\n{\n    ShCpu registers; ShCpu* const cpu = &registers;\n")
+    o.s("    int32_t ts = c->timestamp, ma = c->MA_until, stop = c->stop, prev = ts;\n")
+    o.s("    uint32_t left, target = 0, n = 0; bool held = false;\n    (void)target; (void)held; (void)ma;\n")
+    for r in 0u64..16 { if (s.used | s.written) >> r.to_u32() & 1 != 0 { o.line("cpu->r[$r] = c->R[$r];") } }
+    for k in 0u64..5 { if s.control & FIELD_BITS[k] != 0 { o.line("cpu->${SMALL[k]} = c->${FIELDS[k]};") } }
+    if sr { o.line("cpu->sr = c->SR & ~1u; cpu->t = c->SR & 1;") }
+    o.s("    switch (at)\n    {\n")
+    o.b.push_bytes(s.cases.b.view_of())
+    o.s("    default: left = (at & ~7u) | kSatGive; goto out;\n    }\n")
+    o.b.push_bytes(s.lines.b.view_of())
+    o.s("out:\n")
+    for r in 0u64..16 { if s.written >> r.to_u32() & 1 != 0 { o.line("c->R[$r] = cpu->r[$r];") } }
+    for k in 0u64..5 { if s.control & FIELD_BITS[k] != 0 { o.line("c->${FIELDS[k]} = cpu->${SMALL[k]};") } }
+    if sr { o.line("c->SR = cpu->sr | cpu->t;") }
+    o.s("    c->timestamp = ts; c->MA_until = ma; c->prev = prev; c->left_at = left; c->compiled += n;\n}\n")
+    o
+}
+
+/// The words memory must hold for this function, and what each is (Piece.table).
+fn write_words(p: Prog, d: [u8], c: Code, start: u32, mut o: Out) {
+    let kinds = Out.new()
+    o.s("const uint16_t sat_")
+    o.h8(start.to_u64())
+    o.s("_code[] = {")
+    for k in 0..c.words {
+        let a = c.start + 2 * k
+        let here = c.spot(a)
+        let reached = here != FAR && c.spots[here].reached
+        let v = if reached || (a >= 2 && c.ordered(a - 2)) { p.word(d, a) } else { NONE }
+        if k != 0 { o.s(","); kinds.s(",") }
+        o.n(if v == NONE { 0 } else { v.to_u64() })
+        let entry = reached && c.spots[here].entry && !c.spots[here].given
+        kinds.n((if v == NONE { 0 } else { 1 }) + (if entry { 2 } else { 0 }))
+    }
+    o.s("};\nconst uint8_t sat_")
+    o.h8(start.to_u64())
+    o.s("_kind[] = {")
+    o.b.push_bytes(kinds.b.view_of())
+    o.s("};\n")
+}
+
+const WRITE_SATURN: u32 = 0x31575353 // "SSW1"
+const WRITTEN_SATURN: u32 = 0x31525353 // "SSR1"
+
+/// A job: the program and its functions by address. The result, for each: how many instructions (0: no function
+/// to write), its first address, its words, its text and its tables.
+pub fn saturn_job(d: [u8]) -> std.bytes.Bytes needs { std.tasks.Tasks } fails { lift.BadJob } {
+    let r = lift.Reader { at: 0 }
+    if r.u32(d)? != WRITE_SATURN { fail lift.BadJob { at: 0 } }
+    let p = read_prog(mut r, d)?
+    let pieces = read_pieces(mut r, d)?
+    if r.at != d.len() || p.sh4 { fail lift.BadJob { at: r.at } }
+    let numbers: Vec<u64> = []
+    for i in 0..pieces.len() { numbers.push(i) }
+    let texts = std.tasks.par_map_dynamic(numbers, 8) { i => piece_text(p, d, pieces[i]) }
+    let out = std.bytes.Bytes.with_capacity(65536)
+    out.push_u32_le(WRITTEN_SATURN)
+    out.push_u32_le(texts.len().to_u32())
+    for t in texts {
+        if t.is_empty() { fail lift.BadJob { at: 0 } }
+        out.push_bytes(t.view_of())
+    }
+    out
+}
+
+/// One function's part of the result; empty when the job doesn't fit the program.
+fn piece_text(p: Prog, d: [u8], f: Piece) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    let c = read_code(p, d, f) catch { lift.BadJob { .. } => return out }
+    let order: Vec<u64> = []
+    let any = false
+    for i in 0..c.spots.len() {
+        if c.spots[i].reached {
+            order.push(i)
+            // (only what is run counts as a place to enter)
+            if c.spots[i].given { c.spots[i].entry = false }
+            if c.spots[i].entry { any = true }
+        }
+    }
+    if order.is_empty() { return out }
+    let spots: view Vec<Spot> = c.spots
+    order.sort_by({ a, b => spots[a].pc.cmp(spots[b].pc) })
+    let text = Out.new()
+    let words = Out.new()
+    c.start = c.spots[order[0]].pc.to_u64()
+    c.words = (c.spots[order[order.len() - 1]].pc.to_u64() + 4 - c.start) / 2
+    if any {
+        text = write_sat(p, c, order, f.start)
+        write_words(p, d, c, f.start, mut words)
+    }
+    out.push_u32_le(if any { order.len().to_u32() } else { 0 })
+    out.push_u32_le(c.start.to_u32())
+    out.push_u32_le(c.words.to_u32())
+    out.push_u32_le(text.b.len().to_u32())
+    out.push_u32_le(words.b.len().to_u32())
+    out.push_bytes(text.b.view_of())
+    out.push_bytes(words.b.view_of())
+    out
+}
