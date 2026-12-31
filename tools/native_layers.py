@@ -116,6 +116,18 @@ def _read_words(dol):
     return words
 
 
+def _words_between(dol, start, end):
+    """What _words has from start up to end, read from the program: for a rule that looks at a few functions only."""
+    words = {}
+    for s in dol.text:
+        if s.embedded or s.container:
+            continue
+        first, last = max(0, -(-(start - s.addr) // 4)), min(s.size // 4, -(-(end - s.addr) // 4))
+        if first < last:
+            words.update(zip(range(s.addr + 4 * first, s.addr + 4 * last, 4), struct.unpack_from(f'>{last - first}I', s.data, 4 * first)))
+    return words
+
+
 def _walk(words, f, ptrs, on_access, on_store_hw):
     """One function, in order: the registers known to hold a hardware address (from lis/addi/
     ori, or loaded from a global in ptrs), each D-form access through one (on_access(block, store, address)),
@@ -443,7 +455,6 @@ def sn_kernel(dol, funcs, names):
                 i = s.data.find(m, i + 1)
     if not marks:
         return set()
-    words = _words(dol)
     funcs = sorted(funcs, key=lambda f: f['start'])
     starts = [f['start'] for f in funcs]
     pos = {a: i for i, a in enumerate(starts)}
@@ -461,7 +472,7 @@ def sn_kernel(dol, funcs, names):
         # (its size: past the furthest r31 offset read or written by the functions that set it)
         size = 8 + max([((w & 0xFFFF) ^ 0x8000) - 0x8000 for a in near if (31, k) in loads[a]
                         for f in (funcs[pos[a]],)
-                        for w in (words.get(x, 0) for x in range(f['start'], f['end'], 4))
+                        for w in _words_between(dol, f['start'], f['end']).values()
                         if 32 <= w >> 26 <= 55 and (w >> 16) & 31 == 31 and (w & 0x8000) == 0] or [0])
         seeds |= {a for a, ls in loads.items() if any(k <= v < k + size for _, v in ls)}
     tables = set()   # (the function pointers just after one of its strings)
@@ -587,7 +598,6 @@ def hardware_neighbours(dol, funcs, names, inside, access):
     starts drawing (DRAWS): that is the game drawing with its own vertex writes (Luigi's
     Mansion's 8000b014, next to a lookalike GXReadDrawSync); the library's own functions don't
     draw. access is scan's {block: function starts}."""
-    words = _words(dol)
     blocks = {}
     for b, fs in access.items():
         for f in fs:
@@ -605,7 +615,7 @@ def hardware_neighbours(dol, funcs, names, inside, access):
         if len(own) != 1:
             continue
         end = starts[pos[f] + 1] if pos[f] + 1 < len(starts) else f + 4
-        calls = {_branch_target(a, words.get(a, 0)) for a in range(f, end, 4) if words.get(a, 0) >> 26 == 18 and words.get(a, 0) & 1}
+        calls = {_branch_target(a, w) for a, w in _words_between(dol, f, end).items() if w >> 26 == 18 and w & 1}
         if any(names.get(c) in DRAWS for c in calls):
             continue
         i = pos[f]

@@ -10,9 +10,11 @@ takes most of the time; it is skipped where there is no clang.
 """
 import glob
 import os
+import struct
 import subprocess
 import sys
 import tempfile
+import types
 import unittest
 from concurrent.futures import ThreadPoolExecutor
 
@@ -26,9 +28,32 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, TOOLS)
 from cxx_compiler import find_cxx   # noqa: E402
 import dsp_recomp   # noqa: E402
+from dol import Section   # noqa: E402
 
 CXX = find_cxx()
 CLANG = CXX is not None and 'clang' in os.path.basename(CXX[0])
+
+
+class FindMicrocode(unittest.TestCase):
+    """What of a main.dol's bytes is taken for microcode (find_microcode)."""
+    VECTORS = [0, 0, 0x029F, 0x0010, 0x02FF, 0, 0x0021, 0, 0x029F, 0x0FFF, 0, 0, 0, 0, 0x02FF, 0]
+
+    def found(self, words, limit=8, end=b''):
+        section = Section('data', 7, 0, 0x80400000, struct.pack(f'>{len(words)}H', *words) + end)
+        return dsp_recomp.find_microcode(types.SimpleNamespace(data=[section], text=[]), limit)
+
+    def test_found_with_its_words(self):
+        code = self.VECTORS + [0x029F, 0x1234] * 2500
+        self.assertEqual(self.found([7] * 16 + code, end=b'x'), [(0x80400020, code[:0x1000])])
+        self.assertEqual(self.found([7] * 16 + self.VECTORS + [9]), [(0x80400020, self.VECTORS + [9])])
+        self.assertEqual(self.found((self.VECTORS + [7] * 16) * 3, limit=2),
+                         [(0x80400000 + 64 * k, ((self.VECTORS + [7] * 16) * 3)[32 * k:]) for k in range(2)])
+
+    def test_what_is_none(self):
+        self.assertEqual(self.found(self.VECTORS), [])                      # (nothing after its vectors)
+        self.assertEqual(self.found([7] * 8 + self.VECTORS + [7] * 9), [])  # (not where an upload can start)
+        for at, word in ((0, 0x02FF), (1, 1), (3, 0x1000), (8, 0x0021), (14, 0x1234)):
+            self.assertEqual(self.found([*self.VECTORS[:at], word, *self.VECTORS[at + 1:], 0]), [], at)
 
 
 class Recompiler(unittest.TestCase):
@@ -52,12 +77,15 @@ class Recompiler(unittest.TestCase):
                 subprocess.run([sys.executable, os.path.join(TEST, 'random_program.py'), '--repo', ROOT,
                                 '--out', code, *args], check=True, stdout=subprocess.DEVNULL)
                 subprocess.run([sys.executable, os.path.join(TOOLS, 'dsp_recomp.py'), code, '--base', '0',
-                                '--name', name, '--chunk', '128', '--out', src], check=True, stdout=subprocess.DEVNULL)
+                                '--name', name, '--chunk', '128', '--apart', '0' if name == 'r1' else '2', '--out', src],
+                               check=True, stdout=subprocess.DEVNULL)
+                parts = [src, *glob.glob(os.path.join(tmp, name + '_[0-9]*.cpp'))]
+                self.assertEqual(len(parts) > 1, name != 'r1')
                 decls.append(f'extern const FreeProgram2 {name}_Program2;')
                 rows.append(f'{{"{name}", R"({code})", &DSP::Aot::{name}_Program2}},')
                 # (as tools/build_game_dll.py builds it)
-                jobs.append((src, [*base, '-O2', '-ffreestanding', '-nostdlibinc', '-fno-exceptions', '-fno-rtti',
-                                   '-I' + SHIM, '-I' + LLE]))
+                jobs += [(part, [*base, '-O2', '-ffreestanding', '-nostdlibinc', '-fno-exceptions', '-fno-rtti',
+                                 '-I' + SHIM, '-I' + LLE]) for part in parts]
             with open(os.path.join(tmp, 'programs.inc'), 'w', encoding='utf-8') as fp:
                 fp.write('namespace DSP::Aot { ' + ' '.join(decls) + ' }\n'
                          'struct Prog { const char* name; const char* file; const DSP::Aot::FreeProgram2* prog; };\n'

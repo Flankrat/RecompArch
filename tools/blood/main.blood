@@ -100,6 +100,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
                 "find" => find_program(job)?,
                 "uses" => library_uses(job)?,
                 "prints" => library_prints(job)?,
+                "coverage" => coverage_job(job)?,
                 "mips-find" => mips.find_job(job)?,
                 "mips-write" => mips.write_job(job)?,
                 "mips-n64" => mips.n64_job(job)?,

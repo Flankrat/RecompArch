@@ -8,6 +8,7 @@ game option's writes, a word FuncGen would refuse) is translated by FuncGen as a
   python tools/blood_lift.py --help
 """
 import bisect
+import itertools
 import struct
 import sys
 import time
@@ -20,10 +21,10 @@ OVERRIDE_KINDS = {'OSSaveContext': 1, 'OSLoadContext': 2, 'GameSetjmp': 3, 'Game
 class LazyEntries:
     """A function's entries, cut out of its text only when something asks for them (merging releases,
     continuations). len() is known at once."""
-    __slots__ = ('text', 'table', '_list')
+    __slots__ = ('text', 'table', '_list', '_labels')
 
     def __init__(self, text, table):
-        self.text, self.table, self._list = text, table, None
+        self.text, self.table, self._list, self._labels = text, table, None, None
 
     def __len__(self):
         return len(self.table) // 2
@@ -47,13 +48,19 @@ class LazyEntries:
     def __eq__(self, other):
         return self._entries() == list(other)
 
+    def same_as(self, other):
+        """Whether another function has the same entries and labels, without cutting them out (no: perhaps)."""
+        return isinstance(other, LazyEntries) and self.table == other.table and self.text == other.text
+
     def ready_text(self, labels):
         """The function's lines with its label lines, when `labels` are the ones they were made with."""
         return self.text if labels == self.labels() else None
 
     def labels(self):
         """The entries that have a label (Body.labels)."""
-        return frozenset(i for i, size in enumerate(self.table[::2]) if size)
+        if self._labels is None:
+            self._labels = frozenset(itertools.compress(range(len(self)), self.table[::2]))
+        return self._labels
 
 
 class _Job(blood_run.Job):

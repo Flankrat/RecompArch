@@ -248,6 +248,54 @@ class Names(Build):
         self.assertEqual(self.build()[0], found)
 
 
+class Kept(Build):
+    """rel_modules.wanted keeps its answer for the build's other steps, and only while it holds."""
+    def looked(self):
+        """The files wanted, and whether the install was looked through for them."""
+        rel_modules._disc_archive.cache_clear()
+        with unittest.mock.patch.object(rel_modules, '_wanted', side_effect=rel_modules._wanted) as look:
+            files = rel_modules.wanted_files(self.region)
+        self.assertEqual((files, rel_modules.rso_files(self.region)), rel_modules._wanted(self.region))
+        return files, look.called
+
+    def test_kept_until_something_changes(self):
+        self.install({'files/a.rel': module(1), 'files/rels.arc': make_u8({'d/b.rel': module(2)}), 'files/x.bin': b'x'})
+        both = ['files/a.rel', 'files/rels.arc:d/b.rel']
+        self.assertEqual(self.looked(), (both, True))
+        self.assertEqual(self.looked(), (both, False))
+        self.install({'files/rels.arc': make_u8({'d/c.rel': module(2)})})       # (as long as before)
+        both[1] = 'files/rels.arc:d/c.rel'
+        self.assertEqual(self.looked(), (both, True))
+        os.utime(os.path.join(self.region.data_dir(), 'files', 'x.bin'), (1, 1))
+        self.assertEqual(self.looked(), (both, True))
+        self.install({'files/deep/er/z.rel': module(3)})
+        self.assertEqual(self.looked(), ([both[0], 'files/deep/er/z.rel', both[1]], True))
+        self.config['relocatable_modules'] = ['files/deep/er']
+        self.assertEqual(self.looked(), (['files/deep/er/z.rel', both[1]], True))
+        self.config.clear()
+        self.assertIn('files/a.rel', self.looked()[0])
+        self.region.recipe = [{'file': 'files/a.rel'}]
+        self.assertNotIn('files/a.rel', self.looked()[0])
+        self.assertFalse(self.looked()[1])
+        with unittest.mock.patch.object(rel_modules, 'FINDERS', ('lz.py',)):      # (other scripts)
+            self.assertTrue(self.looked()[1])
+
+    def test_a_damaged_answer_is_made_again(self):
+        self.install({'files/a.rel': module(1)})
+        self.assertTrue(self.looked()[1])
+        for text in '', '{', '[]', 'null', '{"key": 1}':
+            with open(self.region.out('wanted_modules.json'), 'w') as f:
+                f.write(text)
+            self.assertEqual(self.looked(), (['files/a.rel'], True))
+        self.assertFalse(self.looked()[1])
+
+    def test_not_kept_when_a_file_could_not_be_read(self):
+        self.install({'files/a.rel': module(1), 'files/rels.arc': make_u8({'d/b.rel': module(2)})})
+        with unittest.mock.patch.object(rel_modules, '_disc_archive', side_effect=PermissionError('in use')):
+            self.assertEqual(rel_modules.wanted_files(self.region), ['files/a.rel'])
+        self.assertEqual(self.looked(), (['files/a.rel', 'files/rels.arc:d/b.rel'], True))
+
+
 class Taken(Build):
     def test_a_recipe_that_names_its_modules_knows_better(self):
         self.install({'files/rel/main.rel': module(1), 'files/rel/main.bin': module(2), 'files/other.rel': module(3)})

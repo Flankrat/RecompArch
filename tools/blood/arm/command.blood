@@ -9,5 +9,7 @@ pub fn run(what: str, job: [u8]) -> std.bytes.Bytes needs { std.tasks.Tasks } fa
     if what == "arm-find" { return find_job(job)? }
     if what == "arm-write" { return write_job(job)? }
     if what == "arm-blocks" { return blocks_job(job)? }
+    if what == "arm-nds" { return nds_job(job)? }
+    if what == "arm-gba" { return cartridge_job(job)? }
     fail lift.BadJob { at: 0 }
 }

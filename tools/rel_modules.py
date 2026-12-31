@@ -164,15 +164,17 @@ def unrelocated_branches(m, masked, dyn):
     for _, a, s, x, d in m.sections:
         if not x or d is None:
             continue
-        for o in range(0, s, 4):
-            w = struct.unpack_from('>I', d, o)[0]
-            if (w >> 26) != 18 or (w & 2) or (a + o) in masked:
+        if s % 4:
+            struct.unpack_from('>I', d, s & ~3)   # (a damaged file: refused, as every read past the end)
+        for at, w in enumerate(struct.unpack_from(f'>{s // 4}I', d)):
+            if w & 0xFC000002 != 0x48000000:
                 continue
-            li = w & 0x03FFFFFC
-            li -= 0x04000000 if li & 0x02000000 else 0
-            t = (a + o + li) & 0xFFFFFFFF
+            place = a + 4 * at
+            if place in masked:
+                continue
+            t = (place + ((w & 0x03FFFFFC) ^ 0x02000000) - 0x02000000) & 0xFFFFFFFF
             if not begin <= t < end:
-                dyn[a + o] = 'rel24'
+                dyn[place] = 'rel24'
 
 
 # ---- Wii .rso modules (the RSO library; Dolphin's Core/Debugger/RSO.h has the layout, and
@@ -372,7 +374,7 @@ def disc_archive_files(root, have):
     modules is a .arc/.szs file with "rel" in its name (Skyward Sword's files/rels.arc, a U8
     archive; The Wind Waker's RELS.arc, a RARC one): the many model and stage archives of a
     disc are passed over without being read."""
-    same = _digests(root, have)
+    same = None   # (the files' digests: worked out when there is something to compare them with)
     out = []
     for folder, _, names in os.walk(root):
         for n in sorted(names):
@@ -385,14 +387,17 @@ def disc_archive_files(root, have):
                     continue
             try:
                 members = _disc_archive(full)
-            except READ_ERRORS:
+            except READ_ERRORS as e:
+                _note(e)
                 continue   # (not an archive after all)
             rel = os.path.relpath(full, root).replace(os.sep, '/')
             for m, data in sorted(members.items()):
                 if not is_rel_name(m.rsplit('/', 1)[-1]):
                     continue
+                if same is None:
+                    same = _digests(root, have)
                 try:
-                    if hashlib.sha1(_unpack(m, data)).digest() in same:
+                    if same and hashlib.sha1(_unpack(m, data)).digest() in same:
                         continue
                 except READ_ERRORS:
                     pass   # (damaged: build says so)
@@ -494,7 +499,8 @@ def unnamed_modules(root, have, cache=None):
             with open(full, 'rb') as fp:
                 if _holds_module(fp.read(4 * HEAD), size):
                     found.append(path)
-        except READ_ERRORS:
+        except READ_ERRORS as e:
+            _note(e)
             continue
     if cache:
         os.makedirs(os.path.dirname(cache), exist_ok=True)
@@ -545,8 +551,17 @@ def _digest(root, path):
     """The SHA-1 of a module file's contents, None when it can't be read or unpacked."""
     try:
         return hashlib.sha1(read_file(root, path)).digest()
-    except READ_ERRORS:
+    except READ_ERRORS as e:
+        _note(e)
         return None
+
+
+_unread = []   # why files of the install could not be read, in this process (wanted: such an answer isn't kept)
+
+
+def _note(error):
+    if isinstance(error, (OSError, MemoryError)):
+        _unread.append(error)
 
 
 def _digests(root, paths):
@@ -604,7 +619,8 @@ def archived_files(root, have):
         try:
             with open(full, 'rb') as fp:
                 members = list(brawl_arc.entries(fp.read()))
-        except READ_ERRORS:
+        except READ_ERRORS as e:
+            _note(e)
             continue   # (damaged)
         for index, _, data in members:
             if brawl_arc.rel_id(data) is not None and hashlib.sha1(data).digest() not in same:
@@ -612,26 +628,88 @@ def archived_files(root, have):
     return out
 
 
+# The scripts that say which files are modules: what they found before one of them changed is not used
+FINDERS = ('brawl_arc.py', 'cvm.py', 'lz.py', 'rarc.py', 'regions.py', 'rel_modules.py', 'tgc.py', 'yaz0.py')
+
+
+def wanted(region):
+    """(wanted_files, rso_files) of a region. A build asks three times, in different programs (tools/stage.py, this one
+    and the coverage report), and looking into the disc's archives takes seconds: out/<id>/wanted_modules.json keeps the
+    answer for the same files (names, sizes, dates), recipe and scripts."""
+    root = region.data_dir()
+    if not root:
+        return _wanted(region)
+    key, cache = _wanted_key(region, root), region.out('wanted_modules.json')
+    saved = _read_json(cache)
+    if isinstance(saved, dict) and saved.get('key') == key:
+        return saved['files'], [tuple(p) for p in saved['rsos']]
+    before = len(_unread)
+    files, rsos = _wanted(region)
+    if len(_unread) == before:   # (else a file another program had open would be left out until the install changes)
+        os.makedirs(os.path.dirname(cache), exist_ok=True)
+        _write_json(cache, {'key': key, 'files': files, 'rsos': rsos})
+    return files, rsos
+
+
+def _wanted_key(region, root):
+    """What wanted's answer depends on, as a hash."""
+    from game_config import CONFIG
+    from regions import Executable
+    program = isinstance(region, Executable)
+    main_ = region.parent if program else region
+    h = hashlib.sha256(json.dumps([
+        region.game_id, os.path.relpath(region.source_file() or root, root) if program else None,
+        [CONFIG.get(k) for k in ('relocatable_modules', 'module_archives', 'home_menu_rso')],
+        main_.module(), main_.recipe_modules()], sort_keys=True).encode())
+    for name in FINDERS:
+        script = os.path.join(os.path.dirname(os.path.abspath(__file__)), name)
+        if os.path.isfile(script):
+            with open(script, 'rb') as fp:
+                h.update(hashlib.sha256(fp.read()).digest())
+    h.update('\n'.join(sorted(_listing(root, ''))).encode('utf-8', 'surrogatepass'))
+    return h.hexdigest()
+
+
+def _listing(folder, place):
+    """The files of a folder and those in it, a line each: path, size, date."""
+    with os.scandir(folder) as entries:
+        for e in entries:
+            if e.is_dir(follow_symlinks=False):
+                yield from _listing(e.path, f'{place}{e.name}/')
+            else:
+                try:
+                    seen = e.stat()
+                    yield f'{place}{e.name}|{seen.st_size}|{seen.st_mtime_ns}'
+                except OSError:
+                    yield f'{place}{e.name}|-'   # (a link to nothing)
+
+
 def wanted_files(region):
     """Install-relative paths of the .rel files to recompile this way (see the module doc),
     then the modules inside the recipe's "module_archives". For another program on the disc
     (tools/regions.py Executable): the .rel files on its .tgc's own disc (the recipe's
     settings are the release's main program's)."""
+    return wanted(region)[0]
+
+
+def _wanted(region):
+    """wanted, looked up in the install."""
     from regions import Executable
     # (and this program's .rso modules, rso_files)
-    rsos = [p for p, _ in rso_files(region)]
+    linked_by_name = rso_files(region)
+    rsos = [p for p, _ in linked_by_name]
     if isinstance(region, Executable):
-        return program_files(region) + rsos
+        return program_files(region) + rsos, linked_by_name
     from game_config import CONFIG
     found = loose_files(region)
     if found is None:
-        return rsos
+        return rsos, linked_by_name
     found = found + archived_files(region.data_dir(), found) + disc_archive_files(region.data_dir(), found)
     # (a recipe that says which module the game links and where, tools/modules.py, knows better:
     # Super Paper Mario's disc has a second one it never links)
     if isinstance(CONFIG.get('relocatable_modules'), list) or region.module() or region.recipe_modules():
-        return found + rsos
-    return found + unnamed_modules(region.data_dir(), found, region.out('unnamed_modules.json')) + rsos
+        return found + rsos, linked_by_name
+    return found + unnamed_modules(region.data_dir(), found, region.out('unnamed_modules.json')) + rsos, linked_by_name
 
 
 def program_dol(region):
@@ -910,9 +988,10 @@ def build(job):
     # data) the game keeps the data sections, which the image has as zeros and which change
     # while it runs: left out of the hash, or the module never matches
     code = [(a, a + s) for _, a, s, x, d in m.sections if x and s]
-    in_code = lambda w: any(s <= w < e for s, e in code)
-    masked_set = set(masked)
-    masked += [w for w in range(begin, end, 4) if not in_code(w) and w not in masked_set]
+    if len(code) > 1:
+        in_code = lambda w: any(s <= w < e for s, e in code)
+        masked_set = set(masked)
+        masked += [w for w in range(begin, end, 4) if not in_code(w) and w not in masked_set]
     masked.sort()
     hash_ = masked_hash(img, begin, masked)
     if baked:
@@ -988,10 +1067,72 @@ def module_names(files):
     return [names[p] for p in files]
 
 
+Outline = collections.namedtuple('Outline', 'id code range dol_calls ext_refs entries symbols')
+
+
+def outline(job):
+    """Worker: what the other modules and main.dol need to know of a module (None: it can't be read or linked, build says
+    why): its number, {code section: its stand-in address}, where its code begins and ends, the main.dol addresses and
+    other modules' places it calls or points at, the functions others call by name, and a decompilation's symbols."""
+    root, path, static = job
+    try:
+        data = read_file(root, path)
+        m = link_any(path, data, static)[0]
+    except READ_ERRORS:
+        return None
+    import dtk_symbols
+    return Outline(m.id, {i: a for i, a, _, x, _ in m.sections if x}, m.code_range()[:2], m.dol_calls, m.ext_refs,
+                   getattr(m, 'entries', ()), dtk_symbols.module_symbols(cname(path), data))
+
+
+def _jobs(region, files, names, baked, entries, statics, pool):
+    """What build needs for each file. A module's function starts are partly known from the others only, so all of them
+    are linked once for that (outline), side by side."""
+    root = region.data_dir()
+    linked = {p: m for p, m in zip(files, pool.imap(outline, [(root, p, statics.get(p)) for p in files])) if m}
+    refs = {}
+    for m in linked.values():
+        for mid, sec, off in m.ext_refs:
+            refs.setdefault(mid, set()).add((sec, off))
+    # The game itself may also reach a module by a fixed address, as if it were main.dol's
+    # (Brawl's menus call sora_melee, which always lands at the same place, that way): those
+    # targets, in a module whose usual address the recipe gives ("module_addresses")
+    from game_config import CONFIG
+    usual = {k: int(v, 16) for k, v in (CONFIG.get('module_addresses') or {}).items()}
+    fixed = sorted({a for m in linked.values() for a in m.dol_calls})
+    seeds, fn_names = {}, {}
+    name_of = dict(zip(files, names))
+    for p, m in linked.items():
+        secs = m.code
+        s = {secs[sec] + off for sec, off in refs.get(m.id, ()) if sec in secs}
+        # a decompilation's symbols for this exact file (recipe "symbols"): its function
+        # starts (.text: the module's code section) and names
+        text = min(secs.values()) if secs else None
+        for sec, off, _, nm in m.symbols:
+            if sec == '.text' and text is not None:
+                s.add(text + off)
+                if nm:
+                    fn_names.setdefault(p, {})[text + off] = nm
+        lo = usual.get(name_of[p])
+        if lo is not None:
+            begin, end = m.range
+            s |= {a - lo + begin for a in fixed if lo <= a < lo + (end - begin)}
+        # where other code enters it mid-function (a plugin calling the rest of a function it
+        # hooked; tools/patch_sites.py module_entries)
+        s |= entries.get(name_of[p], set())
+        # a .rso's prolog/epilog/unresolved functions and the functions it exports (other
+        # code calls them through the header or by name)
+        s |= set(m.entries)
+        seeds[p] = sorted(s)
+    return [(region.game_id, root, p, region.out('relmods', n), baked.get(n), seeds.get(p),
+             {f'{a:08x}': v for a, v in fn_names.get(p, {}).items()}, statics.get(p))
+            for p, n in zip(files, names)]
+
+
 def main():
     from regions import by_id
     region = by_id(sys.argv[1])
-    files = wanted_files(region)
+    files, by_name = wanted(region)
     names = module_names(files)
     root = region.data_dir()
     # Gecko writes into the modules' code (tools/stage.py, run first by build_generated.py)
@@ -1025,64 +1166,20 @@ def main():
     # function starts there, which its own analysis can't see (nothing in it calls them)
     # (a .rso links against its static module's exports: {path: {name: main.dol address}})
     statics = {}
-    rsos = dict(rso_files(region)) if any(p.lower().endswith('.rso') for p in files) else {}
+    rsos = dict(by_name) if any(p.lower().endswith('.rso') for p in files) else {}
     if any(rsos.values()):
         dol = program_dol(region)
         for p, sel in rsos.items():
             statics[p] = static_exports(os.path.join(root, *sel.split('/')), dol) if sel and dol else None
-    linked = {}
-    for p in files:
-        try:
-            linked[p] = link_any(p, read_file(root, p), statics.get(p))[0]
-        except READ_ERRORS:
-            pass
-    refs = {}
-    for m in linked.values():
-        for mid, sec, off in m.ext_refs:
-            refs.setdefault(mid, set()).add((sec, off))
-    # The game itself may also reach a module by a fixed address, as if it were main.dol's
-    # (Brawl's menus call sora_melee, which always lands at the same place, that way): those
-    # targets, in a module whose usual address the recipe gives ("module_addresses")
-    from game_config import CONFIG
-    usual = {k: int(v, 16) for k, v in (CONFIG.get('module_addresses') or {}).items()}
-    fixed = sorted({a for m in linked.values() for a in m.dol_calls})
-    import dtk_symbols
-    seeds, fn_names = {}, {}
-    name_of = dict(zip(files, names))
-    for p, m in linked.items():
-        secs = {i: a for i, a, s, x, d in m.sections if x}
-        s = {secs[sec] + off for sec, off in refs.get(m.id, ()) if sec in secs}
-        # a decompilation's symbols for this exact file (recipe "symbols"): its function
-        # starts (.text: the module's code section) and names
-        text = min(secs.values()) if secs else None
-        syms = dtk_symbols.module_symbols(cname(p), read_file(root, p))
-        for sec, off, _, nm in syms:
-            if sec == '.text' and text is not None:
-                s.add(text + off)
-                if nm:
-                    fn_names.setdefault(p, {})[text + off] = nm
-        lo = usual.get(name_of[p])
-        if lo is not None:
-            begin, end, _ = m.code_range()
-            s |= {a - lo + begin for a in fixed if lo <= a < lo + (end - begin)}
-        # where other code enters it mid-function (a plugin calling the rest of a function it
-        # hooked; tools/patch_sites.py module_entries)
-        s |= entries.get(name_of[p], set())
-        # a .rso's prolog/epilog/unresolved functions and the functions it exports (other
-        # code calls them through the header or by name)
-        s |= set(getattr(m, 'entries', ()))
-        seeds[p] = sorted(s)
-    jobs = [(region.game_id, root, p, region.out('relmods', n), baked.get(n), seeds.get(p),
-             {f'{a:08x}': v for a, v in fn_names.get(p, {}).items()}, statics.get(p))
-            for p, n in zip(files, names)]
     usable = set()
-    if jobs:
-        with process_pool(max(1, min(len(jobs), (os.cpu_count() or 2) - 1))) as pool:
-            for path, what, functions in pool.imap(build, jobs):
+    if files:
+        # (the same workers for both rounds: starting them takes a while on Windows)
+        with process_pool(max(1, min(len(files), (os.cpu_count() or 2) - 1))) as pool:
+            for path, what, functions in pool.imap(build, _jobs(region, files, names, baked, entries, statics, pool)):
                 if functions >= 0:
                     usable.add(path)
                 print(f'{region.game_id}: {path}: {what}')
-    if not jobs and not os.path.exists(region.out('relmods')):
+    if not files and not os.path.exists(region.out('relmods')):
         return   # a game without such modules: nothing to write
     os.makedirs(region.out('relmods'), exist_ok=True)
     # the list the recompiler reads (modules that didn't link are left out, also when an earlier

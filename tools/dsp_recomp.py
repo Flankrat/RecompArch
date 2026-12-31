@@ -126,16 +126,21 @@ def find_microcode(dol, limit=8):
     out = []
     for sec in dol.data + dol.text:
         n = sec.size // 2
-        words = [struct.unpack_from('>H', sec.data, i * 2)[0] for i in range(n)]
-        for i in range(0, n - 16, 16):
-            slots = [(words[i + 2 * k], words[i + 2 * k + 1]) for k in range(8)]
+        # (only places with a jump in them can be one, and few have: found by their bytes, then looked at)
+        jumps = (m.start() for m in re.finditer(b'\x02\x9f', sec.data))
+        for i in sorted({jump // 32 * 16 for jump in jumps if jump % 4 == 0}):
+            if i + 16 >= n:
+                break
+            words = struct.unpack_from('>16H', sec.data, i * 2)
+            slots = list(zip(words[::2], words[1::2]))
             if slots[0][0] not in (0x029F, 0x0000):
                 continue
             if not all((a == 0x029F and b < 0x1000) or (a in (0x02FF, 0x0021, 0x0000) and b == 0) for a, b in slots):
                 continue
             if sum(1 for a, _ in slots if a == 0x029F) < 2:
                 continue
-            out.append((sec.addr + i * 2, words[i:i + 0x1000]))
+            count = min(0x1000, n - i)
+            out.append((sec.addr + i * 2, list(struct.unpack_from(f'>{count}H', sec.data, i * 2))))
             if len(out) >= limit:
                 return out
     return out
@@ -431,7 +436,7 @@ class Program:
         return True
 
 
-def run_blocks(words, base, name, ops, ext, tmpl, target):
+def run_blocks(words, base, name, ops, ext, tmpl, target, apart=0):
     """<name>_Run: up to budget instructions in a row from the pc, each with the result of one
     Interpreter::Step. The program is cut into blocks (class Program), and what Step does between
     two instructions is done once for a block, where it can matter:
@@ -448,14 +453,18 @@ def run_blocks(words, base, name, ops, ext, tmpl, target):
     its start; only returns and jumps through a register look the address up.
     target: the function is cut into pieces of about that many words (0: one piece), which is
     quicker to build and better for the compiler's register allocation; <name>_Run calls the
-    piece the pc is in."""
+    piece the pc is in.
+    apart: the pieces go into files of their own, that many in each -> (the lines without them, [each file's lines])"""
     p = Program(words, base, ops, ext, tmpl)
     n = len(words)
     bounds = chunk_bounds(words, base, target, ops, ext, tmpl)
     # (a piece holds the blocks that start in it)
-    out = []
-    for k, (lo, hi) in enumerate(bounds):
-        out += run_piece(p, name, lo, hi, k)
+    pieces = [run_piece(p, name, lo, hi, k, own_file=bool(apart)) for k, (lo, hi) in enumerate(bounds)]
+    if apart:
+        out = [piece[0] + ';' for piece in pieces]
+        files = [[line for piece in pieces[k:k + apart] for line in piece] for k in range(0, len(pieces), apart)]
+    else:
+        out = [line for piece in pieces for line in piece]
     of = [k for k, (lo, hi) in enumerate(bounds) for _ in range(lo, hi)]
     out.append(f'static const unsigned char {name}_PieceOf[{n}] = {{')
     for k in range(0, n, 32):
@@ -482,15 +491,15 @@ def run_blocks(words, base, name, ops, ext, tmpl, target):
             '  }',
             '  return done;',
             '}']
-    return out
+    return (out, files) if apart else out
 
 
-def run_piece(p, name, lo, hi, k):
+def run_piece(p, name, lo, hi, k, own_file=False):
     """Piece k of the run function: the blocks that start in the words lo to hi - 1. It returns how
     many instructions it ran, with the pc where it stopped."""
     here = [a for a in sorted(p.blocks) if lo <= a < hi]
     adr = lambda a: f'0x{(p.base + a) & 0xFFFF:04x}'
-    out = [f'[[gnu::noinline]] static int {name}_Run{k}(View* v, int budget, u16 end, bool& stop)',
+    out = [f'[[gnu::noinline]] {"" if own_file else "static "}int {name}_Run{k}(View* v, int budget, u16 end, bool& stop)',
            '{',
            '  SDSP s(*v);',
            '  DSPCore core(s);',
@@ -640,11 +649,13 @@ def run_piece(p, name, lo, hi, k):
     return out
 
 
-def generate(words, base, name, chunk=0):
+def generate(words, base, name, chunk=0, apart=0):
     """The C++ for one program (see the module text), and its CRC-32. The handlers come from
     aot/dll_shim and work on the program's DSP state through an Aot::View; <name>_Exec(View*) runs
     one instruction, <name>_Run a stretch of them, and <name>_Program2 lists both.
-    chunk: the run function in pieces of about that many words (run_blocks; 0: one function)."""
+    chunk: the run function in pieces of about that many words (run_blocks; 0: one function).
+    apart: so many of these pieces in a file of their own: then a list of texts comes back instead of one, the first with
+    everything else. Nothing is inlined into or out of a piece, so it is the same code either way."""
     ops, ext, tmpl = load_tables()
     raw = b''.join(struct.pack('>H', w) for w in words)
     crc = zlib.crc32(raw) & 0xFFFFFFFF
@@ -667,7 +678,12 @@ def generate(words, base, name, chunk=0):
            '// take the registers over and hand them back for each)',
            f'static bool {name}_Exec(View*) {{ return false; }}',
            '']
-    out += run_blocks(words, base, name, ops, ext, tmpl, chunk)
+    head = out[:out.index('{') + 1]
+    ran = run_blocks(words, base, name, ops, ext, tmpl, chunk, apart)
+    files = []
+    if apart:
+        ran, files = ran
+    out += ran
     # (the words it was made from: the program matches the part a game uploads against them)
     out.append(f'static const u16 {name}_Words[{len(words)}] = {{')
     for k in range(0, len(words), 16):
@@ -677,6 +693,8 @@ def generate(words, base, name, chunk=0):
             f'&{name}_Exec, {name}_Words}};',
             f'extern const FreeProgram2 {name}_Program2 = {{{name}_Program, &{name}_Run}};']
     out += ['}  // namespace DSP::Aot', '']
+    if apart:
+        return ['\n'.join(out), *('\n'.join([*head, *lines, '}  // namespace DSP::Aot', '']) for lines in files)], crc
     return '\n'.join(out), crc
 
 
@@ -689,6 +707,7 @@ def main():
     ap.add_argument('--chunk', type=int, default=0,
                     help="the run function in pieces of about this many words (quicker to build, see "
                          "run_blocks); 0: one function")
+    ap.add_argument('--apart', type=int, default=0, help='so many of these pieces in a file of their own: OUT_1.cpp, OUT_2.cpp, ...')
     ap.add_argument('--out', required=True)
     a = ap.parse_args()
     if a.rom:
@@ -699,9 +718,11 @@ def main():
         data = open(a.code, 'rb').read()
         words = [struct.unpack_from('>H', data, i * 2)[0] for i in range(len(data) // 2)]
         base, name = int(a.base, 16), a.name
-    text, crc = generate(words, base, name, a.chunk)
+    text, crc = generate(words, base, name, a.chunk, a.apart)
     os.makedirs(os.path.dirname(os.path.abspath(a.out)), exist_ok=True)
-    open(a.out, 'w', encoding='utf-8', newline='\n').write(text)
+    for k, part in enumerate(text if a.apart else [text]):
+        with open(f'{os.path.splitext(a.out)[0]}_{k}.cpp' if k else a.out, 'w', encoding='utf-8', newline='\n') as f:
+            f.write(part)
     print(f'dsp_recomp: {name}: {len(words)} words at {base:04x}, CRC-32 {crc:08x} -> {a.out}')
 
 

@@ -170,16 +170,16 @@ def run_linker(cmd, linker, out):
     return subprocess.run([*cmd, *output], executable=os.path.abspath(linker), cwd=folder, capture_output=True, text=True)
 
 
-def find_llvm(given):
-    """The folder with clang and lld: --llvm, $RECOMP_LLVM, the copy shipped next to the
-    program (tools/llvm/bin), in a source checkout the pinned LLVM's developer copy (the one the
-    program itself is built with: tools/fetch_toolchain.py --developer), Visual Studio's LLVM,
-    or PATH."""
-    cands = [given, os.environ.get('RECOMP_LLVM'), os.path.join(REPO, 'tools', 'llvm', 'bin')]
+def _llvm_folders(given):
+    """find_llvm's folders in its order, each worked out only when the ones before it have no clang: asking
+    Visual Studio's installer or loading the downloader takes a good part of what a small compile does."""
+    yield given
+    yield os.environ.get('RECOMP_LLVM')
+    yield os.path.join(REPO, 'tools', 'llvm', 'bin')
     try:
         import fetch_toolchain
-        cands.append(os.path.join(fetch_toolchain.developer_dir(fetch_toolchain.default_cache(),
-                                                                fetch_toolchain.host_platform()), 'bin'))
+        yield os.path.join(fetch_toolchain.developer_dir(fetch_toolchain.default_cache(),
+                                                         fetch_toolchain.host_platform()), 'bin')
     except (ImportError, AttributeError):
         pass   # an older kit without it
     if os.name == 'nt':
@@ -188,12 +188,19 @@ def find_llvm(given):
             vs = subprocess.run([vswhere, '-latest', '-products', '*', '-property', 'installationPath'],
                                 capture_output=True, text=True).stdout.strip()
             if vs:
-                cands.append(os.path.join(vs, 'VC', 'Tools', 'Llvm', 'x64', 'bin'))
+                yield os.path.join(vs, 'VC', 'Tools', 'Llvm', 'x64', 'bin')
     clang = shutil.which('clang++') or shutil.which('clang')
     if clang:
-        cands.append(os.path.dirname(clang))
-    for d in filter(None, cands):
-        if any(os.path.exists(os.path.join(d, exe(c))) for c in ('clang++', 'clang')):
+        yield os.path.dirname(clang)
+
+
+def find_llvm(given):
+    """The folder with clang and lld: --llvm, $RECOMP_LLVM, the copy shipped next to the
+    program (tools/llvm/bin), in a source checkout the pinned LLVM's developer copy (the one the
+    program itself is built with: tools/fetch_toolchain.py --developer), Visual Studio's LLVM,
+    or PATH."""
+    for d in _llvm_folders(given):
+        if d and any(os.path.exists(os.path.join(d, exe(c))) for c in ('clang++', 'clang')):
             return d
     sys.exit('build_game_dll: clang not found (pass --llvm <folder with clang and lld>)')
 
@@ -209,6 +216,15 @@ def sources(gen):
     if not names:
         sys.exit(f'build_game_dll: no sources in {gen}/sources.txt (run tools/build_generated.py)')
     return [os.path.join(gen, *n.split('/')) for n in names]
+
+
+def slowest_first(srcs, gen):
+    """The order to start the compiles in, so that nothing slow begins when the rest is nearly done: the recompiled DSP
+    microcode first (a few files, among the slowest of a game: at the end of the list they ran alone for 11 of The
+    Thousand-Year Door's 28 seconds), then sources.txt's order, the heaviest first. The linker gets the files in
+    sources.txt's order all the same."""
+    dsp = os.path.join(gen, 'dsp', 'ucode_')
+    return sorted(srcs, key=lambda s: 0 if s.startswith(dsp) else 1)
 
 
 def deps(depfile):
@@ -588,7 +604,7 @@ def main():
     print(f'compiling {total} of {len(srcs)} files with {clang}', flush=True)
     print(f'progress 0 {total}', flush=True)
     with ThreadPoolExecutor(a.jobs) as ex:
-        for fut in as_completed([ex.submit(compile_one, s) for s in todo]):
+        for fut in as_completed([ex.submit(compile_one, s) for s in slowest_first(todo, gen)]):
             src, rc, err = fut.result()
             done += 1
             if rc:

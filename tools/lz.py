@@ -47,6 +47,10 @@ def decompress(data, limit=None):
     while len(out) < size:
         flags = data[p]
         p += 1
+        if not flags and p + 8 <= len(data) and len(out) + 8 <= size:   # (eight literal bytes)
+            out += data[p:p + 8]
+            p += 8
+            continue
         for bit in range(7, -1, -1):
             if len(out) >= size:
                 break
@@ -74,8 +78,10 @@ def decompress(data, limit=None):
             start = len(out) - dist
             if start < 0:
                 raise ValueError('a back-reference reaches before the start')
-            for k in range(length):   # may overlap what it copies
-                out.append(out[start + k])
+            if length <= dist:
+                out += out[start:start + length]
+            else:   # it overlaps what it copies: what is there, again and again
+                out += (out[start:] * (length // dist + 1))[:length]
     return bytes(out[:size])
 
 

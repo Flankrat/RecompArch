@@ -11,6 +11,7 @@ C++ files go to <WORK>/generated/<game>/. Switches read while generating (any va
 feature off): RECOMP_NO_MMIO_LOWER, RECOMP_NO_STACK_FORWARD; RECOMP_GEN_IGNORE_DOLPHIN=DF_A,DF_B
 generates as if Dolphin's settings did not set those flags.
 """
+import bisect
 import copy
 import functools
 import hashlib
@@ -20,6 +21,7 @@ import re
 import struct
 import sys
 from collections import namedtuple
+from concurrent.futures import ThreadPoolExecutor
 
 import blood_lift   # the translator's hot part in Blood (falls back to FuncGen)
 import region_map
@@ -230,37 +232,7 @@ def find_unwinders(dol, funcs, fall_through=False):
     8003ADAC goes on into 8003AE0C that way, which ends the frame with the shared epilogue).
     Only FuncGen.find_table_calls uses that wider set (FuncGen.call keeps the plain one)."""
     starts = {f['start'] for f in funcs}
-    info = {}
-    for f in funcs:
-        push = pop = False
-        tails = set()
-        for a in range(f['start'], f['end'], 4):
-            w = dol.read32(a)
-            if w is None:
-                break
-            op, d, A = w >> 26, (w >> 21) & 31, (w >> 16) & 31
-            if op == 37 and d == 1 and A == 1:                                  # stwu r1,-N(r1)
-                push = True
-            elif op == 31 and d == 1 and A == 1 and ((w >> 1) & 0x3FF) == 183:  # stwux r1,r1,rB
-                push = True
-            elif op == 14 and d == 1 and A == 1 and 0 < (w & 0xFFFF) < 0x8000:  # addi r1,r1,+N
-                pop = True
-            elif op == 14 and d == 1 and A == 1 and w & 0x8000:                 # addi r1,r1,-N
-                push = True   # (a frame made by hand: the debugger's context save)
-            elif op in (16, 18) and not w & 1:                                  # b / bc (no link)
-                disp = ((w & 0x03FFFFFC) ^ 0x02000000) - 0x02000000 if op == 18 else ((w & 0xFFFC) ^ 0x8000) - 0x8000
-                t = (disp if w & 2 else a + disp) & 0xFFFFFFFF
-                if t in starts and not (f['start'] <= t < f['end']):
-                    tails.add(t)
-        if fall_through and f['end'] in starts:
-            # runs off its end into the next function unless its last word ends the flow
-            # (b / ba, unconditional blr / bctr, rfi)
-            w = dol.read32(f['end'] - 4)
-            op, xo = (w >> 26, (w >> 1) & 0x3FF) if w is not None else (0, 0)
-            if not (w is None or (op == 18 and not w & 1) or op == 19 and xo == 50
-                    or op == 19 and xo in (16, 528) and not w & 1 and (w >> 21) & 0x14 == 0x14):
-                tails.add(f['end'])
-        info[f['start']] = (push, pop, tails)
+    info = {f['start']: _frame_facts(dol, f, starts, fall_through) for f in funcs}
     unwinders = {s for s, (push, pop, _) in info.items() if pop and not push}
     grew = True
     while grew:
@@ -270,6 +242,74 @@ def find_unwinders(dol, funcs, fall_through=False):
                 unwinders.add(s)
                 grew = True
     return unwinders
+
+
+def _frame_facts(dol, f, starts, fall_through):
+    """(makes a frame, pops one, the other functions it branches to) of one function, for find_unwinders."""
+    push = pop = False
+    tails = set()
+    for a in range(f['start'], f['end'], 4):
+        w = dol.read32(a)
+        if w is None:
+            break
+        op, d, A = w >> 26, (w >> 21) & 31, (w >> 16) & 31
+        if op == 37 and d == 1 and A == 1:                                  # stwu r1,-N(r1)
+            push = True
+        elif op == 31 and d == 1 and A == 1 and ((w >> 1) & 0x3FF) == 183:  # stwux r1,r1,rB
+            push = True
+        elif op == 14 and d == 1 and A == 1 and 0 < (w & 0xFFFF) < 0x8000:  # addi r1,r1,+N
+            pop = True
+        elif op == 14 and d == 1 and A == 1 and w & 0x8000:                 # addi r1,r1,-N
+            push = True   # (a frame made by hand: the debugger's context save)
+        elif op in (16, 18) and not w & 1:                                  # b / bc (no link)
+            disp = ((w & 0x03FFFFFC) ^ 0x02000000) - 0x02000000 if op == 18 else ((w & 0xFFFC) ^ 0x8000) - 0x8000
+            t = (disp if w & 2 else a + disp) & 0xFFFFFFFF
+            if t in starts and not (f['start'] <= t < f['end']):
+                tails.add(t)
+    if fall_through and f['end'] in starts:
+        # runs off its end into the next function unless its last word ends the flow
+        # (b / ba, unconditional blr / bctr, rfi)
+        w = dol.read32(f['end'] - 4)
+        op, xo = (w >> 26, (w >> 1) & 0x3FF) if w is not None else (0, 0)
+        if not (w is None or (op == 18 and not w & 1) or op == 19 and xo == 50
+                or op == 19 and xo in (16, 528) and not w & 1 and (w >> 21) & 0x14 == 0x14):
+            tails.add(f['end'])
+    return push, pop, tails
+
+
+class Unwinders:
+    """`address in Unwinders(...)`: whether find_unwinders would give that function (without those in `besides`), from
+    that function and the ones it branches to alone. The code generator asks about the few functions the Blood program
+    leaves to it, and tools/hot_entry.py about those one function calls: looking through the whole program for them took
+    most of the time a piece compiled while the game plays needs."""
+
+    def __init__(self, dol, funcs, fall_through=False, besides=()):
+        self._dol, self._fall_through, self._besides = dol, fall_through, besides
+        self._funcs = {f['start']: f for f in funcs}
+        self._facts, self._known = {}, {}
+
+    def __contains__(self, address):
+        if address not in self._funcs or address in self._besides:
+            return False
+        if address not in self._known:
+            self._known[address] = self._reaches_one(address)
+        return self._known[address]
+
+    def _reaches_one(self, address):
+        """Whether it pops a frame it didn't make, or goes on, through functions that make none, to one that does."""
+        seen, left = {address}, [address]
+        while left:
+            start = left.pop()
+            if start not in self._facts:
+                self._facts[start] = _frame_facts(self._dol, self._funcs[start], self._funcs, self._fall_through)
+            push, pop, tails = self._facts[start]
+            if push:
+                continue
+            if pop:
+                return True
+            left += tails - seen
+            seen |= tails
+        return False
 
 
 def needs_mmu(game_id):
@@ -724,8 +764,12 @@ class FuncGen:
 
     def _lr_jump_skip(self):
         def build():
-            return frozenset(set(self.switched) | set(self._inserted_codes()) | self._patch_sites()
-                             | {address for address in self.linker_filled if self._inside_function(address)})
+            # (a module's linker_filled is for all of its functions: mostly the longer list by far)
+            filled = self.linker_filled
+            if len(filled) > self.word_count:
+                filled = filter(filled.__contains__, range(self.start, self.end, 4))
+            return frozenset({*self.switched, *self._inserted_codes(), *self._patch_sites(),
+                              *(address for address in filled if self._inside_function(address))})
         return self._memo('lr jump skip', build)
 
     def _lr_jump_targets(self):
@@ -2527,28 +2571,75 @@ def c_str(s):
 
 
 def write_if_changed(path, text):
-    """Writes text to path unless the file already holds exactly that text (its timestamp then
-    stays, so the build keeps the compiled object); True when it wrote (R2.5.3)."""
-    if os.path.exists(path):
-        try:
-            with open(path, encoding='utf-8', newline='') as existing:
-                if existing.read() == text:
-                    return False
-        except (OSError, UnicodeDecodeError):
-            pass
+    """Writes text (one string, or its pieces) to path unless the file already holds exactly that text (its
+    timestamp then stays, so the build keeps the compiled object); True when it wrote (R2.5.3)."""
+    data = text.encode('utf-8') if isinstance(text, str) else b''.join([piece.encode('utf-8') for piece in text])
+    try:
+        with open(path, 'rb') as existing:
+            if os.fstat(existing.fileno()).st_size == len(data) and existing.read() == data:
+                return False
+    except OSError:
+        pass   # (not there yet, or not readable)
     folder = os.path.dirname(path)
     if folder:
         os.makedirs(folder, exist_ok=True)
-    with open(path, 'w', encoding='utf-8', newline='\n') as target:
-        target.write(text)
+    with open(path, 'wb') as target:
+        target.write(data)
     return True
+
+
+# How many generated files are written at a time: most of the time goes to the system (opening and closing
+# them, and on Windows its virus scanner), not to Python
+WRITERS = 4
+
+
+class CodeFile:
+    """One generated file of functions while Generator.write puts it together: its pieces, joined only when it is
+    written, and what they call and how big each function is, noted as they are added (searching the finished files for
+    it took most of the writing time)."""
+
+    def __init__(self, first):
+        self.name = f'ppc_recomp.{first[3:]}.cpp'   # fn_80005780 -> ppc_recomp.80005780.cpp
+        self.pieces, self.size = [], 0
+        self.starts = []        # where each function's definition begins
+        self.called, self.overrides = set(), set()      # the names in its text
+
+    def add(self, pieces, start):
+        """A function: its text in pieces that each end with a line, and where in it the definition begins."""
+        self.starts.append(self.size + start)
+        for piece in pieces:
+            self.pieces.append(piece)
+            self.size += len(piece)
+            self.called.update(FN_NAME.findall(piece))
+            self.overrides |= overrides_called(piece)
+
+    def cost(self):
+        """What it takes to compile it, for the order: compile time grows faster than a function's size (the
+        optimizer on one huge function), so the squares of the functions' sizes."""
+        return sum((b - a) ** 2 for a, b in zip(self.starts, [*self.starts[1:], self.size]))
+
+
+OVERRIDE_CALL = re.compile(r'ovr_(?<!\wovr_)(\w+)')
+
+
+def overrides_called(text):
+    """The runtime's overrides a piece of generated code calls, by name."""
+    found = set(OVERRIDE_CALL.findall(text))
+    if 'PPC_STACK_SWITCH(' in text:   # (ppc_context.h's macro calls ovr_GameStackSwitch)
+        found.add('GameStackSwitch')
+    return found
 
 
 class Release:
     """One release of the game as the recompiler sees it: its program image and functions, the
     runtime's overrides, its modules, Gecko codes, game options and code mods."""
 
-    def __init__(self, region):
+    _staged = None   # (staged_info)
+
+    def __init__(self, region, modules=None):
+        """modules: only these modules (names) are read, for the code of one function (tools/hot_entry.py), without what
+        only the files of a whole build need: the code mods' hooks and main.dol's changes. None: everything."""
+        wanted = lambda name: modules is None or name in modules
         self.region, self.index, self.fprf = region, REGIONS.index(region), needs_fprf(region.game_id)
         self.div_zero = needs_div_by_zero(region.game_id)
         self.accurate_nans = needs_accurate_nans(region.game_id)
@@ -2594,7 +2685,7 @@ class Release:
         self.inserts = self.load_inserts()
         # functions that can return past their caller (find_unwinders), but not the ones the
         # runtime overrides (their LR afterwards is the runtime's business: OSLoadContext)
-        # (worked out when FuncGen first asks, below: the Blood lifter finds its own)
+        # (worked out as FuncGen asks, below: the Blood lifter finds its own)
         # the same, counting a function that runs into the next one: a bclrl through a handler
         # table in one of these returns too when its callee comes back with another LR
         # (FuncGen.find_table_calls): unwinders_ft
@@ -2616,12 +2707,13 @@ class Release:
         self.starts = {entry['start'] for entry in self.funcs}
         # Optional: modules that take turns at one place (recipe "modules", tools/modules.py),
         # each recompiled on its own; their functions are keyed (module index, start)
-        self.mods = [ModuleUnit(self, i, m['name']) for i, m in enumerate(region.modules())]
+        listed = region.modules()
+        self.mods = [ModuleUnit(self, i, m['name']) for i, m in enumerate(listed) if wanted(m['name'])]
         # Optional: modules recompiled for any load address (tools/rel_modules.py), after them
         # (same function keys); k: each one's g_ppcModDelta entry
         idx = region.out('relmods', 'index.json')
         names = json.load(open(idx)) if os.path.exists(idx) else []
-        self.relmods = [RelModuleUnit(self, len(self.mods) + k, n, k) for k, n in enumerate(names)]
+        self.relmods = [RelModuleUnit(self, len(listed) + k, n, k) for k, n in enumerate(names) if wanted(n)]
         self.mods += self.relmods
         for address, override_name in sorted(self.overrides.items()):
             if address not in self.starts:
@@ -2645,22 +2737,29 @@ class Release:
         self.options = staged.get('options', [])
         self.presets = staged.get('presets', [])
         self.restores = staged.get('restores', [])
-        self.hooks, self.hook_files = self.load_hooks(staged)
-        self.dol_patch, self.dol_size = self.make_dol_patch()
+        self.hooks, self.hook_files = self.load_hooks(staged) if modules is None else ({}, [])
+        self.dol_patch, self.dol_size = self.make_dol_patch() if modules is None else ([], 0)
         self.code_mods = '\\n'.join(f'{m["name"]}={m["fingerprint"]}'.replace('\\', '\\\\').replace('"', '\\"')
                                     for m in staged.get('mods', []) if m.get('for_release'))
 
     @functools.cached_property
     def unwinders(self):
-        return find_unwinders(self.dol, self.funcs[:len(self.main_funcs)]) - set(self.overrides)
+        return Unwinders(self.dol, self.funcs[:len(self.main_funcs)], besides=self.overrides)
 
     @functools.cached_property
     def unwinders_ft(self):
-        return find_unwinders(self.dol, self.funcs[:len(self.main_funcs)], fall_through=True) - set(self.overrides)
+        return Unwinders(self.dol, self.funcs[:len(self.main_funcs)], fall_through=True, besides=self.overrides)
 
     def staged_info(self):
-        path = self.region.out('staging', 'staged.json')
-        return json.load(open(path)) if os.path.exists(path) else {}
+        """out/<id>/staging/staged.json (tools/stage.py), read once: every module asks for it. Only read what it gives:
+        it is the same object for all."""
+        if self._staged is None:
+            path = self.region.out('staging', 'staged.json')
+            self._staged = {}
+            if os.path.exists(path):
+                with open(path, encoding='utf-8') as listing:
+                    self._staged = json.load(listing)
+        return self._staged
 
     def load_hooks(self, staged):
         """The code mods' C++ hooks of this release: ({function start: (before names, after
@@ -2751,19 +2850,28 @@ class Release:
             i = last + 1
         return runs, n
 
+    def _in_main(self):
+        """A test for an address: whether it is inside one of main.dol's functions."""
+        reach, spans = [], []     # (their ends made to grow, so that the last one that starts before it tells)
+        for start, end in sorted(self.main_funcs):
+            spans.append(start)
+            reach.append(max(end, reach[-1] if reach else 0))
+
+        def inside(address):
+            k = bisect.bisect_right(spans, address) - 1
+            return k >= 0 and address < reach[k]
+        return inside
+
     def load_inserts(self):
         """Gecko C2 codes of this release (tools/stage.py, out/<id>/staging/staged.json
         "inserted"): {address: [(cave address, words, code name, guard), ...]} in list order.
         guard: None (always on), ('hook', key) (inside an if-block: the code engine turns it
         on) or ('option', n) (game option n). A code whose address is not inside one of
         main.dol's functions is left out with a warning."""
-        path = self.region.out('staging', 'staged.json')
-        if not os.path.exists(path):
-            return {}
-        out = {}
-        for e in json.load(open(path)).get('inserted', []):
+        out, inside = {}, self._in_main()
+        for e in self.staged_info().get('inserted', []):
             a = int(e['addr'], 16)
-            if not any(s <= a < end for s, end in self.main_funcs):
+            if not inside(a):
                 print(f'{self.region.game_id}: warning: Gecko C2 code {e["code"]!r} at {a:08X} is not '
                       'inside a function; not applied', file=sys.stderr)
                 continue
@@ -2775,10 +2883,10 @@ class Release:
     def load_switched(self, staged):
         """The game options' writes into main.dol's code (staged.json "switched"): {address:
         [(new word, option index), ...]} in list order (recompiled both ways, FuncGen.plain)."""
-        out = {}
+        out, inside = {}, self._in_main()
         for e in staged.get('switched', []):
             a = int(e['addr'], 16)
-            if not any(s <= a < end for s, end in self.main_funcs):
+            if not inside(a):
                 print(f'{self.region.game_id}: warning: game option code {e["code"]!r} writes {a:08X}, which is '
                       'not inside a function; not applied', file=sys.stderr)
                 continue
@@ -2912,6 +3020,11 @@ def per_release_worker(release_id_and_call_names):
     return release.bodies()
 
 
+def whole_text(entries):
+    """A function's entries as one text, to look for names in."""
+    return entries.text if isinstance(entries, blood_lift.LazyEntries) else '\n'.join(entries)
+
+
 def text_sections(sections):
     """The text sections of an image's section list (dol.Section.kind == 'text')."""
     return [section for section in sections if section.kind == 'text']
@@ -2928,6 +3041,16 @@ HEX_LITERAL_CONVENTION = re.compile(r'(?<![A-Za-z0-9_])0x[0-9A-F]+(?:ull|u)?')
 # the text before a literal that labels a switch case (a compile-time constant: never offset)
 SWITCH_CASE_ENDING = re.compile(r'\bcase\s*$')
 # a recompiled function's name in the generated code (every one starts with fn_)
+# a call of a recompiled function by its name, and what a shared body says of its release (Generator.merge)
+CALL = re.compile(r'\b(fn_\w+)\(ctx, base\);')
+RELEASE_DELTA = re.compile(r'g_ppcDelta\[(\d+)\]')
+SHARED_NAME = re.compile(r'_impl$')
+SHARED_FUNCTIONS = '''
+// A function that several of the disc's programs share. own: the table of the program it works for, given by its caller:
+// own[0] is the program's release index, own[1 + k] what g_ppcDelta[k] is for it.
+#define PPC_SHARED_FUNC(x) \\
+    void x([[maybe_unused]] PPCContext& __restrict ctx, [[maybe_unused]] uint8_t* __restrict base, [[maybe_unused]] const uint32_t* __restrict own)
+'''
 FN_NAME = re.compile(r'fn_(?<!\wfn_)\w+')   # \bfn_\w+, but searched for by its first letters: 2.5 times faster
 # its base: up to its address (a release's own body of a function adds _<ns>: fn_80001234_rmge01)
 FN_BASE = re.compile(r'(fn_.*?[0-9A-F]{8})(?:_|$)')
@@ -2968,6 +3091,7 @@ class Chunker:
 
 # more entries chosen per release than this and a function is not merged (R8.3 step 4)
 SELECTION_LIMIT = 8
+MOST_DELTAS = 65536      # (runtime/cpu/ppc_context.h PPC_MAX_DELTAS)
 
 
 class Generator:
@@ -2978,15 +3102,23 @@ class Generator:
     def __init__(self, rels):
         # deltas: offset tuple -> its g_ppcDelta index, in the order they were first needed
         self.rels, self.deltas, self.groups = rels, {}, []
+        # the names of the functions that several of a disc's programs share (pair). Which program such a function works for is
+        # said by its caller (its third parameter, SHARED_FUNCTIONS), not by g_ppcRelease and g_ppcDelta: those change while the
+        # loader that brings the next program in is still running, and it has to go on as itself
+        self.of_programs = set()
         self.stats = dict.fromkeys(('shared', 'per release', 'single', 'delta', 'select'), 0)
 
     def _pair_with_reference(self, release):
         """{reference start: later start} for one later release (R8.2)."""
-        # another program on the disc (tools/regions.py): not a version of the first release,
-        # nothing paired; its functions are its own (fn_<ns>_<address>)
-        if isinstance(release.region, Executable):
-            return {}
         reference = self.rels[0]
+        # another program on the disc (tools/regions.py): not a version of the first release, but often built from the same
+        # sources (Call of Duty 2: Big Red One has a program for every level). Only functions with the same code but for
+        # addresses are paired; the others stay its own (fn_<ns>_<address>)
+        if isinstance(release.region, Executable):
+            # (several releases, each with programs: a function of the releases' own can't name one caller. Only the programs share)
+            if sum(not isinstance(r.region, Executable) for r in self.rels) > 1:
+                return {}
+            return region_map.same_functions(self._kinds(reference), self._kinds(release))
         program_map = region_map.RegionMap(reference.dol, reference.main_funcs, release.dol, release.main_funcs)
         # (the linked module's pairs come last, so where both name a reference start, theirs stays)
         candidate_pairs = {**dict(program_map.func_pairs), **self._linked_module_pairs(reference, release)}
@@ -2997,6 +3129,18 @@ class Generator:
         return {reference_starts[0]: partner_start
                 for partner_start, reference_starts in reference_starts_by_partner.items()
                 if len(reference_starts) == 1}
+
+    @staticmethod
+    def _kinds(release):
+        """region_map.kinds_of the release's own functions, worked out once. Without those that a code mod hooks or that are
+        entered at a return point: what calls these can't say for which program."""
+        if not hasattr(release, 'kinds'):
+            points = sorted(getattr(release, 'return_points', ()))
+            hooks = getattr(release, 'hooks', {})
+            release.kinds = region_map.kinds_of(release.dol, [
+                (start, end) for start, end in release.main_funcs
+                if start not in hooks and bisect.bisect_right(points, start) == bisect.bisect_left(points, end)])
+        return release.kinds
 
     @staticmethod
     def _linked_module_pairs(reference, release):
@@ -3014,6 +3158,8 @@ class Generator:
         """Groups every function of every release (R8.2) and names each release's members."""
         partners = [self._pair_with_reference(release) for release in self.rels[1:]]
         self.groups = list(self._ordered_groups(partners))
+        self.of_programs = {name for name, members in self.groups
+                            if len(members) > 1 and any(isinstance(self.rels[k].region, Executable) for k in members)}
         for release_position, release in enumerate(self.rels):
             release.names.update({key: group_name for group_name, member_map in self.groups
                                   for position, key in member_map.items() if position == release_position})
@@ -3026,10 +3172,29 @@ class Generator:
         for start in (entry['start'] for entry in reference.funcs):
             yield f'fn_{start:08X}', dict([(0, start)] + [(position, pairs[start]) for position, pairs
                                                           in enumerate(partners, 1) if start in pairs])
+        of_programs, later = {}, []
         for position, (release, pairs) in enumerate(zip(later_releases, partners), 1):
             partner_starts = set(pairs.values())
-            unpaired = (entry['start'] for entry in release.funcs if entry['start'] not in partner_starts)
-            yield from ((f'fn_{release.region.ns}_{start:08X}', {position: start}) for start in unpaired)
+            unpaired = [entry['start'] for entry in release.funcs if entry['start'] not in partner_starts]
+            if not isinstance(release.region, Executable):
+                yield from ((f'fn_{release.region.ns}_{start:08X}', {position: start}) for start in unpaired)
+                continue
+            # the disc's other programs share functions among each other too that the first release hasn't
+            alone = set(unpaired)
+            kinds = {code: [s for s in starts if s in alone] for code, starts in self._kinds(release).items()}
+            joined = {}     # start -> the group it joins
+            for code, starts in kinds.items():
+                groups = of_programs.get(code, ())
+                if starts and len(groups) == len(starts):
+                    joined.update(zip(starts, groups))
+            fresh = {start: (f'fn_{release.region.ns}_{start:08X}', {position: start}) for start in unpaired if start not in joined}
+            for start, group in joined.items():
+                group[1][position] = start
+            for code, starts in kinds.items():
+                if starts and starts[0] in fresh and code not in of_programs:
+                    of_programs[code] = [fresh[s] for s in starts]
+            later.extend(fresh.values())
+        yield from later
         for position, release in enumerate(self.rels):
             for module in release.mods:
                 yield from ((f'fn_{release.region.ns}_{module.cname}_{entry["start"]:08X}',
@@ -3060,11 +3225,8 @@ class Generator:
         for ms in cand.values():
             if len(ms) < 2:
                 continue
-            for gi, k, a in ms:
-                b = bodies[k][a]
-                text = '\n'.join(b.entries)
-                skel[gi] = hashlib.sha256((FN_NAME.sub('@', text) + repr(sorted(b.labels))).encode()).digest()
-                calls[gi] = FN_NAME.findall(text)
+            skel.update(self._skeletons([(gi, bodies[k][a]) for gi, k, a in ms]))
+            calls.update((gi, FN_NAME.findall(whole_text(bodies[k][a].entries))) for gi, k, a in ms)
         # classes: first by module, address and code; then split until every member's calls
         # reach the same functions (a shared callee by its class, any other by its exact name)
         cls = {}
@@ -3085,7 +3247,9 @@ class Generator:
             changed = False
             by = {}
             for gi, c in cls.items():
-                sig = tuple(('c', cls[group_of[n]]) if n in group_of and group_of[n] in cls else ('n', n)
+                # (a function that the disc's programs share is told which one calls it: another program's copy says another)
+                (k, _), = self.groups[gi][1].items()
+                sig = tuple(('c', cls[group_of[n]]) if n in group_of and group_of[n] in cls else ('n', n, k if n in self.of_programs else None)
                             for n in calls[gi])
                 by.setdefault((c, sig), []).append(gi)
             new = {}
@@ -3118,9 +3282,32 @@ class Generator:
             # only a later release's names are renamed, and a release only calls its own
             for per in bodies[1:]:
                 for a, b in per.items():
-                    if any(n in rename for e in b.entries if 'fn_' in e for n in FN_NAME.findall(e)):
-                        per[a] = b._replace(entries=[FN_NAME.sub(sub, e) if 'fn_' in e else e for e in b.entries])
+                    renamed = rename.keys() & set(FN_NAME.findall(whole_text(b.entries)))
+                    if not renamed:
+                        continue
+                    if isinstance(b.entries, blood_lift.LazyEntries) and all(len(n) == len(rename[n]) for n in renamed):
+                        entries = blood_lift.LazyEntries(FN_NAME.sub(sub, b.entries.text), b.entries.table)
+                    else:
+                        entries = [FN_NAME.sub(sub, e) if 'fn_' in e else e for e in b.entries]
+                    per[a] = b._replace(entries=entries)
         return len(drop)
+
+    @staticmethod
+    def _skeletons(candidates):
+        """{group index: a value that is the same for the same code with the called names taken out}, for the
+        candidates [(group index, body)] of one function. The Blood program's texts are compared whole first: cutting
+        them into entries is most of the work, and they are nearly always the same."""
+        alike = {}
+        for gi, b in candidates:
+            lazy = isinstance(b.entries, blood_lift.LazyEntries)
+            alike.setdefault((FN_NAME.sub('@', b.entries.text), b.entries.table) if lazy else gi, []).append((gi, b))
+        found = {}
+        for same in alike.values():
+            b = same[0][1]
+            key = '' if len(alike) == 1 else hashlib.sha256(
+                (FN_NAME.sub('@', '\n'.join(b.entries)) + repr(sorted(b.labels))).encode()).digest()
+            found.update((gi, key) for gi, _ in same)
+        return found
 
     def delta(self, members, values):
         """The g_ppcDelta index of the offsets of values from the first member's (R8.4)."""
@@ -3128,6 +3315,8 @@ class Generator:
         offset_by_slot = {self.rels[position].index: (value - base_value) & 0xFFFFFFFF
                           for (position, _key), value in zip(members, values)}
         offsets = tuple(offset_by_slot.get(slot, 0) for slot in range(len(REGIONS)))
+        if offsets not in self.deltas and len(self.deltas) >= MOST_DELTAS:
+            return None
         # (a tuple seen before keeps its index; a new one takes the next, its insertion order)
         return self.deltas.setdefault(offsets, len(self.deltas))
 
@@ -3157,6 +3346,8 @@ class Generator:
         if column[0].endswith('ull') or SWITCH_CASE_ENDING.search(text_before):
             return None
         offset_index = self.delta(members, [int(literal.rstrip('ul'), 16) for literal in column])
+        if offset_index is None:
+            return None     # (no room for another: the entry is chosen by release, or the function not merged)
         return f'({column[0]} + g_ppcDelta[{offset_index}])'
 
     def select(self, members, texts):
@@ -3185,6 +3376,9 @@ class Generator:
         """(labels, entries) of one body valid in every member release, or None (R8.3)."""
         if len(bodies) == 1:
             return bodies[0].labels, bodies[0].entries   # (nothing to merge)
+        first = bodies[0].entries
+        if isinstance(first, blood_lift.LazyEntries) and all(first.same_as(body.entries) for body in bodies[1:]):
+            return bodies[0].labels, first   # (the same code: nothing to merge either)
         if len({len(body.entries) for body in bodies}) != 1:
             return None
         labels = frozenset().union(*(body.labels for body in bodies))
@@ -3224,36 +3418,56 @@ class Generator:
     @staticmethod
     def func_text(name, comment, labels, entries):
         """A function definition from its entries; labels are entry indices (R8.6)."""
+        return ''.join(Generator.func_pieces(name, comment, labels, entries)[0])
+
+    def programs_calls(self, pieces, start, caller):
+        """func_pieces' answer with the third argument in every call of a function that the disc's programs share. caller: whose
+        table that is, by its name in the generated code."""
+        if not self.of_programs:
+            return pieces, start
+        third = lambda m: f'{m[1]}(ctx, base, {caller});' if m[1] in self.of_programs else m[0]
+        return [CALL.sub(third, piece) if 'fn_' in piece else piece for piece in pieces], start
+
+    @staticmethod
+    def func_pieces(name, comment, labels, entries, macro='PPC_GEN_FUNC'):
+        """func_text's text in pieces, and where in it the definition begins (after its comment)."""
         text = []
         if comment:
             # (no backslash at the end: it would join the next line, the function's own, to the
             # comment. Names come from the disc's own symbol maps too)
             text.append('// ' + ' '.join(comment.split()).rstrip('\\ ') + '\n')
-        text.append(f'PPC_GEN_FUNC({name}) {{\n\tPPC_FUNC_PROLOGUE();\n')
+        # (the optimiser's time grows much faster than the function: compile a huge one plain)
+        before = ['#if defined(__clang__)\n#pragma clang optimize off\n#endif\n'] if len(entries) > Generator.HUGE_FUNCTION else []
+        text = before + text
+        start = sum(map(len, text))
+        text.append(f'{macro}({name}) {{\n\tPPC_FUNC_PROLOGUE();\n')
         ready = entries.ready_text(labels) if isinstance(entries, blood_lift.LazyEntries) else None
         label_indices = frozenset(labels)
         # per entry one piece: its label line when it has one, then its text when not empty
         if ready is not None:
             text.append(ready)
         else:
-            text.extend((f'loc_{4 * (index - 1):X}:\n' if index in label_indices else '') + (f'{entry}\n' if entry else '')
-                        for index, entry in enumerate(entries))
+            text.append(''.join((f'loc_{4 * (index - 1):X}:\n' if index in label_indices else '') + (f'{entry}\n' if entry else '')
+                                for index, entry in enumerate(entries)))
         text.append('}\n')
-        if len(entries) > Generator.HUGE_FUNCTION:
-            # (the optimiser's time grows much faster than the function: compile this one plain)
-            text = (['#if defined(__clang__)\n#pragma clang optimize off\n#endif\n'] + text
-                    + ['#if defined(__clang__)\n#pragma clang optimize on\n#endif\n'])
-        return ''.join(text)
+        if before:
+            text.append('#if defined(__clang__)\n#pragma clang optimize on\n#endif\n')
+        return text, start
 
     @staticmethod
     def cont_text(name, comment, labels, entries, off):
+        """cont_pieces' text."""
+        return ''.join(Generator.cont_pieces(name, comment, labels, entries, off)[0])
+
+    @staticmethod
+    def cont_pieces(name, comment, labels, entries, off):
         """A continuation (runtime/cpu/cpu.cpp Cpu_RunFromReturnPoint): the function's own code,
         entered at the return point off bytes in (right after a call) instead of at its start, as
         a longjmp-like jump goes on there with the LR the function saved. A goto after the
         entry's declarations to that instruction's label; it returns as the function does."""
         labels = set(labels) | {1 + off // 4}
         entries = [entries[0] + f'\n\tgoto loc_{off:X};   // a continuation: from the return point at +{off:X}'] + entries[1:]
-        return Generator.func_text(name, f'continuation of {comment} at +{off:X}' if comment else '', labels, entries)
+        return Generator.func_pieces(name, f'continuation of {comment} at +{off:X}' if comment else '', labels, entries)
 
     @staticmethod
     def decl(name, ovr, hk=None):
@@ -3280,27 +3494,21 @@ class Generator:
 
         # per release position: function key -> its host function; overridden key -> its _impl body
         host_names, body_names = [{} for release in self.rels], [{} for release in self.rels]
-        decls, files, chunk = [], [], []
+        decls, chunk = [], None
         # function name -> index of the declaration that declares it (decls)
         decl_of = {}
-        # (file name, code): written after the loop, once every declaration is known
+        # each CodeFile: written after the loop, once every declaration is known
         pending = []
 
         def add_decl(text):
             decls.append(text)
-            for n in re.findall(r'PPC_GEN_FUNC\((\w+)\)', text):
+            for n in re.findall(r'PPC_(?:GEN|SHARED)_FUNC\((\w+)\)', text):
                 decl_of.setdefault(n, len(decls) - 1)
 
-        first = None   # the base name of the chunk's first function (its file's name)
         cutter = Chunker(per_file)
 
-        def flush():
-            nonlocal chunk, first
-            if chunk:
-                name = f'ppc_recomp.{first[3:]}.cpp'   # fn_80005780 -> ppc_recomp.80005780.cpp
-                pending.append((name, ''.join(chunk)))
-                files.append(name)
-                chunk, first = [], None
+        def add_function(pieces, start):
+            chunk.add([*pieces, '\n'], start)
 
         originals = {}   # REPLACE hook name -> [(release index, the recompiled body it replaces)]
         # continuations (cont_text): [(release index, return point address, function name)]
@@ -3313,6 +3521,8 @@ class Generator:
             made = set()
             for k, a in members:
                 rel = self.rels[k]
+                if isinstance(a, tuple):
+                    continue   # (a module's function: return points are main.dol's)
                 if rel.overrides.get(a) or rel.hooks.get(a):
                     continue   # (the runtime's own or a mod's version: no continuation of it)
                 for rp in sorted(getattr(rel, 'return_points', ())):
@@ -3322,14 +3532,15 @@ class Generator:
                     cname = f'{name}_{rel.region.ns}_rp{off:X}' if per_release else f'{name}_rp{off:X}'
                     if cname not in made:
                         made.add(cname)
-                        chunk.append(self.cont_text(cname, comment, labels, entries, off) + '\n')
+                        add_function(*self.programs_calls(*self.cont_pieces(cname, comment, labels, entries, off), f'program_{rel.region.ns}'))
                         add_decl(f'PPC_GEN_FUNC({cname});\n')
                     conts.append((rel.index, rp, cname))
 
         for name, group_members in self.groups:
             base = FN_BASE.match(name).group(1)
-            if first is None:
-                first = base
+            if chunk is None:
+                chunk = CodeFile(base)   # (named after its first function)
+                pending.append(chunk)
             members = sorted(group_members.items())
             bs = [bodies[position][key] for position, key in members]
             # what wraps the function in each release: runtime override, code mod hooks
@@ -3344,8 +3555,17 @@ class Generator:
             merged = None
             if shared_wrapping is not None and (merged := self.merge(members, bs)) is not None:
                 hk, ovr = shared_wrapping
-                chunk.append(self.func_text(name + ('_impl' if ovr or hk else ''), bs[0].name, *merged) + '\n')
-                add_decl(self.decl(name, ovr, hk))
+                if name in self.of_programs:
+                    # (its third parameter instead of the program's state: SHARED_FUNCTIONS)
+                    own = lambda e: RELEASE_DELTA.sub(lambda m: f'own[{int(m[1]) + 1}]', e).replace('g_ppcRelease', 'own[0]') if 'g_ppc' in e else e
+                    merged = merged[0], [own(e) for e in merged[1]]
+                    add_function(*self.programs_calls(*self.func_pieces(name + ('_impl' if ovr else ''), bs[0].name, *merged,
+                                                                        macro='PPC_SHARED_FUNC'), 'own'))
+                    add_decl(self.decl(name, ovr).replace('PPC_GEN_FUNC', 'PPC_SHARED_FUNC'))
+                else:
+                    add_function(*self.programs_calls(*self.func_pieces(name + ('_impl' if ovr or hk else ''), bs[0].name, *merged),
+                                                      f'program_{self.rels[members[0][0]].region.ns}'))
+                    add_decl(self.decl(name, ovr, hk))
                 add_conts(name, members, bs[0].name, *merged, per_release=False)
                 for k, a in members:
                     host_names[k][a] = name
@@ -3359,7 +3579,8 @@ class Generator:
                 for (k, a), b in zip(members, bs):
                     rel = self.rels[k]
                     own, ovr, hk = f'{name}_{rel.region.ns}', rel.overrides.get(a), rel.hooks.get(a)
-                    chunk.append(self.func_text(own + ('_impl' if ovr or hk else ''), b.name, b.labels, b.entries) + '\n')
+                    add_function(*self.programs_calls(*self.func_pieces(own + ('_impl' if ovr or hk else ''), b.name, b.labels, b.entries),
+                                                      f'program_{rel.region.ns}'))
                     add_decl(self.decl(own, ovr, hk))
                     add_conts(name, [(k, a)], b.name, b.labels, b.entries, per_release=True)
                     host_names[k][a] = own
@@ -3367,14 +3588,16 @@ class Generator:
                         body_names[k][a] = own + '_impl'
                     if hk and hk[2]:
                         originals.setdefault(hk[2], []).append((rel.index, own + '_impl'))
-                    dispatch_cases.append(f'\tif (g_ppcRelease == {rel.index}u) {{ {own}(ctx, base); return; }}\n')
-                chunk.append(f'PPC_GEN_FUNC({name}) {{\n' + ''.join(dispatch_cases) + '}\n\n')
-                add_decl(f'PPC_GEN_FUNC({name});\n')
+                    dispatch_cases.append(f'\tif ({"own[0]" if name in self.of_programs else "g_ppcRelease"} == {rel.index}u) '
+                                          f'{{ {own}(ctx, base); return; }}\n')
+                macro = 'PPC_SHARED_FUNC' if name in self.of_programs else 'PPC_GEN_FUNC'
+                add_function([f'{macro}({name}) {{\n' + ''.join(dispatch_cases) + '}\n'], 0)
+                add_decl(f'{macro}({name});\n')
                 self.stats['per release'] += 1
             entry_size = len(merged[1]) if merged is not None else len(members) * len(bs[0].entries)
             if cutter.add(base, entry_size):
-                flush()
-        flush()
+                chunk = None
+        files = [code.name for code in pending]
         ids = ', '.join(f'{release.region.game_id} ({release.region.name})' for release in self.rels)
         hdr = ['#pragma once\n', f'// Generated by tools/recomp.py for {ids}; do not edit\n',
                '#include "ppc_context.h"\n']
@@ -3390,21 +3613,21 @@ class Generator:
         hook_decl = {n: f'extern "C" void {n}(PPCContext& ctx, uint8_t* base);\n' for n in hook_names}
         hook_re = re.compile(r'\b(' + '|'.join(map(re.escape, hook_names)) + r')\b') if hook_names else None
 
-        def externals(text):
+        def externals(ovrs, hooks):
             """The overrides and code-mod hooks a file's text calls, as declarations. Each file
             declares only its own, like its functions: when the set of overrides changes (an SDK
             finder fix drops a wrong match, the runtime gains one), only the files that call the
             ones that changed compile again. They were all in ppc_recomp_base.h, which every
             file includes, so any such change recompiled every file (v0.1.34: Naruto 2, one
             function changed, 57 of 58 files compiled)."""
-            ovrs = set(re.findall(r'ovr_(?<!\wovr_)(\w+)', text)) & set(override_names)
-            if 'PPC_STACK_SWITCH(' in text:   # (ppc_context.h's macro calls ovr_GameStackSwitch)
-                ovrs.add('GameStackSwitch')
-            hooks = set(hook_re.findall(text)) if hook_re else set()
-            return ''.join(ovr_decl[n] for n in sorted(ovrs)) + ''.join(hook_decl[n] for n in sorted(hooks))
+            return (''.join(ovr_decl[n] for n in sorted(ovrs & ovr_decl.keys()))
+                    + ''.join(hook_decl[n] for n in sorted(hooks)))
 
         # ppc_recomp_base.h: what every file needs (the context), no game functions, overrides
         # or hooks, so it stays the same when they change
+        if self.of_programs:
+            hdr.append(SHARED_FUNCTIONS + f'namespace {NS} {{\n'
+                       + ''.join(f'extern const uint32_t program_{release.region.ns}[];\n' for release in self.rels) + '}\n')
         out('ppc_recomp_base.h', ''.join(hdr))
         # ppc_recomp.h: every function, override and hook, for the few files that use them all
         # (dispatch tables, ppc_regions.cpp)
@@ -3415,16 +3638,20 @@ class Generator:
         # each code file declares only the functions it defines or calls, and the overrides and
         # hooks those use: adding or removing one then recompiles just the files that use it,
         # not every file (and no file parses the whole list)
-        cost = {}
-        for name, code in pending:
-            used = sorted({decl_of[n] for n in set(FN_NAME.findall(code)) if n in decl_of})
+        def write_code(code):
+            used = sorted({decl_of[n] for n in code.called if n in decl_of})
             body = ''.join(decls[i] for i in used)
-            out(name, f'#include "ppc_recomp_base.h"\n\n' + externals(body + code)
-                + f'\nnamespace {NS} {{\n\n' + body + '\n' + code + f'}}   // namespace {NS}\n')
-            # compile time grows faster than a function's size (the optimizer on one huge
-            # function), so sum the squares of the function sizes
-            starts = [m.start() for m in re.finditer(r'^PPC_GEN_FUNC\(', code, re.M)] + [len(code)]
-            cost[name] = sum((b - a) ** 2 for a, b in zip(starts, starts[1:]))
+            hooks = set()
+            if hook_re:
+                hooks.update(hook_re.findall(body), *map(hook_re.findall, code.pieces))
+            out(code.name, [
+                '#include "ppc_recomp_base.h"\n\n', externals(code.overrides | overrides_called(body), hooks),
+                f'\nnamespace {NS} {{\n\n', body, '\n', *code.pieces, f'}}   // namespace {NS}\n'])
+
+        cost = {code.name: code.cost() for code in pending}
+        with ThreadPoolExecutor(WRITERS) as writers:
+            # (of two files of one name the last stays, as when they are written one after another)
+            list(writers.map(write_code, {code.name: code for code in pending}.values()))
 
         # slowest files first: the build starts them early, so the last minutes aren't one
         # big file compiling alone (ninja starts files in about the order they are listed)
@@ -3518,6 +3745,13 @@ class Generator:
         namespace = release.region.ns
         arrays = []
 
+        # (a function that the disc's programs share, as the runtime calls one: with this program's table)
+        here = {name for names in (host_names, body_names) for name in names.values() if SHARED_NAME.sub('', name) in self.of_programs}
+        if here:
+            arrays.append(''.join(f'static PPC_GEN_FUNC({name}_here) {{ {name}(ctx, base, program_{namespace}); }}\n' for name in sorted(here)) + '\n')
+            host_names, body_names = ({key: f'{name}_here' if name in here else name for key, name in names.items()}
+                                      for names in (host_names, body_names))
+
         def mapping(variable, pairs):
             arrays.append(f'static const PPCFuncMapping {variable}[] = {{\n'
                           + ''.join(f'\t{{ 0x{guest:08X}u, {host} }},\n' for guest, host in pairs)
@@ -3583,7 +3817,9 @@ class Generator:
         out(f'{namespace}/ppc_func_mapping.cpp',
             f'// Generated by tools/recomp.py; holds the translated functions for release '
             f'{release.region.game_id} ({release.region.name})\n#include "../ppc_recomp.h"\n\nnamespace {namespace} {{\nusing namespace {NS};\n\n'
-            + ''.join(arrays) + f'extern const PPCRegionCode Code = {{\n\t{code}\n}};\n}}   // namespace {namespace}\n')
+            + ''.join(arrays) + f'extern const PPCRegionCode Code = {{\n\t{code}\n}};\n}}   // namespace {namespace}\n'
+            + ('' if not self.of_programs else f'\nnamespace {NS} {{\nextern const uint32_t program_{namespace}[] = {{ {release.index}u, '
+               + ', '.join(f'0x{offsets[release.index]:08X}u' for offsets in self.deltas) + ' };\n}\n'))
         out(f'{namespace}/ppc_symbols.h', self._symbols_header(release))
 
     @staticmethod

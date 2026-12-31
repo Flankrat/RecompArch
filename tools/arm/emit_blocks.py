@@ -75,15 +75,25 @@ class Code:
     def __init__(self, read16, read32, arch):
         self.read16, self.read32, self.arch = read16, read32, arch
         self.insns = {False: {}, True: {}}
+        self.known = {False: {}, True: {}}     # word -> its description, worked out once (it never changes, and most words come often)
 
     def __len__(self):
         return len(self.insns[False]) + len(self.insns[True])
+
+    def counts(self):
+        """How many ARM and Thumb instructions"""
+        return len(self.insns[False]), len(self.insns[True])
 
     def at(self, address, thumb):
         if address & (1 if thumb else 3):
             return None
         word = (self.read16 if thumb else self.read32)(address)
-        return None if word is None else isa.decode(word, thumb, self.arch)
+        if word is None:
+            return None
+        known = self.known[thumb]
+        if word not in known:
+            known[word] = isa.decode(word, thumb, self.arch)
+        return known[word]
 
     def _add(self, address, thumb):
         insn = self.at(address, thumb)
@@ -95,8 +105,9 @@ class Code:
         for f in program.functions.values():
             for address, size in f.spans():
                 step = 2 if f.thumb else 4
+                insns = self.insns[f.thumb]
                 for k in range(0, size, step):
-                    if address + k not in self.insns[f.thumb]:
+                    if address + k not in insns:
                         self._add(address + k, f.thumb)
 
     def target(self, address, thumb):

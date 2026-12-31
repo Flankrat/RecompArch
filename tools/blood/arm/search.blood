@@ -49,6 +49,10 @@ const C_ARM: u8 = 1
 const C_THUMB: u8 = 2
 const C_DATA: u8 = 3
 
+/// A word of a row (pointer_runs) and the place it names. row: the row's number << 32 | its place in the row.
+@derive(Copy)
+struct InRow { place: i64, row: u64, at: i64, value: i64 }
+
 /// What the callers of discover() get, and what it works with.
 pub struct Search {
     fi: Finder,
@@ -61,7 +65,7 @@ pub struct Search {
     fresh: Vec<i64>,
     /// functions with a computed jump nobody could explain that follow_labels() is still to ask about
     open_jumps: Vec<i64>,
-    runs: Vec<Vec<(i64, i64)>>,
+    rows: Vec<InRow>,
     /// what covers each byte of the program (C_...), beside Image.bytes
     covered: Vec<u8>,
     behind_for: i64, behind: Set<i64>,
@@ -75,7 +79,7 @@ pub struct Asked { entries: Vec<i64>, hints: Vec<i64>, pointers: bool, gaps: boo
 fn Search.new(move fi: Finder) -> Search {
     Search {
         fi, funcs: no_funcs(), found_by: no_reasons(), without_code: Set.new(), refused: Set.new(), missing: Lists.new(), written: Lists.new(),
-        pointed: Set.new(), arm_starts: [], thumb_starts: [], pending: [], added: [], fresh: [], open_jumps: [], runs: [], covered: [],
+        pointed: Set.new(), arm_starts: [], thumb_starts: [], pending: [], added: [], fresh: [], open_jumps: [], rows: [], covered: [],
         behind_for: -1, behind: Set.new(), more: Set.new(), progress: [],
     }
 }
@@ -211,7 +215,8 @@ fn Search.follow_labels(mut s: Search, everything: bool) fails { Refuse } {
     }
 }
 
-/// Finder.pointer_runs: rows of four or more words in the program that all point into code.
+/// Finder.pointer_runs: rows of four or more words in the program that all point into code; here sorted by the places they name,
+/// because a function only wants those inside it.
 fn Search.pointer_runs(mut s: Search) {
     let m: view Image = s.fi.m
     let runs: Vec<Vec<(i64, i64)>> = []
@@ -229,7 +234,11 @@ fn Search.pointer_runs(mut s: Search) {
         }
         if row.len() > 3 { runs.push(move row) }
     }
-    s.runs = move runs
+    s.rows = []
+    for n in 0..runs.len() {
+        for k in 0..runs[n].len() { s.rows.push(InRow { place: runs[n][k].1 & ~1i64, row: n << 32 | k, at: runs[n][k].0, value: runs[n][k].1 }) }
+    }
+    s.rows.sort_by { a, b => a.place.cmp(b.place) }
 }
 
 /// Finder.find_labels: whether there is a row of labels inside a function that wasn't known.
@@ -240,40 +249,28 @@ fn Search.find_labels(mut s: Search, k: i64) -> bool {
     let end = if n < s.starts(thumb).len() { s.starts(thumb)[n] } else { s.fi.m.segs[s.fi.m.seg(entry).to_u64()].end }
     let found = Ints.new()
     let words: Vec<i64> = []
-    for run in s.runs {
-        let row: Vec<i64> = []
-        let places: Vec<i64> = []
-        for i in 0..run.len() + 1 {
-            let at: i64 = 0
-            let value: i64 = 0
-            let goes_on = true                      // (GCC gives Thumb labels without bit 0, and functions with it)
-            if i < run.len() {
-                at = run[i].0
-                value = run[i].1
-                goes_on = i == 0 || value & 1 == run[i - 1].1 & 1
+    let inside: Vec<InRow> = []
+    let first: u64 = 0
+    let behind = s.rows.len()
+    while first < behind {
+        let mid = (first + behind) / 2
+        if s.rows[mid].place <= entry { first = mid + 1 } else { behind = mid }
+    }
+    while first < s.rows.len() && s.rows[first].place < end { inside.push(s.rows[first]); first += 1 }
+    inside.sort_by { a, b => a.row.cmp(b.row) }
+    let from: u64 = 0
+    for i in 1..inside.len() + 1 {
+        // (GCC gives Thumb labels without bit 0, and functions with it)
+        if i < inside.len() && inside[i].row == inside[i - 1].row + 1 && inside[i].value & 1 == inside[i - 1].value & 1 { continue }
+        if i - from > 3 {
+            let all = true
+            for k in from..i {
+                let x = s.fi.at(inside[k].place, thumb)
+                if x.none() || !x.is_ordinary() || (x.op != OP_BX && x.starts_like_one()) { all = false; break }
             }
-            let place = value & ~1i64
-            let inside = entry < place && place < end
-            if !(inside && goes_on) {
-                if row.len() > 3 {
-                    let all = true
-                    for t in row {
-                        let x = s.fi.at(t, thumb)
-                        if x.none() || !x.is_ordinary() || (x.op != OP_BX && x.starts_like_one()) { all = false; break }
-                    }
-                    if all {
-                        for t in row { found.add(t) }
-                        for p in places { words.push(p) }
-                    }
-                }
-                row.clear()
-                places.clear()
-            }
-            if inside {
-                row.push(place)
-                places.push(at)
-            }
+            if all { for k in from..i { found.add(inside[k].place); words.push(inside[k].at) } }
         }
+        from = i
     }
     if found.len() == 0 { return false }
     let news = true

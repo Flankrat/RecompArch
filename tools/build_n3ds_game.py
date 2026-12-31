@@ -85,6 +85,7 @@ def compile_all(sources, objs, flags, clang_cmd, clang, jobs, say, progress=lamb
         return src, r.returncode, r.stderr
 
     todo = [s for s in sources if not same or dll.stale(s, obj_of(s), obj_of(s) + '.d')]
+    todo.sort(key=lambda s: -os.path.getsize(s))    # (the largest first: none of them begins when the rest is done)
     say(f'compiling {len(todo)} of {len(sources)} files with {clang}')
     failed = []
     with ThreadPoolExecutor(jobs) as pool:

@@ -205,7 +205,7 @@ CORES = {
         'targets': ('windows', 'linux'),
         # (the ARM9's long functions can need more than a page of stack: no probe, which would be a C library call)
         'target_flags': {'windows': ('-mno-stack-arg-probe',)},
-        'files': ('tools/nds_recomp.py', 'tools/nds_rom.py', 'tools/blood_arm.py', 'tools/blood_run.py', 'tools/arm/emit_blocks.py', 'tools/arm/emit_functions.py',
+        'files': ('tools/nds_recomp.py', 'tools/nds_rom.py', 'tools/blood_nds.py', 'tools/blood_arm.py', 'tools/blood_run.py', 'tools/arm/emit_blocks.py', 'tools/arm/emit_functions.py',
                   'tools/arm/flow.py', 'tools/arm/isa.py', 'tools/arm/neon.py', 'tools/arm/semantics.py', 'tools/arm/text.py',
                   'tools/arm/thumb2.py', 'tools/arm/unwind.py', 'tools/arm/v5te.py', 'tools/arm/v6k.py', 'tools/arm/v7a.py',
                   'runtime/nds/nds_code.h', 'runtime/nds/library/nds_game_entry.cpp', 'runtime/nds/library/nds_game_abi.h',
@@ -428,6 +428,7 @@ def build(a, progress):
                 return src, r
 
     todo = [s for s in files if dll.stale(s, obj_of(s), obj_of(s) + '.d')]
+    todo.sort(key=lambda s: -os.path.getsize(s))    # (the largest first: none of them begins when the rest is done)
     print(f'compiling {len(todo)} of {len(files)} files with {clang}', flush=True)
     progress(2, 0, len(todo), "Compiling the game's code")
     failed = 0

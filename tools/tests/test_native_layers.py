@@ -7,10 +7,11 @@ debugger libraries' bounded gap (between_named), on made-up DOLs.
 import os
 import struct
 import sys
+import types
 import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from dol import Dol   # noqa: E402
+from dol import Dol, Section   # noqa: E402
 import native_layers   # noqa: E402
 from test_dol_embedded import make_dol   # noqa: E402
 
@@ -191,6 +192,17 @@ class GameOwnTest(unittest.TestCase):
     def test_still_the_games_for_the_analysis(self):
         # (its hardware accesses are still listed as the game's own)
         self.assertIsNone(native_layers.library_of('XDFifoWrapCheck'))
+
+
+class WordsBetweenTest(unittest.TestCase):
+    def test_the_same_as_of_all_words(self):
+        texts = [Section('text', 0, 0, TEXT, bytes(range(1, 43))), Section('text', 1, 0, TEXT + 40, bytes(range(50, 90))),     # (they overlap)
+                 Section('text', 2, 0, TEXT + 200, bytes(range(16)), embedded=True)]
+        dol = types.SimpleNamespace(text=texts)
+        words = native_layers._read_words(dol)
+        for start in range(TEXT - 8, TEXT + 100):
+            for end in range(start - 4, TEXT + 104, 3):
+                self.assertEqual(native_layers._words_between(dol, start, end), {a: w for a, w in words.items() if start <= a < end})
 
 
 if __name__ == '__main__':

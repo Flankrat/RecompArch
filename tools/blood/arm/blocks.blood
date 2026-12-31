@@ -17,9 +17,7 @@ fn Blocks.find(b: Blocks, k: i64) -> Insn {
 /// Code.target: a key, or -1.
 fn Blocks.target(b: Blocks, i: Insn, a: i64, thumb: bool) -> i64 {
     if i.op != OP_BL_SUFFIX { return target_of(i, a, thumb) }
-    let before = b.find(key(a - 2, true))
-    if before.op != OP_BL_PREFIX { return -1 }
-    key(a + 2 + before.imm + i.imm & 0xFFFF_FFFF, true)
+    call_target(b.find(key(a - 2, true)), i, a)
 }
 
 fn needs_interpreter(i: Insn) -> bool {
@@ -131,7 +129,7 @@ pub fn blocks_job(d: [u8]) -> std.bytes.Bytes needs { std.tasks.Tasks } fails { 
         if words.len() != at.len() { fail lift.BadJob { at: r.at } }
         let code = Vec.with_capacity<Insn>(words.len())
         for k in 0..words.len() {
-            let i = finished(if thumb { decode_half(words[k] & 0xFFFF, b.arch) } else { decode_word(words[k], b.arch) })
+            let i = single(words[k], thumb, b.arch)
             if i.none() { fail lift.BadJob { at: r.at } }
             code.push(i)
             b.places.insert(key(at[k], thumb), g << 32 | k)
