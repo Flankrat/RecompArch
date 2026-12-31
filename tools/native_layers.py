@@ -41,7 +41,9 @@ if __name__ == '__main__' and ('-h' in sys.argv or '--help' in sys.argv):
     print(__doc__)
     sys.exit(0)
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import blood_library   # noqa: E402
 import blood_lift   # noqa: E402
+import blood_run   # noqa: E402
 from dol import Dol   # noqa: E402
 
 # The layers: the SDK libraries (name prefixes in sdk_libs.txt) and the hardware blocks
@@ -95,7 +97,17 @@ STORES = (36, 37, 38, 39, 44, 45, 47, 52, 53, 54, 55)
 NOT_RD = STORES + (16, 18, 19, 10, 11)   # (opcodes whose rD field isn't a register written)
 
 
+_last_words = [None, None]
+
+
 def _words(dol):
+    """{address: word} of the program's code; the last program's is kept (several rules ask for the same one)."""
+    if _last_words[0] is None or _last_words[0] != dol.raw:
+        _last_words[:] = dol.raw, _read_words(dol)
+    return _last_words[1]
+
+
+def _read_words(dol):
     words = {}
     for s in dol.text:
         if s.embedded or s.container:
@@ -344,6 +356,25 @@ def _branch_target(a, w):
     return None
 
 
+_last_uses = [None, None, None]
+
+
+def _uses(dol, funcs):
+    """(loads, refs, members) of a program (_loads of every function, _references): from the Blood program when it can be
+    used (tools/blood_library.py). The last program's are kept: three rules ask for them. funcs in order of their starts."""
+    if _last_uses[0] is None or _last_uses[0] != dol.raw or _last_uses[1] != funcs:
+        found = blood_library.references(dol, funcs)
+        if found is None or blood_run.checking():
+            words = _words(dol)
+            loads = {f['start']: _loads(words, f) for f in funcs}
+            python = loads, *_references(dol, funcs, words, loads, {f['start']: i for i, f in enumerate(funcs)})
+            if found is not None and (python != found or list(python[1]) != list(found[1])):
+                sys.exit('tools/native_layers.py: Blood and Python find different references (RECOMP_BLOOD=check)')
+            found = python
+        _last_uses[:] = dol.raw, funcs, found
+    return _last_uses[2]
+
+
 def _references(dol, funcs, words, loads, pos):
     """({function start: set of who refers to it}, [set of a data table's functions]): the
     functions that call or branch to it, build its address (lis + addi/ori) or run into it (no
@@ -381,11 +412,8 @@ def unreferenced(dol, funcs):
     """The function starts nothing refers to (_references; not the entry point): code no path
     reaches, such as an SDK library's helpers the game never calls left after its last named
     function (Enter the Matrix's four after DBGEXIImm). Its hardware use can't happen."""
-    words = _words(dol)
-    pos = {f['start']: i for i, f in enumerate(funcs)}
-    loads = {f['start']: _loads(words, f) for f in funcs}
-    refs, _ = _references(dol, funcs, words, loads, pos)
-    return {a for a in pos if a not in refs and a != dol.entry}
+    _, refs, _ = _uses(dol, sorted(funcs, key=lambda f: f['start']))
+    return {a for a in (f['start'] for f in funcs) if a not in refs and a != dol.entry}
 
 
 def sn_kernel(dol, funcs, names):
@@ -412,7 +440,7 @@ def sn_kernel(dol, funcs, names):
     funcs = sorted(funcs, key=lambda f: f['start'])
     starts = [f['start'] for f in funcs]
     pos = {a: i for i, a in enumerate(starts)}
-    loads = {f['start']: _loads(words, f) for f in funcs}
+    loads, refs, members = _uses(dol, funcs)
     marks = set(marks)
     seeds = {a for a, ls in loads.items() if a != dol.entry and any(v in marks for _, v in ls)}
     bases = {}   # (r31 values set near the string loaders: its state block's address is the commonest)
@@ -448,7 +476,6 @@ def sn_kernel(dol, funcs, names):
         if y - x <= SN_GAP and not any(starts[i] in names for i in range(x, y)):
             out.update(starts[x:y + 1])
     out |= seeds
-    refs, members = _references(dol, funcs, words, loads, pos)
 
     # Its code at a stretch's ends that only it reaches. Taken as a whole, not one function at
     # a time, since its helpers can refer to each other (and to stubs nothing calls between
@@ -509,12 +536,10 @@ def library_helpers(dol, funcs, names, inside):
     The game's own code is never called that way (a library calls the game only through a
     callback's pointer). It must also lie among that library's code (HELPER_NEAR). Repeated, so
     a helper's own helpers next to it join too."""
-    words = _words(dol)
     funcs = sorted(funcs, key=lambda f: f['start'])
     starts = [f['start'] for f in funcs]
     pos = {a: i for i, a in enumerate(starts)}
-    loads = {f['start']: _loads(words, f) for f in funcs}
-    refs, _ = _references(dol, funcs, words, loads, pos)
+    _, refs, _ = _uses(dol, funcs)
     out = {}
 
     def key(a):

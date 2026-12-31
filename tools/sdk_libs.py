@@ -39,6 +39,8 @@ import sys
 
 TOOLS = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, TOOLS)
+import blood_library   # noqa: E402  (the slow part in Blood; falls back to what is here)
+import blood_run   # noqa: E402
 import sdk_find   # noqa: E402
 from code_shape import CodeShape   # noqa: E402
 
@@ -527,6 +529,13 @@ def _exact(g, have):
     # still compared in full. EXACT_SPLIT: any first piece of a split function, Rogue Leader's 25
     # words of 125)
     builds = [(1 if name in EXACT_SPLIT else c.words // 2, c, name) for name, code in EXACT.items() for c in code]
+    found = blood_library.prints(g.dol, g.funcs, [(lo, c) for lo, c, _ in builds])
+    if found is not None and None not in found[0]:
+        for f, b in found[1]:
+            hits.setdefault(builds[b][2], []).append(g.funcs[f]['start'])
+        if not blood_run.checking():
+            return _once(hits, have)
+        by_blood, hits = hits, {}
     for f in g.funcs:
         n = (f['end'] - f['start']) // 4
         tail = [g.dol.read32(f['end'] - 4 * back) for back in (3, 2, 1)] if n >= 3 else []
@@ -534,6 +543,12 @@ def _exact(g, have):
         for lo, c, name in builds:
             if lo <= n <= c.words and c.at(g.dol.words_at, f['start']):
                 hits.setdefault(name, []).append(f['start'])
+    if found is not None and None not in found[0] and hits != by_blood:
+        sys.exit('tools/sdk_libs.py: Blood and Python find different functions (RECOMP_BLOOD=check)')
+    return _once(hits, have)
+
+
+def _once(hits, have):
     return {a[0]: name for name, a in hits.items() if len(a) == 1 and name not in have}
 
 
