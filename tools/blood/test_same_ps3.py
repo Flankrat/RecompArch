@@ -279,6 +279,12 @@ words = [p << 26 | rng.getrandbits(26) & ~m & 0x3FFFFFF | v for p, m, v, _, _ in
 text = struct.pack(f'>{len(words)}I', *words)
 compare(ps3_program.Program(0x10000, 0, [ps3_program.Segment(0x10000, text, len(text), True, False)], [(0x10000, 0x10000 + len(text))],
                             {0x10000 + 4 * k: 0 for k in range(0, len(words), 5)}, [], False), (), 'every instruction')
+# a table's address in a register before a call: which of them the call leaves alone
+for reg in (1, 13, 14):
+    words = [D(15, reg, 0, 2), B(0x24, 1), X(11, reg, 6, 23), MTCTR | 11 << 21, BCTR, NOP, BLR, NOP, BLR, NOP, BLR]
+    text, table = struct.pack(f'>{len(words)}I', *words), struct.pack('>2I', 0x10014, 0x1001C)
+    compare(ps3_program.Program(0x10000, 0, [ps3_program.Segment(0x10000, text, len(text), True, False), ps3_program.Segment(0x20000, table, 8, False, True)],
+                                [(0x10000, 0x10000 + len(text))], {0x10000: 0}, [], False), (), f'a table in register {reg}')
 print(', '.join(f'{v:,} {k.replace("_", " ")}' for k, v in totals.items()) + f' the same; {refused} of {o.rounds} spoiled jobs refused, none did harm')
 # what Python has to do
 part = ps3_program.Segment(0x10000, bytes(64), 64, True, False)
