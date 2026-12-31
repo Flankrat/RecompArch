@@ -9,6 +9,8 @@
 programs: --rounds made-up games of a few pieces each (both processors, overlays at one address, some of them the same code):
 instructions of every kind with every condition and addressing mode, jumps of every kind to near and far places, the idioms
 and spoiled compiled programs of arm_programs.py, the programs of tools/nds_test/random_program.py; with random options.
+borders: what chance meets too seldom: jumps over a border of 16 MB, and two overlays whose functions have the same bytes at
+different places.
 objects: every --object (a linked ELF file; :7 behind its name: for the ARM7).
 whole: the whole of nds_recomp.recompile() on game files with overlays, with RECOMP_BLOOD=check and with files of an earlier run.
 damaged: job files cut off and with words changed: refused or answered in time, a cut one never answered; results cut off:
@@ -268,6 +270,36 @@ def test_programs(rng):
             stop(f'the programs never had {never}')
 
 
+def test_borders(rng):
+    done = 0
+    for cpu in (9, 7):
+        for thumb in (False, True):
+            size, ahead = (2, 4) if thumb else (4, 8)
+            base = 0x03000000 - 16 * size
+            for at in range(8, 18):                     # one jump there, on and back, always and with a condition
+                for to in range(32):
+                    for always in (False, True):
+                        d = (to - at) * size - ahead
+                        jump = (0xE000 | d >> 1 & 0x7FF if always else 0xD000 | d >> 1 & 255) if thumb else (14 if always else 0) << 28 | 0x0A000000 | d >> 2 & 0xFFFFFF
+                        code = [0x46C0 if thumb else 0xE1A00000] * 32 + [0x4770 if thumb else 0xE12FFF1E]
+                        code[at] = jump
+                        data = b''.join(c.to_bytes(size, 'little') for c in code)
+                        piece = nds_recomp.Piece(cpu, [flow.Segment(base, data, code=True, constant=False)], [(base, thumb), (base + to * size, thumb)], 'border')
+                        done += compare([piece], 'nds_game_code', False, f'border: ARM{cpu}, Thumb {thumb}, from {at} to {to}')
+    # NOP, BEQ over 8 bytes, BX LR: behind the jump in one overlay, where it goes in the other
+    start, end = struct.pack('<2I', 0xE1A00000, 0x0A000001), struct.pack('<I', 0xE12FFF1E)
+    made = [[(0x02000000, start + end)], [(0x02000000, start), (0x02000010, end)]]
+    pieces = [nds_recomp.Piece(9, [flow.Segment(a, d, code=True, constant=False) for a, d in segments], [(0x02000000, False)], 'overlay') for segments in made]
+    twins = []
+    for p in pieces:
+        image, program = nds_recomp.find(p)
+        twins += [nds_recomp._Function(f, 9, image, False) for (entry, _), f in program.functions.items() if entry == 0x02000000]
+    if len({f.hash() for f in twins}) != 1 or len({str(f.ranges()) for f in twins}) != 2:
+        stop('borders: the two overlays are no longer an example of the same bytes at different places')
+    done += compare(pieces, 'nds_game_code', False, 'two overlays, the same bytes at different places')
+    print(f'borders: {done} instructions the same')
+
+
 def read_elf(path):
     """-> a Piece, as a DS program is: all of it in one kind of memory"""
     path, _, cpu = path.partition(':')
@@ -400,7 +432,7 @@ def test_damaged(rng):
     print(f'damaged: {o.rounds} cut jobs and results refused or left to Python, changed jobs refused or answered ({answered})')
 
 
-TESTS = {'programs': test_programs, 'objects': test_objects, 'whole': test_whole, 'damaged': test_damaged}
+TESTS = {'programs': test_programs, 'borders': test_borders, 'objects': test_objects, 'whole': test_whole, 'damaged': test_damaged}
 if __name__ == '__main__':
     for name, test in TESTS.items():
         if not o.only or name in o.only:
