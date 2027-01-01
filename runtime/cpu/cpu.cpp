@@ -4,6 +4,7 @@
 #include "ppc_context.h"
 #include "cpu.h"
 #include "mmu_lookup.h"
+#include "game_clock.h"
 #include "discovered.h"
 #include "../gecko/gecko.h"
 #include "../config.h"
@@ -1910,6 +1911,7 @@ static uint64_t s_counterTicksPerSecond = 0, s_counterAtGuestStart = 0;
 static std::atomic<uint64_t> s_guestClockSkew{ 0 };
 static std::atomic<uint64_t> s_tbLast{ 0 };
 static uint64_t s_tbAhead = 0;   // skipped and not paid back yet (guest thread only)
+static GameClock s_gameClock;    // what the game read (guest thread only)
 
 // Host counter ticks to time base ticks as one multiply: TB_FREQ / s_counterTicksPerSecond in 32.32 fixed
 // point, and the TB_FREQ it was made for (RealTicks). The game thread reads the clock very
@@ -2093,6 +2095,7 @@ void Timebase_Set(uint64_t v)
     s_guestClockSkew.store(v - HostTicks());
     s_tbLast.store(v);
     s_tbAhead = 0;
+    s_gameClock.Set(v);
 }
 
 void Timebase_SetFrequency(uint64_t ticksPerSecond)
@@ -2108,7 +2111,17 @@ void Timebase_SetFrequency(uint64_t ticksPerSecond)
 // (TBU is 269, TBL 268)
 extern "C" uint32_t ppc_mftb(PPCContext&, uint32_t timeBaseRegister)
 {
-    const uint64_t timeBaseNow = Timebase_Now();
+    const uint64_t standing = Timebase_Now(), timeBaseNow = s_gameClock.Read(standing, TB_FREQ / 1000);
+    if (timeBaseNow > standing)
+    {
+        // (it stood still: it is this late now for everybody, so a decrementer set from this reading runs out when the game expects)
+        const auto moveOn = [&](std::atomic<uint64_t>& clock) {
+            uint64_t was = clock.load(std::memory_order_relaxed);
+            while (was < timeBaseNow && !clock.compare_exchange_weak(was, timeBaseNow, std::memory_order_relaxed)) {}
+        };
+        if (Timebase_Frozen()) moveOn(s_tbFrozenAt);
+        moveOn(s_tbLast);
+    }
     return static_cast<uint32_t>(timeBaseRegister == 269 ? timeBaseNow >> 32 : timeBaseNow);
 }
 

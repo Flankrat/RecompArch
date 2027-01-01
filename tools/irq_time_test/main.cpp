@@ -8,6 +8,7 @@
 // eight deep in the end; on a 4 KB stack (Star Fox Adventures' movie threads) the game crashed long
 // before. So inside a handler the time is when it was taken plus the processor time used since.
 #include "kernel/threads.cpp"
+#include "cpu/game_clock.h"
 
 #include <cstdio>
 #include <vector>
@@ -131,8 +132,39 @@ static void Start(double awayMs, double workMs)
     Pass(100, true);
 }
 
+// An alarm of one second the way the SDK keeps it (OSSetPeriodicAlarm, InsertAlarm and the decrementer's handler), set while guest time
+// stands still: how often does it go off before time moves on?
+static int AlarmsWhileTimeStands(bool gameClock)
+{
+    const uint64_t standing = 1000000000, period = TB_FREQ;
+    GameClock clock;
+    const auto now = [&] { return gameClock ? clock.Read(standing, TB_FREQ / 1000) : standing; };
+    const uint64_t start = now();
+    const auto insert = [&] { const uint64_t time = now(); return start < time ? start + period * ((time - start) / period + 1) : start; };
+    int off = 0;
+    for (uint64_t fire = insert(); off < 100 && now() >= fire; fire = insert()) off++;
+    return off;
+}
+
+static void GameClocks()
+{
+    CHECK(AlarmsWhileTimeStands(false) == 100);   // (what the game met)
+    CHECK(AlarmsWhileTimeStands(true) == 0);
+    GameClock c;
+    CHECK(c.Read(50, 5) == 50 && c.Read(50, 5) == 51 && c.Read(50, 5) == 52 && c.Read(52, 5) == 53 && c.Read(90, 5) == 90);
+    // a game that only waits for time to pass: it stands still for that one too, until the clock is past it
+    uint64_t v = 0;
+    for (int i = 0; i < 1000; i++) v = c.Read(90, 5);
+    CHECK(v == 95 && c.Read(95, 5) == 95 && c.Read(96, 5) == 96 && c.Read(96, 5) == 97);
+    c.Set(99);   // (on)
+    CHECK(c.Read(90, 5) == 98);
+    c.Set(10);   // (and back)
+    CHECK(c.Read(10, 5) == 10 && c.Read(10, 5) == 11);
+}
+
 int main()
 {
+    GameClocks();
     g_base = s_ram.data() - 0x80000000ull;
     Write32(0x80000500, 0x80A03000);   // the OS's vectors: they go through its table
     Write32(0x80000900, 0x80A03000);
