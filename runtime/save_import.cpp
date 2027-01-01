@@ -67,7 +67,13 @@ std::string TitleHex(const std::string& gameId)
 
 bool IsCardImageExt(const std::string& ext) { return ext == ".raw" || ext == ".gcp" || ext == ".mci"; }
 
-// A game's save data folder (title/00010000/<hex>/data), wherever in Dolphin's layout the
+// the folder of a Wii game's save in a NAND
+fs::path WiiSaveIn(const fs::path& nand, const std::string& titles, const std::string& gameId)
+{
+    return nand / "title" / titles / TitleHex(gameId) / "data";
+}
+
+// A game's save data folder (title/00010000/<hex>/data, or in 00010004), wherever in Dolphin's layout the
 // player pointed; empty when there's none. A data folder counts only inside this game's <hex>
 // folder: another game's is never taken.
 fs::path WiiDataFolder(const fs::path& source, const std::string& hex)
@@ -76,8 +82,11 @@ fs::path WiiDataFolder(const fs::path& source, const std::string& hex)
         source,                                                  // .../<hex>/data itself
         source / "data",                                         // .../<hex>
         source / hex / "data",                                   // .../title/00010000
-        source / "title" / "00010000" / hex / "data",            // Dolphin's Wii folder (its NAND)
-        source / "Wii" / "title" / "00010000" / hex / "data",    // Dolphin's user folder
+        // Dolphin's Wii folder (its NAND), and its user folder
+        source / "title" / kWiiDiscTitles / hex / "data",
+        source / "title" / kWiiChannelDiscTitles / hex / "data",
+        source / "Wii" / "title" / kWiiDiscTitles / hex / "data",
+        source / "Wii" / "title" / kWiiChannelDiscTitles / hex / "data",
     };
     std::error_code ec;
     for (const fs::path& c : candidates)
@@ -111,7 +120,8 @@ std::vector<std::string> WiiSaveCodes(const fs::path& source)
     };
     if (Lower(U8(source.filename())) == "data") addHex(source.parent_path());
     addHex(source);
-    for (const fs::path& titles : { source, source / "title" / "00010000", source / "Wii" / "title" / "00010000" })
+    for (const fs::path& titles : { source, source / "title" / kWiiDiscTitles, source / "title" / kWiiChannelDiscTitles,
+                                    source / "Wii" / "title" / kWiiDiscTitles, source / "Wii" / "title" / kWiiChannelDiscTitles })
         if (fs::is_directory(titles, ec))
             for (const auto& e : fs::directory_iterator(titles, ec))
                 if (e.is_directory(ec)) addHex(e.path());
@@ -329,9 +339,9 @@ static bool DropReady(const fs::path& data, std::string& why)
     return true;
 }
 
-void SaveImport_Recover(const std::string& gameId, const fs::path& nandDir)
+void SaveImport_Recover(const std::string& gameId, const fs::path& nandDir, const std::string& titles)
 {
-    const fs::path target = nandDir / "title" / "00010000" / TitleHex(gameId) / "data";
+    const fs::path target = WiiSaveIn(nandDir, titles, gameId);
     const fs::path ready = Beside(target, ".import-ready");
     std::error_code ec;
     if (!fs::exists(ready, ec)) return;
@@ -359,20 +369,20 @@ static fs::file_time_type NewestIn(const fs::path& dir)
 }
 
 // waiting: as ImportGameCube's
-static SaveImportResult ImportWii(const fs::path& source, const std::string& gameId, const fs::path& nandDir, bool waiting)
+static SaveImportResult ImportWii(const fs::path& source, const std::string& gameId, const fs::path& nandDir, const std::string& titles, bool waiting)
 {
-    SaveImport_Recover(gameId, nandDir);
+    SaveImport_Recover(gameId, nandDir, titles);
     SaveImportResult r;
     const std::string hex = TitleHex(gameId);
     std::error_code ec;
     fs::path data = WiiDataFolder(source, hex);
     if (data.empty())
     {
-        r.error = std::format("No save of this game ({}, Dolphin's folder title/00010000/{}/data) in {}", gameId.substr(0, 4),
-                              hex, U8(source));
+        r.error = std::format("No save of this game ({}, Dolphin's folder title/{}/{}/data) in {}", gameId.substr(0, 4),
+                              titles, hex, U8(source));
         return r;
     }
-    fs::path target = nandDir / "title" / "00010000" / hex / "data";
+    fs::path target = WiiSaveIn(nandDir, titles, gameId);
     // what the save has: its files, relative to its data folder. Anything that isn't a folder
     // counts as a file: a save in a cloud-synced Documents folder (OneDrive) has files that are
     // reparse points, which the standard library doesn't call regular files, and before this
@@ -474,9 +484,9 @@ static SaveImportResult ImportWii(const fs::path& source, const std::string& gam
     return r;
 }
 
-SaveImportResult SaveImport_Wii(const fs::path& source, const std::string& gameId, const fs::path& nandDir)
+SaveImportResult SaveImport_Wii(const fs::path& source, const std::string& gameId, const fs::path& nandDir, const std::string& titles)
 {
-    return ImportWii(source, gameId, nandDir, false);
+    return ImportWii(source, gameId, nandDir, titles, false);
 }
 
 std::vector<fs::path> SaveImport_DolphinSources(const std::string& gameId, bool wii)
@@ -487,8 +497,8 @@ std::vector<fs::path> SaveImport_DolphinSources(const std::string& gameId, bool 
     if (user.empty() || !fs::is_directory(user, ec)) return out;
     if (wii)
     {
-        fs::path data = user / "Wii" / "title" / "00010000" / TitleHex(gameId) / "data";
-        if (fs::is_directory(data, ec) && !fs::is_empty(data, ec)) out.push_back(data);
+        for (const char* titles : { kWiiDiscTitles, kWiiChannelDiscTitles })
+            if (fs::path data = WiiSaveIn(user / "Wii", titles, gameId); fs::is_directory(data, ec) && !fs::is_empty(data, ec)) out.push_back(data);
         return out;
     }
     const std::string code = gameId.substr(0, 4), region = gci::RegionFolder(gameId);
@@ -569,6 +579,7 @@ std::vector<SaveImportGame> SaveImport_Games(const std::vector<fs::path>& instal
         g.title = titleOf ? titleOf(g.id) : "";
         if (g.title.empty()) g.title = g.id;
         g.nand = nandOf(install);
+        if (g.wii) g.titles = Wii_TitlesFolder(install, g.id);
         games.push_back(std::move(g));
     }
     return games;
@@ -668,7 +679,7 @@ SaveImportResult SaveImport_All(const fs::path& source, const std::vector<SaveIm
         {
             if (g.wii != wii || g.id.compare(0, 4, code) != 0) continue;
             found = true;
-            SaveImportResult one = wii ? SaveImport_Wii(source, g.id, g.nand) : SaveImport_GameCube(source, g.id, g.nand);
+            SaveImportResult one = wii ? SaveImport_Wii(source, g.id, g.nand, g.titles) : SaveImport_GameCube(source, g.id, g.nand);
             r.imported += one.imported;
             r.failed += one.failed;
             r.lines.push_back(g.title == g.id ? g.id + ":" : std::format("{} ({}):", g.title, g.id));
@@ -714,10 +725,10 @@ SaveImportResult SaveImport_All(const fs::path& source, const std::vector<SaveIm
 
 fs::path SaveImport_WaitingDir() { return Platform_UserDir() / "saves_waiting"; }
 
-int SaveImport_TakeWaiting(const std::string& gameId, const fs::path& nandDir)
+int SaveImport_TakeWaiting(const std::string& gameId, const fs::path& nandDir, const std::string& titles)
 {
     if (gameId.size() < 4) return 0;
-    SaveImport_Recover(gameId, nandDir);
+    SaveImport_Recover(gameId, nandDir, titles);
     const std::string code = gameId.substr(0, 4);
     fs::path dir = SaveImport_WaitingDir() / code;
     std::error_code ec;
@@ -731,11 +742,12 @@ int SaveImport_TakeWaiting(const std::string& gameId, const fs::path& nandDir)
     SaveImportResult gc, wii;
     fs::path card = nand / "memcard" / gci::RegionFolder(gameId) / "Card A";
     if (fs::is_directory(card, ec)) gc = ImportGameCube(card, gameId, nandDir, true);
-    fs::path title = nand / "title" / "00010000" / TitleHex(gameId);
+    // (while a save waits nobody knows the disc's title ID: it lies in the ordinary folder)
+    fs::path title = WiiSaveIn(nand, kWiiDiscTitles, gameId).parent_path();
     if (fs::is_directory(title, ec))
     {
         SaveImport_Recover(gameId, nand);   // (the import into the waiting folder may have been cut off as well)
-        wii = ImportWii(title, gameId, nandDir, true);
+        wii = ImportWii(title, gameId, nandDir, titles, true);
     }
     for (const SaveImportResult* one : { &gc, &wii })
     {
@@ -761,8 +773,8 @@ std::vector<std::pair<size_t, fs::path>> SaveImport_DolphinFound(const std::vect
 
 fs::path SaveImport_SaveFolder(const SaveImportGame& game)
 {
-    if (game.wii) SaveImport_Recover(game.id, game.nand);
-    fs::path p = game.wii ? game.nand / "title" / "00010000" / TitleHex(game.id) / "data"
+    if (game.wii) SaveImport_Recover(game.id, game.nand, game.titles);
+    fs::path p = game.wii ? WiiSaveIn(game.nand, game.titles, game.id)
                           : game.nand / "memcard" / gci::RegionFolder(game.id) / "Card A";
     std::error_code ec;
     return fs::is_directory(p, ec) ? p : game.nand;

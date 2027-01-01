@@ -176,7 +176,7 @@ file per save in `nand/memcard/USA/Card A/` (`EUR` or `JAP` for those releases).
 save from Dolphin's `GC/USA/Card A/` folder (or one exported from its Memory Card Manager)
 into it to continue there, and copy ours to Dolphin the same way, or let **Tools > Save
 Manager** do it: **Export...** writes a game's saves laid out as Dolphin's user folder (`.gci`
-files in `GC/<region>/Card A/`, Wii saves in `Wii/title/00010000/<ID in hex>/data`), **Export
+files in `GC/<region>/Card A/`, Wii saves in `Wii/title/00010000/<ID in hex>/data`, or `00010004` for a disc with a channel, such as Mario Kart Wii), **Export
 all to a folder...** adds a memory card file per region holding every game's saves
 (`GC/MemoryCardA.<region>.raw`, Dolphin's default 2043-block card), and **To Dolphin** puts a
 game's saves straight into Dolphin's user folder on this computer (onto its memory card file

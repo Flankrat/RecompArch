@@ -1504,7 +1504,7 @@ void SaveManagerConsole(State& st, bool wii)
         // show its "conflicting ID" error box)
         ImGui::PushID((int)gi);
         ImGui::PushID(u8(p).c_str());
-        if (ImGui::Button("Import")) show(wii ? SaveImport_Wii(p, g.id, g.nand) : SaveImport_GameCube(p, g.id, g.nand));
+        if (ImGui::Button("Import")) show(wii ? SaveImport_Wii(p, g.id, g.nand, g.titles) : SaveImport_GameCube(p, g.id, g.nand));
         ImGui::SameLine();
         ImGui::Text("%s: %s", g.title.c_str(), u8(p).c_str());
         ImGui::PopID();

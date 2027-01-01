@@ -240,15 +240,15 @@ fs::path OwnFolder(const fs::path& data)
     }
 }
 
-// A Wii game's save folder into a Dolphin NAND (its title/00010000/<hex>/data). Its files belong together, so the folder is replaced
+// A Wii game's save folder into a Dolphin NAND (its title/<titles>/<hex>/data: install/wii_title.h). Its files belong together, so the folder is replaced
 // whole: the new one is written beside the one there, which then steps aside (.before-export), and the new one gets its name. When
 // anything fails before that, or another program has a file there open (Windows renames no such folder), nothing has changed
 void PutWii(const SaveImportGame& game, const fs::path& root, SaveExportResult& r)
 {
     const std::string hex = TitleHex(game.id);
-    SaveImport_Recover(game.id, game.nand);
-    const fs::path from = game.nand / "title" / "00010000" / hex / "data";
-    fs::path to = root / "Wii" / "title" / "00010000" / hex / "data";
+    SaveImport_Recover(game.id, game.nand, game.titles);
+    const fs::path from = game.nand / "title" / game.titles / hex / "data";
+    fs::path to = root / "Wii" / "title" / game.titles / hex / "data";
     std::error_code ec;
     if (!fs::is_directory(from, ec)) return;
     if (fs::path real = fs::canonical(to, ec); !ec) to = real;   // (a link to a folder elsewhere stays one)

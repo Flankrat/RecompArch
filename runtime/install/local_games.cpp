@@ -5,6 +5,7 @@
 #include "rom_games.h"
 #include "verify.h"
 #include "title_db.h"
+#include "wii_title.h"
 #include "../game.h"
 #include "../platform/utf8_path.h"
 
@@ -269,7 +270,7 @@ void Scan()
                 g.info.inputActions = b.inputActions;
                 g.info.gameCubeController = b.gameCubeController;
             }
-            uint64_t titleId = 0x0001000000000000ull;
+            uint64_t titleId = std::stoull(Wii_TitlesFolder(data, disc.gameId), nullptr, 16) << 32;   // (a disc with a channel has another)
             for (int k = 0; k < 4; k++) titleId |= (uint64_t)(unsigned char)g.gameId[k] << (24 - 8 * k);
             // no file list: nobody has listed this disc's files, so a check of the install
             // only looks at what is there (install/verify.cpp)

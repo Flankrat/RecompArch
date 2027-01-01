@@ -841,6 +841,46 @@ static void LockedCards(const fs::path& tmp)
     fs::remove_all(root);
 }
 
+// A disc that installs a channel too (Mario Kart Wii) has its save in another folder of titles: its tmd.bin says so, and the import,
+// the export, the saves that waited, the counting and the finishing of a cut-off import all follow it
+static void ChannelDiscs(const fs::path& tmp)
+{
+    const fs::path root = Fresh(tmp, "channel"), disc = root / "disc", none = root / "none", other = root / "other";
+    const auto tmd = [](const fs::path& install, unsigned char kind, const char* id) {
+        std::vector<uint8_t> t(0x200);
+        t[0x18D] = 1, t[0x18F] = kind;
+        std::memcpy(&t[0x190], id, 4);
+        WriteTree(install, { { "tmd.bin", t } });
+    };
+    tmd(disc, 4, "RZZE");
+    CHECK(Wii_TitlesFolder(disc, "RZZE01") == "00010004");
+    CHECK(Wii_TitlesFolder(disc, "RYYE01") == "00010000");   // (another game's)
+    CHECK(Wii_TitlesFolder(none, "RZZE01") == "00010000");   // (left out when the disc was unpacked)
+    tmd(other, 0, "RZZE");
+    CHECK(Wii_TitlesFolder(other, "RZZE01") == "00010000");
+
+    const fs::path right = fs::path("title") / "00010004" / "525a5a45" / "data", wrong = fs::path("title") / "00010000" / "525a5a45" / "data";
+    const Tree save = WiiSave(0x40);
+    SaveImportGame g{ "RZZE01", true, "Test", root / "nand", Wii_TitlesFolder(disc, "RZZE01") };
+    // from Dolphin's user folder, which keeps it in the same place
+    WriteTree(root / "dolphin" / "Wii" / right, save);
+    CHECK(SaveImport_All(root / "dolphin", { g }, true).imported == 3);
+    CHECK(ReadTree(g.nand / right) == save && !fs::exists(g.nand / wrong));
+    CHECK(SaveImport_SaveFolder(g) == g.nand / right && SaveImport_SaveCount(g) == 3);
+    // an import that was cut off is finished there
+    fs::rename(g.nand / right, (g.nand / right).parent_path() / "data.import-ready");
+    CHECK(SaveImport_SaveCount(g) == 3 && ReadTree(g.nand / right) == save);
+    // imported before the game was there: it waits, and goes to the right folder at the first start
+    g_testUserDir = root / "user";
+    CHECK(SaveImport_All(root / "dolphin", {}, true, SaveImport_WaitingDir()).imported == 3);
+    CHECK(SaveImport_TakeWaiting(g.id, root / "first", g.titles) == 3);
+    CHECK(ReadTree(root / "first" / right) == save && !fs::exists(root / "first" / wrong));
+    g_testUserDir = "recomparch-gci-test-no-such-folder";
+    // and back to Dolphin
+    CHECK(SaveExport_Game(g, root / "out").exported == 3);
+    CHECK(ReadTree(root / "out" / "Wii" / right) == save && !fs::exists(root / "out" / "Wii" / wrong));
+}
+
 // Saves imported before their game was installed (SaveImport_TakeWaiting): used once, whenever the program ends and
 // whatever can't be renamed. Afterwards the game's own progress is never replaced by them.
 static void WaitingSaves(const fs::path& tmp)
@@ -1488,6 +1528,7 @@ int main()
     KeepRetried(dir);
     ImportExportRestore(dir);
     WiiSaves(dir);
+    ChannelDiscs(dir);
     LockedCards(dir);
     WaitingSaves(dir);
 
