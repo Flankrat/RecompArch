@@ -3043,7 +3043,7 @@ SWITCH_CASE_ENDING = re.compile(r'\bcase\s*$')
 # a recompiled function's name in the generated code (every one starts with fn_)
 # a call of a recompiled function by its name, and what a shared body says of its release (Generator.merge)
 CALL = re.compile(r'\b(fn_\w+)\(ctx, base\);')
-HOST_JUMP_BUFFER = re.compile(r'^(\tPPCHostJmpBuf \w+;)\n', re.M)   # (_host_setjmp_lines)
+HOST_JUMP_BUFFER = re.compile(r'^\t+(PPCHostJmpBuf \w+;)\n', re.M)   # (_host_setjmp_lines)
 RELEASE_DELTA = re.compile(r'g_ppcDelta\[(\d+)\]')
 SHARED_NAME = re.compile(r'_impl$')
 SHARED_FUNCTIONS = '''
@@ -3380,15 +3380,12 @@ class Generator:
                                            if member_text == text)
                          for text in branch_texts}
         final_branch = len(branch_texts) - 1
-        # a host setjmp's buffer (_host_setjmp_lines) is jumped back to until the function returns: declared in front of the
-        # branches, because one declared inside a branch ends with it, and the compiler gives its place to something else
-        branch_lines = list(dict.fromkeys(line for text in branch_texts for line in HOST_JUMP_BUFFER.findall(text)))
+        branch_lines = []
         for order, text in enumerate(branch_texts):
             if order == final_branch:
                 opening = '\telse {' if order else '\t{'
             else:
                 opening = f'\t{"else if" if order else "if"} ({release_tests[text]}) {{'
-            text = HOST_JUMP_BUFFER.sub('', text)
             branch_lines.append('\n'.join([opening, *('\t' + line for line in text.split('\n')), '\t}']))
         return '\n'.join(branch_lines)
 
@@ -3472,11 +3469,16 @@ class Generator:
         ready = entries.ready_text(labels) if isinstance(entries, blood_lift.LazyEntries) else None
         label_indices = frozenset(labels)
         # per entry one piece: its label line when it has one, then its text when not empty
-        if ready is not None:
-            text.append(ready)
-        else:
-            text.append(''.join((f'loc_{4 * (index - 1):X}:\n' if index in label_indices else '') + (f'{entry}\n' if entry else '')
-                                for index, entry in enumerate(entries)))
+        if ready is None:
+            ready = ''.join((f'loc_{4 * (index - 1):X}:\n' if index in label_indices else '') + (f'{entry}\n' if entry else '')
+                            for index, entry in enumerate(entries))
+        # a host setjmp's buffer (_host_setjmp_lines) is jumped back to until the function returns. Declared where it is used, it
+        # ends with the braces around it (a branch for one of the programs that share the function, an option's other way) or with
+        # a jump back to before it, and the compiler gives its place to something else: so all of them come first, each once
+        if 'PPCHostJmpBuf ' in ready:
+            text.extend(f'\t{line}\n' for line in dict.fromkeys(HOST_JUMP_BUFFER.findall(ready)))
+            ready = HOST_JUMP_BUFFER.sub('', ready)
+        text.append(ready)
         text.append('}\n')
         if before:
             text.append('#if defined(__clang__)\n#pragma clang optimize on\n#endif\n')

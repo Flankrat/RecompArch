@@ -86,10 +86,11 @@ static void Commit(uint8_t* p, size_t n) { VirtualAlloc(p, n, MEM_COMMIT, PAGE_R
 #else
 #include <stdlib.h>
 #include <sys/mman.h>
+#include <unistd.h>
 static uint8_t* Reserve() { return (uint8_t*)mmap(nullptr, 1ull << 32, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0); }
 static void Commit(uint8_t* p, size_t n)
 {
-    const uintptr_t whole = 0x4000 - 1, from = (uintptr_t)p & ~whole;                // (Apple's pages are 16 KB: whole ones)
+    const uintptr_t whole = sysconf(_SC_PAGESIZE) - 1, from = (uintptr_t)p & ~whole;   // (Apple's pages are 16 KB: whole ones)
     if (mprotect((void*)from, ((uintptr_t)p + n + whole & ~whole) - from, PROT_READ | PROT_WRITE)) { perror("mprotect"); exit(3); }
 }
 #endif

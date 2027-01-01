@@ -121,17 +121,22 @@ class SharedProgramsTest(unittest.TestCase):
 
     def test_a_setjmp_buffer_lives_as_long_as_the_function(self):
         """A longjmp comes back to a host setjmp after its call is long over (a game's task switch): its buffer may not be declared
-        inside the branch of one program, where it ends with the branch."""
-        g = groups(Program([function(0x80100010)]), Program([function(0x80100010)]), Program([function(0x80100010)]))
-        members = [(k, BASE) for k in range(3)]
-        call = lambda a: recomp.FuncGen._host_setjmp_lines(None, a, f'0x{a:08X}u', 'GameSetjmp')
-        texts = ['\n'.join('\t' + line for line in call(a)) for a in (0x80004010, 0x80004020)] + ['\tfn_80004000(ctx, base);']
-        said = g.select(members, texts).split('\n')
-        declared = [k for k, line in enumerate(said) if 'PPCHostJmpBuf ' in line]
-        self.assertEqual([said[k] for k in declared], ['\tPPCHostJmpBuf host_jump_buffer_80004010;', '\tPPCHostJmpBuf host_jump_buffer_80004020;'])
-        self.assertEqual(declared, [0, 1])          # (in front of the first branch)
-        self.assertEqual(said[2], '\tif (g_ppcRelease == 0) {')
-        self.assertEqual(sum('ppc_host_setjmp(&' in line for line in said), 2)
+        inside the braces of one program's branch, where it ends with them, nor twice. The second program's function lies as far
+        behind the first's as the two calls are apart, so that one's second buffer has the name of the other's first."""
+        f = function(0x80100010)
+        programs = Program([f]), Program([f])
+        g = groups(*programs)
+        call = lambda a: '\n'.join('\t' + line for line in recomp.FuncGen._host_setjmp_lines(None, a, f'0x{a:08X}u', 'GameSetjmp'))
+        body = lambda start: recomp.Body('f', frozenset(), ['', '\tctx.r[3] = 1;', call(start + 0x10), '\tctx.r[4] = 2;', call(start + 0x30)])
+        members = [(0, BASE), (1, BASE + 0x20)]
+        labels, entries = g.merge(members, [body(a) for _, a in members], of_programs=True)
+        said = g.func_text('fn_80004000', '', labels, entries).split('\n')
+        self.assertEqual([k for k, line in enumerate(said) if 'PPCHostJmpBuf ' in line], [2, 3, 4])    # (first of all, each once)
+        self.assertEqual(said[2:5], [f'\tPPCHostJmpBuf host_jump_buffer_{a:X};' for a in (0x80004010, 0x80004030, 0x80004050)])
+        self.assertEqual(sum('ppc_host_setjmp(&' in line for line in said), 4)
+        # also a function of one program, with the call inside braces (a code or an option there)
+        said = g.func_text('fn_80004000', '', set(), ['', '\tif (x) {\n' + call(BASE + 16).replace('\t', '\t\t', 1) + '\n\t}']).split('\n')
+        self.assertEqual([k for k, line in enumerate(said) if 'PPCHostJmpBuf ' in line], [2])
 
     def test_no_room_for_another_offset(self):
         a, b = Program([function(0x80100010)]), Program([function(0x80200010)])
