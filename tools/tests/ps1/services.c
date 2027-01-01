@@ -35,6 +35,10 @@ int main(void)
     RESULTS[0] = 0;
     count[0] = count[1] = count[2] = product = 0;
     put(pointer());
+    /* the drive's answer comes as an interrupt, though the program never enabled that in the drive (games count on it) */
+    R8(0x1F801800) = 0; R32(0x1F801070) = ~4u; R8(0x1F801801) = 0x01;
+    for (n = 0; n < 200000 && !(R32(0x1F801070) & 4); n++) {}
+    put(R32(0x1F801070) >> 2 & 1); R8(0x1F801800) = 1; R8(0x1F801803) = 0x1F; R8(0x1F801800) = 0; R32(0x1F801070) = ~4u;
     /* 5 bytes take 8, and what doesn't fit isn't given */
     sys_heap(0x80100000, 0x100); a = sys_malloc(5); b = sys_malloc(4); put(b - a); put(sys_malloc(0xF0)); put(sys_malloc(1) != 0);
     /* each timer by the system: the clock up to 5000, again and again */
