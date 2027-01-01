@@ -84,9 +84,14 @@ MAIN = """
 static uint8_t* Reserve() { return (uint8_t*)VirtualAlloc(nullptr, 1ull << 32, MEM_RESERVE, PAGE_NOACCESS); }
 static void Commit(uint8_t* p, size_t n) { VirtualAlloc(p, n, MEM_COMMIT, PAGE_READWRITE); }
 #else
+#include <stdlib.h>
 #include <sys/mman.h>
 static uint8_t* Reserve() { return (uint8_t*)mmap(nullptr, 1ull << 32, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0); }
-static void Commit(uint8_t* p, size_t n) { mprotect(p, n, PROT_READ | PROT_WRITE); }
+static void Commit(uint8_t* p, size_t n)
+{
+    const uintptr_t whole = 0x4000 - 1, from = (uintptr_t)p & ~whole;                // (Apple's pages are 16 KB: whole ones)
+    if (mprotect((void*)from, ((uintptr_t)p + n + whole & ~whole) - from, PROT_READ | PROT_WRITE)) { perror("mprotect"); exit(3); }
+}
 #endif
 extern "C" const PPCGameModule* RecompGame_Init(const PPCHostApi* host);
 extern "C" void ours_access(PPCContext& __restrict ctx, uint8_t* __restrict base, uint32_t kind, uint32_t ea, uint64_t v, uint32_t w, uint32_t i);
