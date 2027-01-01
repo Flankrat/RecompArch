@@ -2111,8 +2111,8 @@ void Timebase_SetFrequency(uint64_t ticksPerSecond)
 // (TBU is 269, TBL 268)
 extern "C" uint32_t ppc_mftb(PPCContext&, uint32_t timeBaseRegister)
 {
-    const uint64_t standing = Timebase_Now(), timeBaseNow = s_gameClock.Read(standing);
-    if (timeBaseNow != standing)
+    const uint64_t standing = Timebase_Now(), timeBaseNow = s_gameClock.Read(standing, TB_FREQ / 1000);
+    if (timeBaseNow > standing)
     {
         // (it stood still: it is this late now for everybody, so a decrementer set from this reading runs out when the game expects)
         const auto moveOn = [&](std::atomic<uint64_t>& clock) {

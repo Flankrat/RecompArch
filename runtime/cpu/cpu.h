@@ -112,6 +112,7 @@ uint32_t Timebase_Speed();
 // (CoreTiming::Idle waits for the GPU thread, Fifo::FlushGpu, before time goes on). Nested
 // calls are fine; any thread. Without it a 1 s compile is 1 s of game time with the GPU
 // silent, and Twilight Princess's draw-done watchdog (JFWDrawDoneAlarm) gave the frame up and hung.
+// (Each time the game reads the clock meanwhile it is a tick later all the same, for 1 ms at most: game_clock.h)
 void Timebase_Freeze();
 void Timebase_Thaw();
 bool Timebase_Frozen();
