@@ -14,6 +14,7 @@
 #include "hw/gci_folder.h"
 #include "install/install.h"
 #include "install/releases.h"
+#include "install/library_consoles.h"
 #include "install/rom_games.h"
 #include "install/room.h"
 #include "install/xbox_disc.h"
@@ -642,6 +643,37 @@ static void TestLibrary()
         found = scan();
         CHECK(found.size() == 5 && of(loose).id == "XBOX02" && of(wii).id == "RZZE01");
         fs::remove(loose), fs::remove_all(dir / "box"), fs::remove_all(dir / "hub");
+    }
+    // a game that is a folder is listed once, whatever program of it is found besides; and with another file in it, the list knows it by its new
+    // ID at the next search, as the installer does, though its main file is the same
+    if (LibraryConsole_Find("psp"))
+    {
+        const auto word = [](uint32_t v) { return std::string{ (char)v, (char)(v >> 8), (char)(v >> 16), (char)(v >> 24) }; };
+        std::string module(64, '\0');
+        module.replace(0, 7, "\x7F" "ELF\1\1\1"), module[16] = '\xA0', module[17] = '\xFF', module[18] = 8;
+        std::string package = std::string("\0PBP\0\0\1\0", 8);
+        for (int i = 0; i < 8; i++) package += word(i < 7 ? 40 : 40 + 64);
+        const fs::path pbp = dir / "kite" / "EBOOT.PBP";
+        WriteHostFile(pbp, package + module), WriteHostFile(dir / "kite" / "a_part.prx", module + "1"), WriteHostFile(dir / "kite" / "data" / "z_part.prx", module + "2");
+        found = scan();
+        const std::string id = of(pbp).id;
+        CHECK(found.size() == 3 && id.size() == 11 && Library_Unknown().size() == 2);
+        WriteHostFile(dir / "kite" / "data" / "more.bin", "more");
+        found = scan();
+        RomInfo now;
+        std::string why;
+        CHECK(found.size() == 3 && Rom_Read(pbp, now, why) && of(pbp).id == now.id && now.id != id);
+        fs::remove_all(dir / "kite");
+    }
+    // a disc's track that is called .iso isn't an unknown game beside the list that names it; one that no list names is
+    {
+        const fs::path list = dir / "disc" / "Own.cue", loose = dir / "disc" / "Loose.iso";
+        WriteHostFile(list, "FILE \"Own (Track 1).iso\" BINARY\n  TRACK 01 MODE1/2048\n    INDEX 01 00:00:00\n");
+        WriteHostFile(dir / "disc" / "Own (Track 1).iso", "NOGAME"), WriteHostFile(loose, "NOGAME");
+        scan();
+        const std::vector<fs::path> strange = Library_Unknown();
+        CHECK(std::count(strange.begin(), strange.end(), list) == 1 && std::count(strange.begin(), strange.end(), loose) == 1 && strange.size() == 4);   // (with c.iso and d.bin)
+        fs::remove_all(dir / "disc");
     }
     // thousands of files that aren't games stay cheap to look at each time
     for (int i = 0; i < 3000; i++) WriteHostFile(dir / "many" / (std::to_string(i) + ".iso"), "NOGAME");

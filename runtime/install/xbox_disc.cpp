@@ -14,6 +14,7 @@
 //   address at 0x118 (little-endian); the title ID is at certificate + 0x08.
 #include "xbox_disc.h"
 #include "file_names.h"
+#include "folder_files.h"
 #include "game_file.h"
 #include "install.h"
 #include "room.h"
@@ -322,35 +323,24 @@ bool XboxDisc_Extract(const fs::path& image, const fs::path& dest, InstallProgre
     if (IsExecutableName(image))
     {
         // a game folder: copy everything in it
-        fs::path src = image.parent_path();
-        std::vector<fs::directory_entry> files;
-        uint64_t total = 0;
-        for (auto& e : fs::recursive_directory_iterator(src, ec))
-            if (e.is_directory(ec))
-                fs::create_directories(dest / fs::relative(e.path(), src, ec), ec);   // empty ones too
-            else if (e.is_regular_file(ec))
-            {
-                files.push_back(e);
-                total += e.file_size(ec);
-            }
-        if (ec)
-        {
-            error = "cannot read the folder " + PathShown(src) + ": " + ec.message();
-            return false;
-        }
-        progress.total = total;
+        const fs::path main = fs::absolute(image, ec).lexically_normal(), src = main.parent_path();
+        folder_files::List list;
+        if (!folder_files::Read(src, main, list, error)) return false;
+        if (!Install_RoomFor(dest, list.bytes, error)) return false;
+        for (const std::string& folder : list.folders) fs::create_directories(dest / PathFromUtf8(folder), ec);   // empty ones too
+        progress.total = list.bytes;
         progress.done = 0;
-        for (auto& e : files)
+        for (const folder_files::File& f : list.files)
         {
-            fs::path to = dest / fs::relative(e.path(), src, ec);
+            const fs::path to = dest / PathFromUtf8(f.to);
             fs::create_directories(to.parent_path(), ec);
-            File in = Open(e.path(), L"rb");
+            File in = Open(f.from, L"rb");
             if (!in)
             {
-                error = "cannot read " + PathShown(e.path());
+                error = "cannot read " + PathShown(f.from);
                 return false;
             }
-            if (!WriteChunked(in.get(), 0, e.file_size(ec), to, buf, progress, error, canceled)) return false;
+            if (!WriteChunked(in.get(), 0, f.size, to, buf, progress, error, canceled)) return false;
         }
         return true;
     }

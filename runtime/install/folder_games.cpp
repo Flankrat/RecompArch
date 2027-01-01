@@ -46,37 +46,32 @@ bool HasEnding(const RomConsole& c, const std::string& ending)
         if (e == ending) return true;
     return false;
 }
+// How many folders up the game's own begins, by the console that has such a main file (console, may be null); 0: nobody's
+int FoldersUp(const fs::path& file, const RomConsole** console)
+{
+    const std::string ending = EndingOf(file);
+    for (size_t i = 0; const RomConsole* c = RomConsole_At(i); i++)
+        if (c->folder && HasEnding(*c, ending))
+            if (const int up = c->folder(file); up > 0)
+            {
+                if (console) *console = c;
+                return up;
+            }
+    return 0;
+}
 bool IsXboxProgram(const fs::path& p) { const std::string name = NameOf(p); return name == "default.xex" || name == "default.xbe"; }
 
 constexpr int kDeepest = 4;              // folders below the one that was picked: a PS3 disc's program is two down, and it may be packed in one or two more
 constexpr size_t kMostCompared = 12;     // files of which it is asked whether they are the same game
 
-// The names of the tracks that the lists (.cue, .gdi) among these files hold, small letters: those files are no games of their own
-std::set<fs::path> TracksOf(const std::vector<fs::path>& files, const FolderSearch& watch)
-{
-    std::set<fs::path> tracks;
-    for (const fs::path& list : files)
-    {
-        if (watch.cancel) break;   // (each list is read and compared with every file)
-        const std::string ending = EndingOf(list);
-        if (ending != ".cue" && ending != ".gdi") continue;
-        std::string text(64 << 10, '\0');
-        std::ifstream f(list, std::ios::binary);
-        f.read(text.data(), (std::streamsize)text.size());
-        text.resize((size_t)std::max<std::streamsize>(f.gcount(), 0));
-        text = Lower(text);
-        for (const fs::path& other : files)
-            if (other != list && other.parent_path() == list.parent_path() && text.find(NameOf(other)) != std::string::npos) tracks.insert(other);
-    }
-    return tracks;
-}
-
-// What tells one game from another: its ID; for a file that would have to be read through for that, itself
+// What tells one game from another: its ID; itself for a file that would have to be read through for that, and for a game's folder that can't
+// be installed as it is (something else lies in it): it must not be passed over for that other thing
 std::string KindOf(const fs::path& file, FolderSearch& watch)
 {
     std::error_code ec;
     if (!LockedGame_Is(file) && Rom_IsFile(file) && !RomSet_IsDisc(file) && fs::file_size(file, ec) > kRomWhole) return Utf8(file);
-    return Install_GameId(file, nullptr, &watch.cancel);
+    const std::string id = Install_GameId(file, nullptr, &watch.cancel);
+    return id.empty() && !FolderGame_Root(file).empty() ? Utf8(file) : id;
 }
 std::string ShownName(const fs::path& file)
 {
@@ -86,27 +81,19 @@ std::string ShownName(const fs::path& file)
     return Utf8(root.empty() ? file.filename() : root.filename());
 }
 
-// Leaves out the programs that belong to another one's folder: a second one in a game's own subfolder, and, where the main file lies in the
-// picked folder itself (a PSP game's EBOOT.PBP), that console's programs beside it (its .prx files). They are installed with it anyway
+// Leaves out the programs that belong to another one's folder (FolderGames::Holds). They are installed with it anyway
 void LeaveOutParts(std::vector<fs::path>& files, const FolderSearch& watch)
 {
     FolderGames whole;
     for (const fs::path& f : files)
         if (!watch.cancel) whole.Add(f);
     std::erase_if(files, [&](const fs::path& f) { return !watch.cancel && whole.Holds(f); });
-    std::set<fs::path> parts;
-    for (size_t i = 0; const RomConsole* c = RomConsole_At(i); i++)
-        for (const fs::path& main : files)
-            if (!watch.cancel && c->folder && HasEnding(*c, EndingOf(main)) && c->folder(main) == 1)
-                for (const fs::path& f : files)
-                    if (f != main && f.parent_path() == main.parent_path() && HasEnding(*c, EndingOf(f)) && c->folder(f) <= 0) parts.insert(f);
-    std::erase_if(files, [&](const fs::path& f) { return parts.count(f) != 0; });
 }
 
 // The one game among a level's game files. 0: there is none; else how many there are (1: `game` is it)
 size_t OneOf(std::vector<fs::path> files, fs::path& game, std::string& names, FolderSearch& watch)
 {
-    const std::set<fs::path> tracks = TracksOf(files, watch);
+    const std::set<fs::path> tracks = FolderGame_Tracks(files, files, &watch.cancel);
     std::erase_if(files, [&](const fs::path& f) { return tracks.count(f) != 0; });
     LeaveOutParts(files, watch);
     if (watch.cancel) return 0;
@@ -137,6 +124,8 @@ std::string WhyNone(const std::vector<fs::path>& files, const FolderSearch& watc
             return "This is a disc's unpacked files. Where each one lay on the disc is lost that way, and the game asks for it, so it can't be played from them. "
                    "Take the disc's image instead (.cue, .gdi, .chd, .iso).";
     for (const fs::path& f : files)
+        if (NameOf(f) == "umd_data.bin") return "This is a PSP disc's unpacked files, which can't be played. Take the disc's image instead (.iso, .cso, .chd).";
+    for (const fs::path& f : files)
     {
         if (watch.cancel) break;
         std::string why = Rom_Unsupported(f).why;
@@ -146,6 +135,31 @@ std::string WhyNone(const std::vector<fs::path>& files, const FolderSearch& watc
         return why.back() == '.' ? why : why + ".";
     }
     return "There is no game in this folder that RecompArch knows.";
+}
+
+// A list of a game's discs (.m3u: one file's name a line, and lines that begin with #): the files it names, if they lie beside it or below. Every
+// other file, and a list that names none: itself
+std::vector<fs::path> DiscsOf(const fs::path& file)
+{
+    std::error_code ec;
+    std::vector<fs::path> out;
+    if (EndingOf(file) != ".m3u" || !fs::is_regular_file(file, ec)) return { file };
+    std::ifstream f(file, std::ios::binary);
+    for (std::string line; out.size() < 100 && std::getline(f, line);)
+    {
+        if (line.starts_with("\xEF\xBB\xBF")) line.erase(0, 3);
+        while (!line.empty() && (unsigned char)line.back() <= ' ') line.pop_back();
+        if (line.empty() || line[0] == '#' || line.size() > 1000) continue;
+        std::replace(line.begin(), line.end(), '\\', '/');
+        try
+        {
+            const fs::path name(std::u8string(line.begin(), line.end()));
+            if (name.is_absolute() || name.has_root_path() || std::find(name.begin(), name.end(), fs::path("..")) != name.end()) continue;
+            if (fs::is_regular_file(file.parent_path() / name, ec)) out.push_back(file.parent_path() / name);
+        }
+        catch (const std::exception&) {}   // (a name that isn't UTF-8)
+    }
+    return out.empty() ? std::vector{ file } : out;
 }
 
 // The folders that belong to a game's own layout: what is in them lies as near as the folder around them
@@ -233,7 +247,7 @@ fs::path FolderGame_Root(const fs::path& mainFile)
 {
     std::error_code ec;
     const fs::path file = Plain(mainFile), in = file.parent_path();
-    const std::string name = NameOf(file), ending = EndingOf(file);
+    const std::string name = NameOf(file);
     if (IsXboxProgram(file) || name == "title.tmd") return in;
     if (name == "main.dol") return disc_folder::Is(file) ? in.parent_path() : fs::path();
     if (name == "eboot.bin")
@@ -242,24 +256,44 @@ fs::path FolderGame_Root(const fs::path& mainFile)
         const fs::path game = in.parent_path();
         return NameOf(game) == "ps3_game" ? game.parent_path() : game;
     }
-    for (size_t i = 0; const RomConsole* c = RomConsole_At(i); i++)
-        if (c->folder && HasEnding(*c, ending))
-            if (int up = c->folder(file); up > 0)
-            {
-                fs::path root = file;
-                while (up-- > 0) root = root.parent_path();
-                return root;
-            }
-    return {};
+    fs::path root = file;
+    for (int up = FoldersUp(file, nullptr); up > 0; up--) root = root.parent_path();
+    return root == file ? fs::path() : root;
 }
 
-bool FolderGame_Find(const std::vector<fs::path>& given, fs::path& game, std::string& error, FolderSearch* watching)
+std::set<fs::path> FolderGame_Tracks(const std::vector<fs::path>& lists, const std::vector<fs::path>& files, const std::atomic<bool>* cancel)
+{
+    std::set<fs::path> tracks;
+    std::map<fs::path, std::vector<fs::path>> beside;   // (each list is read and compared with every file in its folder)
+    for (const fs::path& f : files) beside[f.parent_path()].push_back(f);
+    for (const fs::path& list : lists)
+    {
+        if (cancel && *cancel) break;
+        const std::string ending = EndingOf(list);
+        if (ending != ".cue" && ending != ".gdi") continue;
+        const auto others = beside.find(list.parent_path());
+        if (others == beside.end()) continue;
+        std::string text(64 << 10, '\0');
+        std::ifstream f(list, std::ios::binary);
+        f.read(text.data(), (std::streamsize)text.size());
+        text.resize((size_t)std::max<std::streamsize>(f.gcount(), 0));
+        text = Lower(text);
+        for (const fs::path& other : others->second)
+            if (other != list && text.find(NameOf(other)) != std::string::npos) tracks.insert(other);
+    }
+    return tracks;
+}
+
+bool FolderGame_Find(const std::vector<fs::path>& asked, fs::path& game, std::string& error, FolderSearch* watching)
 {
     FolderSearch nobody;
     FolderSearch& watch = watching ? *watching : nobody;
     game.clear();
     error.clear();
     std::error_code ec;
+    std::vector<fs::path> given;
+    for (const fs::path& g : asked)
+        for (const fs::path& file : DiscsOf(g)) given.push_back(file);
     if (given.empty()) return error = "There is nothing in it.", false;
     if (given.size() == 1 && !fs::is_directory(given[0], ec)) return game = given[0], true;   // (whatever it is: the installer tells)
     try
@@ -297,6 +331,7 @@ void FolderGames::Add(const fs::path& mainFile)
     }
     else if (NameOf(file) == "eboot.bin") own.push_back(root / "sce_sys"), own.push_back(root / "sce_module");
     for (const fs::path& o : own) m_own[o].push_back(main);
+    if (const RomConsole* c = nullptr; own.empty() && FoldersUp(main, &c) == 1) m_whole[root] = { main, c };
 }
 
 // Two programs with the same name and the same bytes
@@ -322,6 +357,10 @@ bool FolderGames::Holds(const fs::path& given) const
         if (const auto own = m_own.find(at); own != m_own.end())
             for (const fs::path& main : own->second)
                 if (main != file) return true;
+    // that console's other programs in a folder that is one game's alone (a PSP's .prx files beside its EBOOT.PBP), unless they have one of their own
+    for (fs::path at = file.parent_path(); at.has_relative_path(); at = at.parent_path())
+        if (const auto whole = m_whole.find(at); whole != m_whole.end() && whole->second.main != file)
+            if (const RomConsole& c = *whole->second.console; HasEnding(c, EndingOf(file)) && c.folder(file) <= 0) return true;
     // a whole second copy of a game inside its folder (The Wonderful 101 has one), beside its own subfolders
     if (const auto copy = m_roots.find(file); copy != m_roots.end())
         for (const auto& [main, root] : m_roots)
