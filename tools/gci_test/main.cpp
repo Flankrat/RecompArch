@@ -879,14 +879,11 @@ static void ChannelDiscs(const fs::path& tmp)
     fs::remove_all(root / "two" / wrong);
     fs::create_directories(root / "two" / wrong);
     CHECK(SaveImport_Wii(root / "two", g.id, root / "two-nand3").imported == 3);
-    // one that an older version put where the game doesn't look gets to its place, but never over one that is there
+    // a save in the other place is left alone
     SaveImportGame o = g;
     o.nand = root / "old";
     WriteTree(o.nand / wrong, stale);
-    fs::create_directories(o.nand / right);
-    CHECK(SaveImport_SaveCount(o) == 3 && ReadTree(o.nand / right) == stale && !fs::exists(o.nand / wrong));
-    WriteTree(o.nand / wrong, save);
-    CHECK(SaveImport_SaveCount(o) == 3 && ReadTree(o.nand / right) == stale && ReadTree(o.nand / wrong) == save);
+    CHECK(SaveImport_SaveCount(o) == 0 && ReadTree(o.nand / wrong) == stale && !fs::exists(o.nand / right));
     // imported before the game was there: it waits, and goes to the right folder at the first start
     g_testUserDir = root / "user";
     CHECK(SaveImport_All(root / "dolphin", {}, true, SaveImport_WaitingDir()).imported == 3);

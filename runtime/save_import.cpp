@@ -348,17 +348,6 @@ static bool DropReady(const fs::path& data, std::string& why)
 void SaveImport_Recover(const std::string& gameId, const fs::path& nandDir, const std::string& titles)
 {
     const fs::path target = WiiSaveIn(nandDir, titles, gameId);
-    // Older versions kept the save of every disc in 00010000, where a game that installs a channel doesn't look: one that an
-    // import left there gets to its place, when there is none yet
-    if (titles != kWiiDiscTitles)
-        if (const fs::path old = WiiSaveIn(nandDir, kWiiDiscTitles, gameId); HasFiles(old) && !HasFiles(target))
-        {
-            std::error_code made;
-            std::string no;
-            fs::create_directories(target.parent_path(), made);
-            if (PutReady(old, target, no)) LOG_INFO("save import: the save in {} is in {} now, where the game looks for it", U8(old), U8(target));
-            else LOG_WARN("save import: the save in {} can't be put in {} ({})", U8(old), U8(target), no);
-        }
     const fs::path ready = Beside(target, ".import-ready");
     std::error_code ec;
     if (!fs::exists(ready, ec)) return;
