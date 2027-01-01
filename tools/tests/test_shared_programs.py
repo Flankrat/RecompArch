@@ -119,6 +119,20 @@ class SharedProgramsTest(unittest.TestCase):
             self.assertEqual(said, texts[k][0])
         self.assertIn('g_ppcRelease == 0 || g_ppcRelease == 1', entries[3])
 
+    def test_a_setjmp_buffer_lives_as_long_as_the_function(self):
+        """A longjmp comes back to a host setjmp after its call is long over (a game's task switch): its buffer may not be declared
+        inside the branch of one program, where it ends with the branch."""
+        g = groups(Program([function(0x80100010)]), Program([function(0x80100010)]), Program([function(0x80100010)]))
+        members = [(k, BASE) for k in range(3)]
+        call = lambda a: recomp.FuncGen._host_setjmp_lines(None, a, f'0x{a:08X}u', 'GameSetjmp')
+        texts = ['\n'.join('\t' + line for line in call(a)) for a in (0x80004010, 0x80004020)] + ['\tfn_80004000(ctx, base);']
+        said = g.select(members, texts).split('\n')
+        declared = [k for k, line in enumerate(said) if 'PPCHostJmpBuf ' in line]
+        self.assertEqual([said[k] for k in declared], ['\tPPCHostJmpBuf host_jump_buffer_80004010;', '\tPPCHostJmpBuf host_jump_buffer_80004020;'])
+        self.assertEqual(declared, [0, 1])          # (in front of the first branch)
+        self.assertEqual(said[2], '\tif (g_ppcRelease == 0) {')
+        self.assertEqual(sum('ppc_host_setjmp(&' in line for line in said), 2)
+
     def test_no_room_for_another_offset(self):
         a, b = Program([function(0x80100010)]), Program([function(0x80200010)])
         g = groups(a, b)

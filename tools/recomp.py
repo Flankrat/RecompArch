@@ -3043,6 +3043,7 @@ SWITCH_CASE_ENDING = re.compile(r'\bcase\s*$')
 # a recompiled function's name in the generated code (every one starts with fn_)
 # a call of a recompiled function by its name, and what a shared body says of its release (Generator.merge)
 CALL = re.compile(r'\b(fn_\w+)\(ctx, base\);')
+HOST_JUMP_BUFFER = re.compile(r'^(\tPPCHostJmpBuf \w+;)\n', re.M)   # (_host_setjmp_lines)
 RELEASE_DELTA = re.compile(r'g_ppcDelta\[(\d+)\]')
 SHARED_NAME = re.compile(r'_impl$')
 SHARED_FUNCTIONS = '''
@@ -3379,12 +3380,15 @@ class Generator:
                                            if member_text == text)
                          for text in branch_texts}
         final_branch = len(branch_texts) - 1
-        branch_lines = []
+        # a host setjmp's buffer (_host_setjmp_lines) is jumped back to until the function returns: declared in front of the
+        # branches, because one declared inside a branch ends with it, and the compiler gives its place to something else
+        branch_lines = list(dict.fromkeys(line for text in branch_texts for line in HOST_JUMP_BUFFER.findall(text)))
         for order, text in enumerate(branch_texts):
             if order == final_branch:
                 opening = '\telse {' if order else '\t{'
             else:
                 opening = f'\t{"else if" if order else "if"} ({release_tests[text]}) {{'
+            text = HOST_JUMP_BUFFER.sub('', text)
             branch_lines.append('\n'.join([opening, *('\t' + line for line in text.split('\n')), '\t}']))
         return '\n'.join(branch_lines)
 
