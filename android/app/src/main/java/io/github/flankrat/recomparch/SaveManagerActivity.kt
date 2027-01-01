@@ -187,7 +187,8 @@ class SaveManagerActivity : AppCompatActivity() {
      * A folder: what in it can be a save is copied into the cache (a folder named as the picked
      * one), then imported from there, and the copy removed. GameCube: its .gci/.gcs/.sav files.
      * Wii: the places save_import.cpp WiiDataFolder looks in (the data folder itself, <hex>/data,
-     * title/00010000/<hex>/data, Wii/title/00010000/<hex>/data, all below a data folder),
+     * title/00010000/<hex>/data, Wii/title/00010000/<hex>/data, the same in 00010004 (a disc that
+     * installs a channel), all below a data folder),
      * so picking Dolphin's whole user folder doesn't copy its games.
      */
     private fun importFolder(tree: Uri) {
@@ -208,7 +209,8 @@ class SaveManagerActivity : AppCompatActivity() {
             val d = full.indexOfFirst { it.equals("data", ignoreCase = true) }
             if (d in 0 until full.size - 1) return true
             val patterns = listOf(listOf("data"), listOf("*", "data"), listOf("title", "00010000", "*", "data"),
-                                  listOf("Wii", "title", "00010000", "*", "data"))
+                                  listOf("Wii", "title", "00010000", "*", "data"), listOf("title", "00010004", "*", "data"),
+                                  listOf("Wii", "title", "00010004", "*", "data"))
             // a folder on the way to one of those, or one of them (files only inside a data
             // folder, above: a disc image next to the saves is never copied); "*" is a title's
             // 8 hex digits

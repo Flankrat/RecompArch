@@ -39,7 +39,7 @@
     <string name="sm_no_saves">%1$s · no saves</string>
     <string name="sm_import">Import</string>
     <string name="sm_gc_about">.gci, .gcs (GameShark, Action Replay) or .sav (MaxDrive) files, a folder of them, or a memory card file (.raw, .gcp, .mci). Each save goes to the installed game it\'s of (one of a game that isn\'t installed is kept and goes into its saves when it is installed and first started); a save with the same name as one there replaces it, the old one is kept aside.</string>
-    <string name="sm_wii_about">Wii saves from Dolphin: a game\'s folder (Wii/title/00010000/&lt;the game\'s ID in hex&gt; in Dolphin\'s user folder, the one with its data folder inside), or a folder above it with the saves of several games. Each goes to the installed game it\'s of (one of a game that isn\'t installed is kept until it is installed and first started); the save a game had is kept aside. (A data.bin from a Wii\'s SD card can\'t be read: it\'s encrypted with a key of the console.)</string>
+    <string name="sm_wii_about">Wii saves from Dolphin: a game\'s folder (Wii/title/00010000/&lt;the game\'s ID in hex&gt; in Dolphin\'s user folder, or 00010004 for a game that installs a channel; the one with its data folder inside), or a folder above it with the saves of several games. Each goes to the installed game it\'s of (one of a game that isn\'t installed is kept until it is installed and first started); the save a game had is kept aside. (A data.bin from a Wii\'s SD card can\'t be read: it\'s encrypted with a key of the console.)</string>
     <string name="sm_dolphin_note">Dolphin on Android keeps its saves in its own app folder, which other apps can\'t open: copy them out first (from a PC, or Dolphin\'s own export).</string>
     <string name="sm_pick_file">Choose a save or memory card file</string>
     <string name="sm_pick_folder">Choose a folder of saves</string>
@@ -49,7 +49,7 @@
     <string name="sm_export">Export</string>
     <string name="sm_export_game">Export…</string>
     <string name="sm_export_all">Export all to a folder</string>
-    <string name="sm_export_about">Saves out for Dolphin and programs that read its files, laid out as Dolphin\'s user folder: GameCube saves as .gci files in GC/&lt;region&gt;/Card A (Dolphin\'s GCI folder; its Memory Card Manager imports them too), and with every game at once a memory card file per region (GC/MemoryCardA.&lt;region&gt;.raw); Wii saves in Wii/title/00010000/&lt;the game\'s ID in hex&gt;/data. Copy the picked folder\'s contents over Dolphin\'s user folder. A file already there is kept aside (.before-export).</string>
+    <string name="sm_export_about">Saves out for Dolphin and programs that read its files, laid out as Dolphin\'s user folder: GameCube saves as .gci files in GC/&lt;region&gt;/Card A (Dolphin\'s GCI folder; its Memory Card Manager imports them too), and with every game at once a memory card file per region (GC/MemoryCardA.&lt;region&gt;.raw); Wii saves in Wii/title/00010000 or 00010004/&lt;the game\'s ID in hex&gt;/data. Copy the picked folder\'s contents over Dolphin\'s user folder. A file already there is kept aside (.before-export).</string>
     <string name="sm_export_failed">Couldn\'t write into that folder (some of the saves may not have been written).</string>
     <string name="sm_exported_to">Exported to %1$s:</string>
     <string name="sm_too_big">That folder has too much in it to be a save folder (over 64 MB of saves).</string>
