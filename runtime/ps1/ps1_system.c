@@ -757,6 +757,9 @@ void ps1_system_start(MipsState* s, void (*text)(char))
     s->cop0[STATUS] = 0x40000000u;
     io_write(s, 0xFFFE0130u, 0x1E988u, 4); /* instruction cache on */
     io_write(s, 0x1F801060, 0x0B88, 4);
+    /* the drive's answers set their flags from the start, as after a console's own start from a disc: games wait for them without
+     * ever enabling them (Crash Team Racing gave up after 16 seconds of black, then started the drive anew) */
+    io_write(s, 0x1F801800, 1, 1); io_write(s, 0x1F801802, 0x1F, 1); io_write(s, 0x1F801800, 0, 1);
     /* the three timers count from the start: the system sets their mode to 0 (free, by the clock). Until something is written there the
      * core's stand still, and programs that measure with timer 2 without setting it wait for ever */
     for (i = 0; i < 3; i++) { io_write(s, 0x1F801104 + 16 * i, 0, 2); io_write(s, 0x1F801108 + 16 * i, 0, 2); io_write(s, 0x1F801100 + 16 * i, 0, 2); }
