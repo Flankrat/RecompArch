@@ -1,10 +1,15 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 // The PlayStation 2's row in the hub (runtime/install/library_consoles.h): its family is the library recomparch_ps2 (ps2_family.cpp).
+#include "install/folder_files.h"
 #include "install/library_consoles.h"
 #include "install/rom_disc.h"
 
+#include <cctype>
 #include <cstring>
+#include <fstream>
+#include <string>
+#include <vector>
 
 // A PlayStation 2 program file: an ELF of 32 bits, little-endian, that can be run (type 2), for MIPS. The PSP's are the same but for the
 // kind of processor in e_flags: the PlayStation 2's names its own (0x00920000, the R5900), the PSP's its own (0x00A20000).
@@ -56,6 +61,85 @@ inline bool Ps2Disc(DiscSource& disc, RomDisc& out)
     return true;
 }
 
+// ---- Programs with their data beside them, which the family reads from the folder the program lies in (ps2_family.cpp)
+struct Ps2Beside
+{
+    bool own = false;       // the folder is this program's alone, with something in it besides
+    std::string other;      // what in the folder speaks against it
+    std::string needs;      // a file or folder beside the program whose name stands in the program
+};
+// Any name will do for a PlayStation 2 program and its folder, so the folder is the program's only if something says so: a SYSTEM.CNF there
+// names the program, the folder is called like it, or the program holds the name of something beside it. And nothing in it may
+// be a game of its own, or more than a disc holds.
+inline Ps2Beside Ps2Folder_Look(const std::filesystem::path& file)
+{
+    namespace fs = std::filesystem;
+    using namespace folder_files;
+    Ps2Beside out;
+    std::error_code ec, no;
+    uint8_t head[52] = {};
+    std::ifstream in(file, std::ios::binary);
+    if (!in.read((char*)head, sizeof(head)) || !Ps2Start(head, sizeof(head))) return out;
+    const fs::path main = fs::absolute(file, ec).lexically_normal(), root = main.parent_path();
+    if (IsShared(root)) return out;
+    constexpr size_t kMost = 4096, kMostNames = 200;
+    std::vector<fs::path> beside;
+    std::string named;      // the program in SYSTEM.CNF, small letters
+    for (fs::directory_iterator it(root, ec), end; !ec && it != end; it.increment(ec))
+    {
+        if (beside.size() >= kMost) return out.other = "more than 4096 files", out;
+        if (it->path().filename() != main.filename() && !IsSystems(it->path())) beside.push_back(it->path());
+        if (LowerName(it->path()) != "system.cnf" || !it->is_regular_file(no)) continue;
+        std::ifstream cnf(it->path(), std::ios::binary);
+        std::vector<uint8_t> text(4096);
+        cnf.read((char*)text.data(), (std::streamsize)text.size());
+        text.resize((size_t)cnf.gcount());
+        named = Lower(Ps2BootFile(text));
+    }
+    if (ec || beside.empty()) return out;
+    if (!named.empty() && named != LowerName(main)) return out;      // (another program's folder: the one it names)
+    std::sort(beside.begin(), beside.end());
+    const std::string folder = LowerName(root), stem = Lower(Text(main.stem()));
+    const bool alike = stem.size() >= 3 && folder.starts_with(stem) && (folder.size() == stem.size() || !std::isalnum((unsigned char)folder[stem.size()]));
+    const uint64_t size = fs::file_size(main, ec);
+    if (ec || size > 64u << 20) return out;                           // (as the family: no program is larger)
+    in.seekg(0);
+    std::string program((size_t)size, '\0');
+    in.read(program.data(), (std::streamsize)program.size());
+    program = Lower(std::move(program));
+    for (size_t i = 0; i < beside.size() && i < kMostNames && out.needs.empty(); i++)
+    {
+        const std::string name = LowerName(beside[i]);
+        const bool is = fs::is_directory(beside[i], no) ? program.find(name + "/") != std::string::npos || program.find(name + "\\") != std::string::npos
+                                                       : name.size() >= 5 && program.find(name) != std::string::npos;
+        if (is) out.needs = Text(beside[i].filename());
+    }
+    if (named.empty() && !alike && out.needs.empty()) return out;
+    size_t seen = 0;
+    uint64_t bytes = 0;
+    for (fs::recursive_directory_iterator it(root, ec), end; !ec && it != end; it.increment(ec))
+    {
+        const fs::path& p = it->path();
+        if (++seen > kMost) return out.other = "more than 4096 files", out;
+        if (it->is_directory(no) || p == main) continue;
+        bytes += it->file_size(no);
+        if (IsImage(p) || IsCartridge(p) || (named.empty() && Lower(Text(p.extension())) == ".elf")) return out.other = Text(p.filename()), out;
+    }
+    if (bytes > 9ull << 30) return out.other = "more than a disc holds", out;
+    out.own = !ec;
+    return out;
+}
+inline int Ps2Folder(const std::filesystem::path& file) { return Ps2Folder_Look(file).own ? 1 : 0; }
+// Said once it is installed: the program came without files that it names
+inline std::string Ps2Folder_Note(const std::filesystem::path& file)
+{
+    const Ps2Beside is = Ps2Folder_Look(file);
+    if (is.own || is.needs.empty() || is.other.empty()) return {};
+    return "Only the program was installed, without the files beside it, because its folder holds something that doesn't look like a part of this game (" + is.other +
+           "). The program may need them (" + is.needs + "). If it doesn't start or something is missing in it, put it and its files into a folder with nothing else "
+           "in it, and install it again from there. Its saves stay.";
+}
+
 inline const LibraryConsole kLibraryConsole_ps2 = {
     .rom = { .console = "ps2", .name = "PlayStation 2", .core = "core_ps2", .family = "ps2", .idPrefix = "PS2", .extensions = ".elf",
              .pads = 2, .color = { 0.20f, 0.30f, 0.80f }, .recognise = IsPs2, .unfinished = false, .starts = Ps2Start,
@@ -64,7 +148,7 @@ inline const LibraryConsole kLibraryConsole_ps2 = {
              .buttons = "the D-pad and both sticks are the console's own. A is Cross, B is Circle, X is Square and Y is Triangle. "
                         "The shoulder buttons are L1 and R1, the triggers L2 and R2, the pressed sticks L3 and R3, Start is Start, "
                         "and Back is Select.",
-             .disc = Ps2Disc },
-    .files = "ISO, CUE, CHD, BIN, ELF",
+             .disc = Ps2Disc, .folder = Ps2Folder, .note = Ps2Folder_Note, .folderKeepsId = true },
+    .files = "ISO, CUE, CHD, BIN, ELF (with the files beside it)",
     .noSystemFiles = "None needed: RecompArch has its own stand-in for the console's system software.",
 };
