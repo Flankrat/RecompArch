@@ -79,11 +79,29 @@ class SharedProgramsTest(unittest.TestCase):
         self.assertEqual(sorted(members), sorted((k, s) for k, r in enumerate(g.rels) for s, _ in r.main_funcs))    # (every function once)
 
     def test_several_of_a_kind(self):
-        # as many on both sides: in order. Not as many: nobody can say which is which
+        kinds = lambda p: region_map.kinds_of(p, p.funcs)
+        at = lambda p, k: p.funcs[k][0]
+        # as many on both sides: in order
         two = Program([function(0x80100010), function(0x80100020)])
-        self.assertEqual(region_map.same_functions(*(region_map.kinds_of(p, p.funcs) for p in (two, two))), {s: s for s, _ in two.funcs})
+        self.assertEqual(region_map.same_functions(kinds(two), kinds(two)), {s: s for s, _ in two.funcs})
+        # not as many: as far as they go
         one = Program([function(0x80100010)])
-        self.assertEqual(region_map.same_functions(*(region_map.kinds_of(p, p.funcs) for p in (two, one))), {})
+        self.assertEqual(region_map.same_functions(kinds(two), kinds(one)), {at(two, 0): at(one, 0)})
+        self.assertEqual(region_map.same_functions(kinds(one), kinds(two)), {at(one, 0): at(two, 0)})
+        # but the one behind a function that is there once goes with the one behind its partner
+        ours = Program([function(0x80100010), function(0x80100020, 5), function(0x80100030)])
+        theirs = Program([function(0x80200020, 5), function(0x80200030)])
+        self.assertEqual(region_map.same_functions(kinds(ours), kinds(theirs)), {at(ours, 1): at(theirs, 0), at(ours, 2): at(theirs, 1)})
+
+    def test_small_data_lies_elsewhere(self):
+        # lwz r3, offset(r13) and stw r3, offset(r2): each program has its own layout; from the stack pointer an offset is the code's own
+        with_offsets = lambda small, stack: [*function(0x80100010)[:-1], 0x806D0000 | small & 0xFFFF, 0x90620000 | small + 8 & 0xFFFF, 0x80610000 | stack, 0x4E800020]
+        a, b, c = (Program([with_offsets(*x)]) for x in ((-0x7000, 8), (-0x6F00, 8), (-0x7000, 12)))
+        kinds = [set(region_map.kinds_of(p, p.funcs)) for p in (a, b, c)]
+        self.assertEqual(kinds[0], kinds[1])
+        self.assertNotEqual(kinds[0], kinds[2])
+
+    def test_too_short(self):
         short = Program([[0x38600000, 0x4E800020]])
         self.assertEqual(region_map.kinds_of(short, short.funcs), {})
 
@@ -100,6 +118,25 @@ class SharedProgramsTest(unittest.TestCase):
             said = re.sub(r'\((0x[0-9A-F]+)u \+ g_ppcDelta\[(\d+)\]\)', lambda m: f'0x{int(m[1], 16) + deltas[k][int(m[2])] & 0xFFFFFFFF:X}u', entries[1])
             self.assertEqual(said, texts[k][0])
         self.assertIn('g_ppcRelease == 0 || g_ppcRelease == 1', entries[3])
+
+    def test_a_setjmp_buffer_lives_as_long_as_the_function(self):
+        """A longjmp comes back to a host setjmp after its call is long over (a game's task switch): its buffer may not be declared
+        inside the braces of one program's branch, where it ends with them, nor twice. The second program's function lies as far
+        behind the first's as the two calls are apart, so that one's second buffer has the name of the other's first."""
+        f = function(0x80100010)
+        programs = Program([f]), Program([f])
+        g = groups(*programs)
+        call = lambda a: '\n'.join('\t' + line for line in recomp.FuncGen._host_setjmp_lines(None, a, f'0x{a:08X}u', 'GameSetjmp'))
+        body = lambda start: recomp.Body('f', frozenset(), ['', '\tctx.r[3] = 1;', call(start + 0x10), '\tctx.r[4] = 2;', call(start + 0x30)])
+        members = [(0, BASE), (1, BASE + 0x20)]
+        labels, entries = g.merge(members, [body(a) for _, a in members], of_programs=True)
+        said = g.func_text('fn_80004000', '', labels, entries).split('\n')
+        self.assertEqual([k for k, line in enumerate(said) if 'PPCHostJmpBuf ' in line], [2, 3, 4])    # (first of all, each once)
+        self.assertEqual(said[2:5], [f'\tPPCHostJmpBuf host_jump_buffer_{a:X};' for a in (0x80004010, 0x80004030, 0x80004050)])
+        self.assertEqual(sum('ppc_host_setjmp(&' in line for line in said), 4)
+        # also a function of one program, with the call inside braces (a code or an option there)
+        said = g.func_text('fn_80004000', '', set(), ['', '\tif (x) {\n' + call(BASE + 16).replace('\t', '\t\t', 1) + '\n\t}']).split('\n')
+        self.assertEqual([k for k, line in enumerate(said) if 'PPCHostJmpBuf ' in line], [2])
 
     def test_no_room_for_another_offset(self):
         a, b = Program([function(0x80100010)]), Program([function(0x80200010)])
@@ -264,12 +301,12 @@ class RunTest(unittest.TestCase):
         return g
 
     def test_each_program_goes_on_as_itself(self):
-        shared, apart = 0, 0
+        shared, apart, by_table = 0, 0, 0
         for seed in range(12):
             disc = Discs(seed)
             with self.subTest(seed=seed), tempfile.TemporaryDirectory() as folder:
                 g = self.files(disc, folder)
-                shared, apart = shared + g.stats['shared'], apart + g.stats['per release']
+                shared, apart, by_table = shared + g.stats['shared'], apart + g.stats['per release'], by_table + len(g.calls)
                 with open(os.path.join(folder, 'main.cpp'), 'w', encoding='utf-8') as f:
                     f.write(MAIN)
                 with open(os.path.join(folder, 'sources.txt'), encoding='utf-8') as f:
@@ -282,6 +319,7 @@ class RunTest(unittest.TestCase):
                 self.assertEqual(ran.stdout.split('\n')[:-1], disc.expected())
         self.assertGreater(shared, 30)
         self.assertGreater(apart, 3)
+        self.assertGreater(by_table, 10)
 
 
 if __name__ == '__main__':

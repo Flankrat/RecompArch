@@ -804,21 +804,58 @@ PPC_FORCEINLINE void st8n(uint8_t* base, uint32_t ea, uint32_t v)
     *(base + ea) = static_cast<uint8_t>(v);
 }
 
+// What an access does when its address isn't plain memory (a hardware register; for the paging games an address that has to be
+// looked up) is rare, but it is the most of its code, and games have hundreds of thousands of accesses. In a game's library it
+// stands once, out of line (the library's support file defines PPC_ACCESS_HERE), and every access has only the test and its
+// plain way: clang has a fifth to a third less to compile, and the game's code is smaller. The program itself (the interpreter)
+// has all of it inline, as before.
+// PPC_RARE: such a function keeps nearly all registers, so the code around its call needn't put its own away.
+// PPC_KNOWN: the address is a constant to the compiler (GX's writes to the command port): then its way stays inline.
+#ifdef PPC_GAME_DLL
+#define PPC_RARE __attribute__((preserve_most, cold, noinline))
+#define PPC_KNOWN(ea) __builtin_constant_p(ea)
+extern "C"
+{
+PPC_RARE uint32_t ppc_rare_ld8(uint32_t ea);
+PPC_RARE uint32_t ppc_rare_ld16(uint32_t ea);
+PPC_RARE uint32_t ppc_rare_ld32(uint32_t ea);
+PPC_RARE uint64_t ppc_rare_ld64(uint32_t ea);
+PPC_RARE void ppc_rare_st8(uint32_t ea, uint32_t v);
+PPC_RARE void ppc_rare_st16(uint32_t ea, uint32_t v);
+PPC_RARE void ppc_rare_st32(uint32_t ea, uint32_t v);
+PPC_RARE void ppc_rare_st64(uint32_t ea, uint64_t v);
+PPC_RARE uint64_t ppc_rare_mmu_ld(PPCContext& ctx, uint8_t* base, uint32_t ea, uint32_t n);
+PPC_RARE void ppc_rare_mmu_st(PPCContext& ctx, uint8_t* base, uint32_t ea, uint32_t n, uint64_t v);
+}
+#endif
+
 // loads: hardware registers through the MMIO handlers, anything else from memory
 PPC_FORCEINLINE uint32_t ld8(uint8_t* base, uint32_t ea)
 {
     if (!ppc_is_mmio(ea)) [[likely]] return ld8n(base, ea);
+#ifdef PPC_GAME_DLL
+    return ppc_rare_ld8(ea);
+#else
     return mmio_read8(ea);
+#endif
 }
 PPC_FORCEINLINE uint32_t ld16(uint8_t* base, uint32_t ea)
 {
     if (!ppc_is_mmio(ea)) [[likely]] return ld16n(base, ea);
+#ifdef PPC_GAME_DLL
+    return ppc_rare_ld16(ea);
+#else
     return mmio_read16(ea);
+#endif
 }
 PPC_FORCEINLINE uint32_t ld32(uint8_t* base, uint32_t ea)
 {
     if (!ppc_is_mmio(ea)) [[likely]] return ld32n(base, ea);
+#ifdef PPC_GAME_DLL
+    return ppc_rare_ld32(ea);
+#else
     return mmio_read32(ea);
+#endif
 }
 // The GPU's command port (the write-gather pipe, 0xCC008000): GX's command and vertex writes,
 // inlined into game code by its macros and in the library itself, go straight to the runtime's
@@ -858,8 +895,13 @@ PPC_FORCEINLINE void st8(uint8_t* base, uint32_t ea, uint32_t v)
         st8n(base, ea, v);
         return;
     }
+#ifdef PPC_GAME_DLL
+    if (PPC_KNOWN(ea) && PPC_IS_PIPE(ea)) ppc_pipe_put(v, 1);
+    else ppc_rare_st8(ea, v);
+#else
     if (PPC_IS_PIPE(ea)) ppc_pipe_put(v, 1);
     else mmio_write8(ea, v);
+#endif
 }
 PPC_FORCEINLINE void st16(uint8_t* base, uint32_t ea, uint32_t v)
 {
@@ -868,8 +910,13 @@ PPC_FORCEINLINE void st16(uint8_t* base, uint32_t ea, uint32_t v)
         st16n(base, ea, v);
         return;
     }
+#ifdef PPC_GAME_DLL
+    if (PPC_KNOWN(ea) && PPC_IS_PIPE(ea)) ppc_pipe_put(v, 2);
+    else ppc_rare_st16(ea, v);
+#else
     if (PPC_IS_PIPE(ea)) ppc_pipe_put(v, 2);
     else mmio_write16(ea, v);
+#endif
 }
 PPC_FORCEINLINE void st32(uint8_t* base, uint32_t ea, uint32_t v)
 {
@@ -878,8 +925,13 @@ PPC_FORCEINLINE void st32(uint8_t* base, uint32_t ea, uint32_t v)
         st32n(base, ea, v);
         return;
     }
+#ifdef PPC_GAME_DLL
+    if (PPC_KNOWN(ea) && PPC_IS_PIPE(ea)) ppc_pipe_put(v, 4);
+    else ppc_rare_st32(ea, v);
+#else
     if (PPC_IS_PIPE(ea)) ppc_pipe_put(v, 4);
     else mmio_write32(ea, v);
+#endif
 }
 
 // 64-bit accesses: a hardware register pair is two word accesses, the high word (at ea) first
@@ -891,8 +943,12 @@ PPC_FORCEINLINE uint64_t ld64(uint8_t* base, uint32_t ea)
         memcpy(&raw, base + ea, 8);
         return ppc_bswap64(raw);
     }
+#ifdef PPC_GAME_DLL
+    return ppc_rare_ld64(ea);
+#else
     uint64_t word0 = mmio_read32(ea);   // (read before the word at ea + 4)
     return (word0 << 32) | mmio_read32(ea + 4);
+#endif
 }
 PPC_FORCEINLINE void st64(uint8_t* base, uint32_t ea, uint64_t v)
 {
@@ -903,6 +959,10 @@ PPC_FORCEINLINE void st64(uint8_t* base, uint32_t ea, uint64_t v)
         return;
     }
     // (a store of a double or a pair to the pipe puts both of its words into the stream)
+#ifdef PPC_GAME_DLL
+    if (PPC_KNOWN(ea) && PPC_IS_PIPE(ea)) ppc_pipe_put(v, 8);
+    else ppc_rare_st64(ea, v);
+#else
     if (PPC_IS_PIPE(ea))
     {
         ppc_pipe_put(v, 8);
@@ -912,6 +972,7 @@ PPC_FORCEINLINE void st64(uint8_t* base, uint32_t ea, uint64_t v)
     uint32_t lo = (uint32_t)v;
     mmio_write32(ea, hi);
     mmio_write32(ea + 4, lo);
+#endif
 }
 
 // single-precision values move as their raw 32-bit pattern (no conversion)
@@ -954,6 +1015,55 @@ static inline void ppc_mmu_st_split(PPCContext& ctx, uint8_t* base, uint32_t ea,
 {
     for (uint32_t k = 0; k < n; k++) base[ppc_mmu_ea(ctx, base, ea + k, 1)] = (uint8_t)(v >> (8 * (n - 1 - k)));
 }
+// Memory that every game reaches without a lookup: 0x8, 0x9, 0xC and 0xD but for the registers (then no page's end matters either)
+PPC_FORCEINLINE bool ppc_mmu_plain(uint32_t ea)
+{
+    return (ea & 0xA0000000u) == 0x80000000u && !ppc_is_mmio(ea);
+}
+#ifdef PPC_GAME_DLL
+PPC_FORCEINLINE uint32_t ppc_mmu_ld16(PPCContext& ctx, uint8_t* base, uint32_t ea)
+{
+    if (ppc_mmu_plain(ea)) [[likely]] return ld16n(base, ea);
+    return (uint32_t)ppc_rare_mmu_ld(ctx, base, ea, 2);
+}
+PPC_FORCEINLINE uint32_t ppc_mmu_ld32(PPCContext& ctx, uint8_t* base, uint32_t ea)
+{
+    if (ppc_mmu_plain(ea)) [[likely]] return ld32n(base, ea);
+    return (uint32_t)ppc_rare_mmu_ld(ctx, base, ea, 4);
+}
+PPC_FORCEINLINE uint64_t ppc_mmu_ld64(PPCContext& ctx, uint8_t* base, uint32_t ea)
+{
+    if (ppc_mmu_plain(ea)) [[likely]]
+    {
+        uint64_t raw;
+        memcpy(&raw, base + ea, 8);
+        return ppc_bswap64(raw);
+    }
+    return ppc_rare_mmu_ld(ctx, base, ea, 8);
+}
+PPC_FORCEINLINE void ppc_mmu_st16(PPCContext& ctx, uint8_t* base, uint32_t ea, uint32_t v)
+{
+    if (ppc_mmu_plain(ea)) [[likely]] st16n(base, ea, v);
+    else if (PPC_KNOWN(ea) && PPC_IS_PIPE(ea)) ppc_pipe_put(v, 2);
+    else ppc_rare_mmu_st(ctx, base, ea, 2, v);
+}
+PPC_FORCEINLINE void ppc_mmu_st32(PPCContext& ctx, uint8_t* base, uint32_t ea, uint32_t v)
+{
+    if (ppc_mmu_plain(ea)) [[likely]] st32n(base, ea, v);
+    else if (PPC_KNOWN(ea) && PPC_IS_PIPE(ea)) ppc_pipe_put(v, 4);
+    else ppc_rare_mmu_st(ctx, base, ea, 4, v);
+}
+PPC_FORCEINLINE void ppc_mmu_st64(PPCContext& ctx, uint8_t* base, uint32_t ea, uint64_t v)
+{
+    if (ppc_mmu_plain(ea)) [[likely]]
+    {
+        uint64_t swapped = ppc_bswap64(v);
+        memcpy(base + ea, &swapped, 8);
+    }
+    else if (PPC_KNOWN(ea) && PPC_IS_PIPE(ea)) ppc_pipe_put(v, 8);
+    else ppc_rare_mmu_st(ctx, base, ea, 8, v);
+}
+#else
 PPC_FORCEINLINE uint32_t ppc_mmu_ld16(PPCContext& ctx, uint8_t* base, uint32_t ea)
 {
     if (ppc_mmu_split(ea, 2)) [[unlikely]] return (uint32_t)ppc_mmu_ld_split(ctx, base, ea, 2);
@@ -969,10 +1079,6 @@ PPC_FORCEINLINE uint64_t ppc_mmu_ld64(PPCContext& ctx, uint8_t* base, uint32_t e
     if (ppc_mmu_split(ea, 8)) [[unlikely]] return ppc_mmu_ld_split(ctx, base, ea, 8);
     return ld64(base, ppc_mmu_ea(ctx, base, ea, 0));
 }
-PPC_FORCEINLINE float ppc_mmu_ldf32(PPCContext& ctx, uint8_t* base, uint32_t ea)
-{
-    return __builtin_bit_cast(float, ppc_mmu_ld32(ctx, base, ea));
-}
 PPC_FORCEINLINE void ppc_mmu_st16(PPCContext& ctx, uint8_t* base, uint32_t ea, uint32_t v)
 {
     if (ppc_mmu_split(ea, 2)) [[unlikely]] { ppc_mmu_st_split(ctx, base, ea, 2, v); return; }
@@ -987,6 +1093,11 @@ PPC_FORCEINLINE void ppc_mmu_st64(PPCContext& ctx, uint8_t* base, uint32_t ea, u
 {
     if (ppc_mmu_split(ea, 8)) [[unlikely]] { ppc_mmu_st_split(ctx, base, ea, 8, v); return; }
     st64(base, ppc_mmu_ea(ctx, base, ea, 1), v);
+}
+#endif
+PPC_FORCEINLINE float ppc_mmu_ldf32(PPCContext& ctx, uint8_t* base, uint32_t ea)
+{
+    return __builtin_bit_cast(float, ppc_mmu_ld32(ctx, base, ea));
 }
 PPC_FORCEINLINE void ppc_mmu_stf32(PPCContext& ctx, uint8_t* base, uint32_t ea, float f)
 {
@@ -1345,6 +1456,103 @@ PPC_FORCEINLINE void ppc_quant(uint8_t* base, uint32_t ea, uint32_t type, float 
 
 // psq_st: FPR s's two values, each made single first, at ea and after it (only the first
 // when w is set)
+#ifdef PPC_GAME_DLL
+// (in a game's library only memory's way stands in place, for the reason above "loads"; the registers' is a function of the library's
+// own. That one takes and gives the two singles' bits, the first one low)
+extern "C"
+{
+PPC_RARE uint64_t ppc_rare_psq_load(uint8_t* base, uint32_t ea, uint32_t w, uint32_t half);
+PPC_RARE void ppc_rare_psq_store(uint8_t* base, uint32_t ea, uint32_t w, uint32_t half, uint64_t pair);
+PPC_RARE void ppc_rare_mmu_psq_load(PPCContext& ctx, uint8_t* base, uint32_t ea, uint32_t w, uint32_t i, uint32_t d);
+PPC_RARE void ppc_rare_mmu_psq_store(PPCContext& ctx, uint8_t* base, uint32_t ea, uint32_t w, uint32_t i, uint32_t s);
+}
+// a pair of integers in memory (games keep packed vertices and animations so, and go through them in loops): what ppc_dequant and
+// ppc_quant do, with the type asked once for both
+PPC_FORCEINLINE void ppc_psq_load_int(PPCContext& ctx, uint8_t* base, uint32_t ea, uint32_t w, uint32_t half, uint32_t d)
+{
+    const PPCGqrHalf q = ppc_gqr_half(half, true);
+    uint32_t x0, x1 = 0;
+    if (q.type & 1u)
+    {
+        x0 = ld16n(base, ea);
+        if (!w) x1 = ld16n(base, ea + 2);
+    }
+    else
+    {
+        x0 = ld8n(base, ea);
+        if (!w) x1 = ld8n(base, ea + 1);
+    }
+    const uint32_t sign = ((q.type >> 1) & 1u) << (8 * q.size - 1);         // (types 6 and 7 are signed)
+    ctx.f[d].ps1 = w ? 1.0f : (float)(int32_t)(x1 - ((x1 & sign) << 1)) * q.factor;
+    ctx.f[d].f64 = (float)(int32_t)(x0 - ((x0 & sign) << 1)) * q.factor;
+}
+PPC_FORCEINLINE uint32_t ppc_quant_int(float v, uint32_t type, float scale)
+{
+    const float x = v * scale;
+    const int32_t span = (int32_t)(1u << (8u << (type & 1u)));              // 256 or 65536 values
+    const int32_t lo = -(int32_t)(((type >> 1) & 1u) * (uint32_t)(span >> 1)), hi = lo + span - 1;
+    return (uint32_t)(!(x > (float)lo) ? lo : x > (float)hi ? hi : (int32_t)x);
+}
+PPC_FORCEINLINE void ppc_psq_store_int(uint8_t* base, uint32_t ea, uint32_t w, uint32_t half, float v0, float v1)
+{
+    const PPCGqrHalf q = ppc_gqr_half(half, false);
+    const uint32_t x0 = ppc_quant_int(v0, q.type, q.factor), x1 = w ? 0u : ppc_quant_int(v1, q.type, q.factor);
+    if (q.type & 1u)
+    {
+        st16n(base, ea, x0);
+        if (!w) st16n(base, ea + 2, x1);
+    }
+    else
+    {
+        st8n(base, ea, x0);
+        if (!w) st8n(base, ea + 1, x1);
+    }
+}
+PPC_FORCEINLINE void ppc_psq_store(PPCContext& ctx, uint8_t* base, uint32_t ea, uint32_t w, uint32_t i, uint32_t s)
+{
+    const uint32_t half = ctx.gqr[i] & 0xFFFFu;
+    const float v0 = (float)ctx.f[s].f64, v1 = w ? 0.0f : (float)ctx.f[s].ps1;
+    if (!ppc_is_mmio(ea) && !ppc_is_mmio(ea + 4)) [[likely]]
+    {
+        if ((half & 7u) < 4u) [[likely]]
+        {
+            st32n(base, ea, __builtin_bit_cast(uint32_t, v0));
+            if (!w) st32n(base, ea + 4, __builtin_bit_cast(uint32_t, v1));
+        }
+        else ppc_psq_store_int(base, ea, w, half, v0, v1);
+    }
+    else if (PPC_KNOWN(ea) && PPC_IS_PIPE(ea) && (half & 7u) < 4u)
+    {
+        ppc_pipe_put(__builtin_bit_cast(uint32_t, v0), 4);
+        if (!w) ppc_pipe_put(__builtin_bit_cast(uint32_t, v1), 4);
+    }
+    else ppc_rare_psq_store(base, ea, w, half, (uint64_t)__builtin_bit_cast(uint32_t, v1) << 32 | __builtin_bit_cast(uint32_t, v0));
+}
+PPC_FORCEINLINE void ppc_psq_load(PPCContext& ctx, uint8_t* base, uint32_t ea, uint32_t w, uint32_t i, uint32_t d)
+{
+    const uint32_t half = ctx.gqr[i] >> 16;
+    uint32_t v0, v1;
+    if (!ppc_is_mmio(ea) && !ppc_is_mmio(ea + 4)) [[likely]]
+    {
+        if ((half & 7u) >= 4u) [[unlikely]]
+        {
+            ppc_psq_load_int(ctx, base, ea, w, half, d);
+            return;
+        }
+        v0 = ld32n(base, ea);
+        v1 = w ? 0x3F800000u : ld32n(base, ea + 4);
+    }
+    else
+    {
+        const uint64_t pair = ppc_rare_psq_load(base, ea, w, half);
+        v0 = (uint32_t)pair;
+        v1 = (uint32_t)(pair >> 32);
+    }
+    auto& reg = ctx.f[d];
+    reg.ps1 = __builtin_bit_cast(float, v1);
+    reg.f64 = __builtin_bit_cast(float, v0);
+}
+#else
 PPC_FORCEINLINE void ppc_psq_store(PPCContext& ctx, uint8_t* base, uint32_t ea, uint32_t w, uint32_t i, uint32_t s)
 {
     const PPCGqrHalf q = ppc_gqr_half(ctx.gqr[i] & 0xFFFFu, false);
@@ -1362,12 +1570,54 @@ PPC_FORCEINLINE void ppc_psq_load(PPCContext& ctx, uint8_t* base, uint32_t ea, u
     reg.ps1 = e1;
     reg.f64 = e0;
 }
+#endif
 
 // psq_l / psq_st for the paging games: a pair whose second value is on the next page of
 // translated memory is loaded or stored a value at a time, each through the page table
 // (ppc_mmu_split above)
 PPC_FORCEINLINE uint32_t ppc_psq_size(uint32_t type) { return type == 4 || type == 6 ? 1 : type == 5 || type == 7 ? 2 : 4; }
-static inline void ppc_mmu_psq_load(PPCContext& ctx, uint8_t* base, uint32_t ea, uint32_t w, uint32_t i, uint32_t d)
+#ifdef PPC_GAME_DLL
+PPC_FORCEINLINE void ppc_mmu_psq_load(PPCContext& ctx, uint8_t* base, uint32_t ea, uint32_t w, uint32_t i, uint32_t d)
+{
+    if (ppc_mmu_plain(ea) && ppc_mmu_plain(ea + 4)) [[likely]]
+    {
+        const uint32_t half = ctx.gqr[i] >> 16;
+        if ((half & 7u) < 4u) [[likely]]
+        {
+            const uint32_t v0 = ld32n(base, ea), v1 = w ? 0x3F800000u : ld32n(base, ea + 4);
+            ctx.f[d].ps1 = __builtin_bit_cast(float, v1);
+            ctx.f[d].f64 = __builtin_bit_cast(float, v0);
+        }
+        else ppc_psq_load_int(ctx, base, ea, w, half, d);
+    }
+    else ppc_rare_mmu_psq_load(ctx, base, ea, w, i, d);
+}
+PPC_FORCEINLINE void ppc_mmu_psq_store(PPCContext& ctx, uint8_t* base, uint32_t ea, uint32_t w, uint32_t i, uint32_t s)
+{
+    if (ppc_mmu_plain(ea) && ppc_mmu_plain(ea + 4)) [[likely]]
+    {
+        const uint32_t half = ctx.gqr[i] & 0xFFFFu;
+        const float v0 = (float)ctx.f[s].f64, v1 = w ? 0.0f : (float)ctx.f[s].ps1;
+        if ((half & 7u) < 4u) [[likely]]
+        {
+            st32n(base, ea, __builtin_bit_cast(uint32_t, v0));
+            if (!w) st32n(base, ea + 4, __builtin_bit_cast(uint32_t, v1));
+        }
+        else ppc_psq_store_int(base, ea, w, half, v0, v1);
+    }
+    else ppc_rare_mmu_psq_store(ctx, base, ea, w, i, s);
+}
+#endif
+
+#if !defined(PPC_GAME_DLL)
+#define PPC_PAGED static inline
+#define PPC_PAGED_NAME(x) ppc_mmu_##x
+#elif defined(PPC_ACCESS_HERE)
+#define PPC_PAGED extern "C" PPC_RARE
+#define PPC_PAGED_NAME(x) ppc_rare_mmu_##x
+#endif
+#ifdef PPC_PAGED
+PPC_PAGED void PPC_PAGED_NAME(psq_load)(PPCContext& ctx, uint8_t* base, uint32_t ea, uint32_t w, uint32_t i, uint32_t d)
 {
     uint32_t n = ppc_psq_size((ctx.gqr[i] >> 16) & 7);
     if (w || !ppc_mmu_split(ea, 2 * n)) [[likely]] { ppc_psq_load(ctx, base, ppc_mmu_ea(ctx, base, ea, 0), w, i, d); return; }
@@ -1376,7 +1626,7 @@ static inline void ppc_mmu_psq_load(PPCContext& ctx, uint8_t* base, uint32_t ea,
     ppc_psq_load(ctx, base, ppc_mmu_ea(ctx, base, ea, 0), 1, i, d);
     ctx.f[d].ps1 = p1;
 }
-static inline void ppc_mmu_psq_store(PPCContext& ctx, uint8_t* base, uint32_t ea, uint32_t w, uint32_t i, uint32_t s)
+PPC_PAGED void PPC_PAGED_NAME(psq_store)(PPCContext& ctx, uint8_t* base, uint32_t ea, uint32_t w, uint32_t i, uint32_t s)
 {
     uint32_t n = ppc_psq_size(ctx.gqr[i] & 7);
     if (w || !ppc_mmu_split(ea, 2 * n)) [[likely]] { ppc_psq_store(ctx, base, ppc_mmu_ea(ctx, base, ea, 1), w, i, s); return; }
@@ -1386,3 +1636,76 @@ static inline void ppc_mmu_psq_store(PPCContext& ctx, uint8_t* base, uint32_t ea
     ppc_psq_store(ctx, base, ppc_mmu_ea(ctx, base, ea + n, 1), 1, i, s);
     ctx.f[s].f64 = p0;
 }
+#endif
+
+#ifdef PPC_ACCESS_HERE
+// ------------------------------------------------------------------ the library's own functions for the rare ways
+// (game_dll_support.cpp, hot_dll_support.cpp)
+PPC_RARE uint32_t ppc_rare_ld8(uint32_t ea) { return mmio_read8(ea); }
+PPC_RARE uint32_t ppc_rare_ld16(uint32_t ea) { return mmio_read16(ea); }
+PPC_RARE uint32_t ppc_rare_ld32(uint32_t ea) { return mmio_read32(ea); }
+PPC_RARE uint64_t ppc_rare_ld64(uint32_t ea)
+{
+    uint64_t word0 = mmio_read32(ea);   // (read before the word at ea + 4)
+    return (word0 << 32) | mmio_read32(ea + 4);
+}
+PPC_RARE void ppc_rare_st8(uint32_t ea, uint32_t v)
+{
+    if (PPC_IS_PIPE(ea)) ppc_pipe_put(v, 1);
+    else mmio_write8(ea, v);
+}
+PPC_RARE void ppc_rare_st16(uint32_t ea, uint32_t v)
+{
+    if (PPC_IS_PIPE(ea)) ppc_pipe_put(v, 2);
+    else mmio_write16(ea, v);
+}
+PPC_RARE void ppc_rare_st32(uint32_t ea, uint32_t v)
+{
+    if (PPC_IS_PIPE(ea)) ppc_pipe_put(v, 4);
+    else mmio_write32(ea, v);
+}
+PPC_RARE void ppc_rare_st64(uint32_t ea, uint64_t v)
+{
+    // (a store of a double or a pair to the pipe puts both of its words into the stream)
+    if (PPC_IS_PIPE(ea))
+    {
+        ppc_pipe_put(v, 8);
+        return;
+    }
+    mmio_write32(ea, (uint32_t)(v >> 32));
+    mmio_write32(ea + 4, (uint32_t)v);
+}
+// an access of n bytes of a paging game: over a page's end byte by byte, else translated as a whole
+PPC_RARE uint64_t ppc_rare_mmu_ld(PPCContext& ctx, uint8_t* base, uint32_t ea, uint32_t n)
+{
+    if (ppc_mmu_split(ea, n)) return ppc_mmu_ld_split(ctx, base, ea, n);
+    const uint32_t at = ppc_mmu_ea(ctx, base, ea, 0);
+    return n == 2 ? ld16(base, at) : n == 4 ? ld32(base, at) : ld64(base, at);
+}
+PPC_RARE void ppc_rare_mmu_st(PPCContext& ctx, uint8_t* base, uint32_t ea, uint32_t n, uint64_t v)
+{
+    if (ppc_mmu_split(ea, n))
+    {
+        ppc_mmu_st_split(ctx, base, ea, n, v);
+        return;
+    }
+    const uint32_t at = ppc_mmu_ea(ctx, base, ea, 1);
+    if (n == 2) st16(base, at, (uint32_t)v);
+    else if (n == 4) st32(base, at, (uint32_t)v);
+    else st64(base, at, v);
+}
+// (the scale is worked out here too: a single has none)
+PPC_RARE uint64_t ppc_rare_psq_load(uint8_t* base, uint32_t ea, uint32_t w, uint32_t half)
+{
+    const PPCGqrHalf q = ppc_gqr_half(half, true);
+    const float e0 = ppc_dequant(base, ea, q.type, q.factor);
+    const float e1 = w ? 1.0f : ppc_dequant(base, ea + q.size, q.type, q.factor);
+    return (uint64_t)__builtin_bit_cast(uint32_t, e1) << 32 | __builtin_bit_cast(uint32_t, e0);
+}
+PPC_RARE void ppc_rare_psq_store(uint8_t* base, uint32_t ea, uint32_t w, uint32_t half, uint64_t pair)
+{
+    const PPCGqrHalf q = ppc_gqr_half(half, false);
+    ppc_quant(base, ea, q.type, q.factor, __builtin_bit_cast(float, (uint32_t)pair));
+    if (!w) ppc_quant(base, ea + q.size, q.type, q.factor, __builtin_bit_cast(float, (uint32_t)(pair >> 32)));
+}
+#endif

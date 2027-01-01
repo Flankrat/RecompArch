@@ -160,13 +160,14 @@ class SharedFunction(unittest.TestCase):
 
     def run_code(self, rels, members, merge_returns):
         calls, result, obj = [], [], Bag()
-        obj.rels = rels
+        obj.rels, obj.of_programs = rels, set()
 
-        def merge(member_list, bodies):
+        def merge(member_list, bodies, of_programs):
+            self.assertIs(of_programs, False)
             calls.append((list(member_list), list(bodies)))
             return merge_returns
         obj.merge = merge
-        env = {'self': obj, 'members': members, 'bs': [f'body{i}' for i in range(len(members))], 'RESULT': result}
+        env = {'self': obj, 'name': 'fn_80000100', 'members': members, 'bs': [f'body{i}' for i in range(len(members))], 'RESULT': result}
         exec(self.CODE, env)
         return calls, result, env['merged']
 
