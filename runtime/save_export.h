@@ -10,7 +10,7 @@
 //               and the files its Memory Card Manager imports); with every game at once
 //               (SaveExport_All), also GC/MemoryCardA.<region>.raw, a memory card file holding
 //               all of them, as Dolphin keeps its slot A card by default.
-//     Wii       Wii/title/00010000/<id in hex>/data (Dolphin's NAND).
+//     Wii       Wii/title/00010000/<id in hex>/data (Dolphin's NAND; 00010004 for a disc with a channel).
 //   Into Dolphin's user folder on this computer (Platform_DolphinUserDir): the Wii save into its
 //   NAND; the GameCube saves into its memory card file (GC/MemoryCardA.<region>.raw, made as
 //   Dolphin's default 2043-block card when there's none), as its Memory Card Manager's import

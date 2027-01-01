@@ -75,24 +75,30 @@ fs::path WiiSaveIn(const fs::path& nand, const std::string& titles, const std::s
 
 // A game's save data folder (title/00010000/<hex>/data, or in 00010004), wherever in Dolphin's layout the
 // player pointed; empty when there's none. A data folder counts only inside this game's <hex>
-// folder: another game's is never taken.
-fs::path WiiDataFolder(const fs::path& source, const std::string& hex)
+// folder: another game's is never taken. With several, the one of titles comes first (where this disc keeps its save), and one with
+// files in it before an empty one.
+fs::path WiiDataFolder(const fs::path& source, const std::string& hex, const std::string& titles)
 {
+    const char* other = titles == kWiiDiscTitles ? kWiiChannelDiscTitles : kWiiDiscTitles;
     const fs::path candidates[] = {
         source,                                                  // .../<hex>/data itself
         source / "data",                                         // .../<hex>
         source / hex / "data",                                   // .../title/00010000
         // Dolphin's Wii folder (its NAND), and its user folder
-        source / "title" / kWiiDiscTitles / hex / "data",
-        source / "title" / kWiiChannelDiscTitles / hex / "data",
-        source / "Wii" / "title" / kWiiDiscTitles / hex / "data",
-        source / "Wii" / "title" / kWiiChannelDiscTitles / hex / "data",
+        source / "title" / titles / hex / "data",
+        source / "Wii" / "title" / titles / hex / "data",
+        source / "title" / other / hex / "data",
+        source / "Wii" / "title" / other / hex / "data",
     };
     std::error_code ec;
+    fs::path empty;
     for (const fs::path& c : candidates)
         if (Lower(U8(c.filename())) == "data" && Lower(U8(c.parent_path().filename())) == hex && fs::is_directory(c, ec))
-            return c;
-    return {};
+        {
+            if (!fs::is_empty(c, ec)) return c;
+            if (empty.empty()) empty = c;
+        }
+    return empty;
 }
 
 // The first 4 characters of a game ID as every real one is: letters and digits. The code in
@@ -342,6 +348,17 @@ static bool DropReady(const fs::path& data, std::string& why)
 void SaveImport_Recover(const std::string& gameId, const fs::path& nandDir, const std::string& titles)
 {
     const fs::path target = WiiSaveIn(nandDir, titles, gameId);
+    // Older versions kept the save of every disc in 00010000, where a game that installs a channel doesn't look: one that an
+    // import left there gets to its place, when there is none yet
+    if (titles != kWiiDiscTitles)
+        if (const fs::path old = WiiSaveIn(nandDir, kWiiDiscTitles, gameId); HasFiles(old) && !HasFiles(target))
+        {
+            std::error_code made;
+            std::string no;
+            fs::create_directories(target.parent_path(), made);
+            if (PutReady(old, target, no)) LOG_INFO("save import: the save in {} is in {} now, where the game looks for it", U8(old), U8(target));
+            else LOG_WARN("save import: the save in {} can't be put in {} ({})", U8(old), U8(target), no);
+        }
     const fs::path ready = Beside(target, ".import-ready");
     std::error_code ec;
     if (!fs::exists(ready, ec)) return;
@@ -375,7 +392,7 @@ static SaveImportResult ImportWii(const fs::path& source, const std::string& gam
     SaveImportResult r;
     const std::string hex = TitleHex(gameId);
     std::error_code ec;
-    fs::path data = WiiDataFolder(source, hex);
+    fs::path data = WiiDataFolder(source, hex, titles);
     if (data.empty())
     {
         r.error = std::format("No save of this game ({}, Dolphin's folder title/{}/{}/data) in {}", gameId.substr(0, 4),
@@ -666,7 +683,7 @@ SaveImportResult SaveImport_All(const fs::path& source, const std::vector<SaveIm
     }
     if (codes.empty())
     {
-        r.error = wii ? std::format("No Wii save in {} (Dolphin keeps them in Wii/title/00010000/<the game's ID in hex>/data)",
+        r.error = wii ? std::format("No Wii save in {} (Dolphin keeps them in Wii/title/00010000 or 00010004/<the game's ID in hex>/data)",
                                     U8(source))
                       : std::format("{} has no GameCube saves", U8(source.filename()));
         return r;

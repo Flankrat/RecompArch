@@ -870,6 +870,23 @@ static void ChannelDiscs(const fs::path& tmp)
     // an import that was cut off is finished there
     fs::rename(g.nand / right, (g.nand / right).parent_path() / "data.import-ready");
     CHECK(SaveImport_SaveCount(g) == 3 && ReadTree(g.nand / right) == save);
+    // two in one folder: the disc's own place counts, and one with files before an empty one
+    const Tree stale = WiiSave(0x10);
+    WriteTree(root / "two" / "title" / "00010000" / "525a5a45" / "data", stale);
+    WriteTree(root / "two" / right, save);
+    CHECK(SaveImport_Wii(root / "two", g.id, root / "two-nand", g.titles).imported == 3 && ReadTree(root / "two-nand" / right) == save);
+    CHECK(SaveImport_Wii(root / "two", g.id, root / "two-nand2").imported == 3 && ReadTree(root / "two-nand2" / wrong) == stale);
+    fs::remove_all(root / "two" / wrong);
+    fs::create_directories(root / "two" / wrong);
+    CHECK(SaveImport_Wii(root / "two", g.id, root / "two-nand3").imported == 3);
+    // one that an older version put where the game doesn't look gets to its place, but never over one that is there
+    SaveImportGame o = g;
+    o.nand = root / "old";
+    WriteTree(o.nand / wrong, stale);
+    fs::create_directories(o.nand / right);
+    CHECK(SaveImport_SaveCount(o) == 3 && ReadTree(o.nand / right) == stale && !fs::exists(o.nand / wrong));
+    WriteTree(o.nand / wrong, save);
+    CHECK(SaveImport_SaveCount(o) == 3 && ReadTree(o.nand / right) == stale && ReadTree(o.nand / wrong) == save);
     // imported before the game was there: it waits, and goes to the right folder at the first start
     g_testUserDir = root / "user";
     CHECK(SaveImport_All(root / "dolphin", {}, true, SaveImport_WaitingDir()).imported == 3);

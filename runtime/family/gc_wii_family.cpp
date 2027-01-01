@@ -113,7 +113,7 @@ void GameThread()
     {
         std::string discId;
         bool wii = false;
-        if (SaveImport_DiscId(s_start.dataDir, discId, wii)) 
+        if (SaveImport_DiscId(s_start.dataDir, discId, wii))
             SaveImport_TakeWaiting(discId, s_start.nandDir, wii ? Wii_TitlesFolder(s_start.dataDir, discId) : kWiiDiscTitles);
     }
 

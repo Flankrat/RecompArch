@@ -1439,7 +1439,7 @@ void SaveManagerConsole(State& st, bool wii)
     ImGui::SeparatorText("Import");
     if (wii)
         ImGui::TextWrapped("Wii saves from Dolphin: a game's save folder (Wii/title/00010000/<the game's ID in hex>/data "
-                           "in Dolphin's user folder), or a folder above it with the saves of several games. The save a "
+                           "in Dolphin's user folder, or 00010004 for a game that installs a channel), or a folder above it with the saves of several games. The save a "
                            "game had is kept aside, not deleted. (A data.bin copied off a Wii's SD card can't be read: "
                            "it's encrypted with a key of the console that this program doesn't ship.)");
     else
@@ -1479,7 +1479,7 @@ void SaveManagerConsole(State& st, bool wii)
                           wii ? "Wii" : "GameCube");
     ImGui::SeparatorText("Export");
     ImGui::TextWrapped(wii ? "Every Wii game's saves into a folder laid out as Dolphin's user folder "
-                             "(Wii/title/00010000/<the game's ID in hex>/data): copy its Wii folder into Dolphin's. A file "
+                             "(Wii/title/00010000 or 00010004/<the game's ID in hex>/data): copy its Wii folder into Dolphin's. A file "
                              "already there is kept aside, not overwritten."
                            : "Every GameCube game's saves into a folder laid out as Dolphin's user folder: .gci files in "
                              "GC/<region>/Card A (for Dolphin's GCI folder, or to import with its Memory Card Manager), and a "
