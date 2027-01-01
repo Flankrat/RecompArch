@@ -19,6 +19,7 @@
 #include <fstream>
 #include <map>
 #include <mutex>
+#include <set>
 #include <sstream>
 #include <thread>
 #ifdef _WIN32
@@ -247,7 +248,9 @@ void Scan(std::vector<fs::path> folders, bool subfolders)
         // on the files beside it, which its own size and time don't show
         std::string ending = ToUtf8(de.path().extension());
         std::transform(ending.begin(), ending.end(), ending.begin(), [](unsigned char c) { return (char)std::tolower(c); });
-        const bool again = it != cache.end() && (it->second.id.empty() || ending == ".cue" || ending == ".gdi");
+        // The ID of a game that is a folder counts all its files, too: with one more it is another game, as the installer says
+        const bool again = it != cache.end() && (it->second.id.empty() || ending == ".cue" || ending == ".gdi" ||
+                                                 (Rom_IsId(it->second.id) && !FolderGame_Root(de.path()).empty()));
         if (it != cache.end() && !again && it->second.size == size && it->second.time == time)
             e = it->second;
         else
@@ -342,7 +345,11 @@ void Scan(std::vector<fs::path> folders, bool subfolders)
         FolderGames games;
         for (const LibraryImage& f : found) games.Add(f.path);
         std::erase_if(found, [&](const LibraryImage& f) { return games.Holds(f.path); });
-        for (std::vector<fs::path>* list : { &unknown, &locked }) std::erase_if(*list, [&](const fs::path& f) { return games.Holds(f); });
+        // (a track called .iso is asked about like any image: beside the list that names it, it isn't an unknown game)
+        std::vector<fs::path> lists = unknown;
+        for (const LibraryImage& f : found) lists.push_back(f.path);
+        const std::set<fs::path> tracks = FolderGame_Tracks(lists, unknown, &s_stop);
+        for (std::vector<fs::path>* list : { &unknown, &locked }) std::erase_if(*list, [&](const fs::path& f) { return games.Holds(f) || tracks.count(f); });
     }
     catch (const std::exception& x) { LOG_WARN("library: folder games couldn't be told apart ({})", x.what()); }
     SaveCache(seen);

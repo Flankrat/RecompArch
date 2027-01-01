@@ -8,7 +8,9 @@
 #include "install/locked_games.h"
 #include "install/rom_games.h"
 #include "install/rom_sets.h"
+#include "install/xbox_disc.h"
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cstdio>
@@ -51,6 +53,11 @@ static fs::path Found(const std::vector<fs::path>& given)
     fs::path game;
     return FolderGame_Find(given, game, s_why) ? game : fs::path();
 }
+static std::string Utf8(const fs::path& p)
+{
+    const std::u8string u = p.u8string();
+    return std::string(u.begin(), u.end());
+}
 static bool Same(const fs::path& a, const fs::path& b)
 {
     std::error_code ec;
@@ -91,11 +98,22 @@ static void AnyFolder(const fs::path& at)
         const fs::path track = Put(at / "Disc" / "A Track.iso", Data(4096)), list = Put(at / "Disc" / "Own Disc.cue", "FILE \"a track.iso\" BINARY\n  TRACK 01 MODE1/2048\n    INDEX 01 00:00:00\n");
         CHECK(Same(Found({ at / "Disc" }), list) && Same(Found({ track, list }), list));
     }
+    // a list of a game's discs is those discs: only the ones beside or below it, whatever else it names
+    Put(at / "List" / "one" / "Own.gb", GameBoy("OWN")), Put(at / "Secret.gb", GameBoy("SECRET")), Put(at / "List" / "notes.txt", "made up");
+    const fs::path discs = Put(at / "List" / "Own.m3u", "\xEF\xBB\xBF#EXTM3U\r\n../Secret.gb\r\n" + Utf8(at / "Secret.gb") + "\r\nnone.gb\r\none\\Own.gb\r\n");
+    CHECK(Same(Found({ discs }), at / "List" / "one" / "Own.gb"));
+    Put(at / "List" / "Moon.gb", GameBoy("MOON"));
+    Put(discs, "one/Own.gb\nMoon.gb\n");
+    CHECK(Found({ discs }).empty() && Says("There are 2 games in it"));
+    Put(discs, "#nothing\n");
+    CHECK(Found({ discs }) == discs);   // (the installer says what it thinks of it)
     fs::create_directories(at / "Empty" / "in it");
     CHECK(Found({ at / "Empty" }).empty() && Says("no game in this folder") && Found({}).empty() && Found({ at / "nowhere" / "x" }) == at / "nowhere" / "x");
     // a disc's unpacked files, which can't be played
     Put(at / "Unpacked" / "SYSTEM.CNF", "BOOT = cdrom:\\OWN.EXE;1\r\n"), Put(at / "Unpacked" / "OWN.EXE", Data(100));
     CHECK(Found({ at / "Unpacked" }).empty() && Says("a disc's unpacked files") && Says(".cue"));
+    Put(at / "Umd" / "UMD_DATA.BIN", "OWN-00001"), Put(at / "Umd" / "PSP_GAME" / "PARAM.SFO", Data(16));
+    CHECK(Found({ at / "Umd" }).empty() && Says("a PSP disc's unpacked files") && Says(".iso"));
     // a link to a folder isn't followed (it can lead round in circles). Windows makes links only with a right that few have
     std::error_code ec;
     fs::create_directories(at / "Links");
@@ -157,6 +175,22 @@ static void ProgramsBeside(const fs::path& at)
     Put(at / "Own Kite" / "DATA" / "one.bin", "1");
     CHECK(Same(Found({ at / "Own Kite" }), main) && Same(Found({ at }), main) && Same(Found({ part }), part));
     const fs::path other = Put(at / "Own Kite" / "Sky.gb", GameBoy("SKY"));   // (another console's isn't part of it)
+    // a scan lists it once, too, whatever it came to first
+    const fs::path deep = Put(at / "Own Kite" / "DATA" / "parts" / "deep.madeup", made + "3"), loose = Put(at / "loose.madeup", made + "4"), next = Put(at / "Next" / "MAIN.madeup", made + "5");
+    for (const bool backwards : { false, true })
+    {
+        FolderGames games;
+        std::vector<fs::path> all = { main, part, deep, loose, next, other };
+        if (backwards) std::reverse(all.begin(), all.end());
+        for (const fs::path& f : all) games.Add(f);
+        CHECK(!games.Holds(main) && games.Holds(part) && games.Holds(deep) && !games.Holds(loose) && !games.Holds(next) && !games.Holds(other));
+    }
+    // (one that has a folder of its own in there is a game)
+    Put(at / "Own Kite" / "Inner" / "DATA" / "x.bin", "1");
+    FolderGames nested;
+    const fs::path inner = Put(at / "Own Kite" / "Inner" / "MAIN.madeup", made + "6");
+    nested.Add(main), nested.Add(inner);
+    CHECK(!nested.Holds(inner) && !nested.Holds(main));
     CHECK(Found({ at / "Own Kite" }).empty() && Says("There are 2 games in it"));
 }
 
@@ -168,6 +202,28 @@ static void Xbox(const fs::path& at)
     // (its program lies in the folder itself, which may be the one where the player's other games are: nothing there is taken for a part)
     games.Add(xbe), games.Add(Put(at / "default.xex", "XEX2"));
     CHECK(!games.Holds(other) && !games.Holds(xbe) && !games.Holds(beside));
+
+    // the whole folder is copied, empty folders too, without what the system left there
+    std::string error;
+    bool canceled = false;
+    std::error_code ec;
+    const fs::path to = at / "to";
+    fs::create_directories(at / "Own Car" / "none");
+    Put(at / "Own Car" / "media" / "Thumbs.db", "x");
+    const auto copy = [&](const fs::path& program) {
+        InstallProgress progress;
+        fs::remove_all(to, ec);
+        return XboxDisc_Extract(program, to, progress, error, canceled) && progress.done == progress.total;
+    };
+    CHECK(copy(xbe) && Get(to / "default.xbe") == Get(xbe) && Get(to / "media" / "movie.iso") == Get(other) && fs::is_directory(to / "none") && !fs::exists(to / "media" / "Thumbs.db"));
+    // (a disc with demos has programs further down)
+    Put(at / "Own Car" / "demo" / "default.xbe", "XBEH");
+    CHECK(copy(xbe) && fs::exists(to / "demo" / "default.xbe"));
+    // but not a folder with other things in it: the one where the player's other games are, or his downloads
+    CHECK(!copy(at / "default.xex") && error.find("among others (Beside.iso)") != std::string::npos && !fs::exists(to));
+    CHECK(!copy(Put(at / "Downloads" / "default.xbe", "XBEH")) && error.find("folder of their own") != std::string::npos && !fs::exists(to));
+    fs::create_symlink(beside, at / "Own Car" / "link.bin", ec);
+    if (!ec) CHECK(!copy(xbe) && error.find("holds a link to another place (link.bin)") != std::string::npos && !fs::exists(to));
 }
 
 static void WiiU(const fs::path& at)
@@ -219,6 +275,22 @@ static void WiiU(const fs::path& at)
     FolderGames games;
     games.Add(main), games.Add(copy);
     CHECK(!games.Holds(copy) && !games.Holds(loose));
+    // unpacked right into the folder with the player's other games: those must not become a part of this one
+    CHECK(!Rom_Read(main, b, error, nullptr, &set) && error.find("among others (Loose.iso)") != std::string::npos && set.files.empty());
+    // (the one who picks that folder reads about both, and doesn't get the other game without a word)
+    Put(game / "Sky.gb", GameBoy("SKY"));
+    CHECK(Found({ game }).empty() && Says("There are 2 games in it") && Says("Own Heroes"));
+    fs::remove(game / "Sky.gb");
+    CHECK(Same(Found({ game }), main));
+    fs::remove(loose);
+    CHECK(Rom_Read(main, b, error));
+    for (const char* others : { "Own Farm/Farm.rvz", "Own Farm/default.xex", "Own Farm/PS3_GAME/PARAM.SFO", "Own Farm/sys/main.dol", "Own Farm/EBOOT.PBP" })
+    {
+        Put(game / others, "x");
+        CHECK(!Rom_Read(main, b, error) && error.find("among others") != std::string::npos);
+        fs::remove_all(game / "Own Farm");
+    }
+    CHECK(Rom_Read(main, b, error));
 }
 
 static void PlayStation3(const fs::path& at)

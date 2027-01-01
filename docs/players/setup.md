@@ -28,7 +28,7 @@ help with finding any of those.
 | PlayStation | A disc image (CUE with its BIN files, CHD, ISO), or a program file (PSEXE, PS-EXE) | A PlayStation BIOS file: most bought games need it. Homebrew needs none |
 | Dreamcast | A homebrew disc (GDI with its track files, CDI, CHD, CUE with its BIN files, ISO), or a homebrew program (ELF). Don't expect bought games to run yet | None |
 | Sega Saturn | A disc image (CUE with its BIN files, CHD, ISO), or a homebrew program (ELF) | None |
-| PlayStation 2 | A homebrew program (ELF), or a disc image (ISO, CUE with its BIN file, CHD) | None |
+| PlayStation 2 | A homebrew program (ELF, with its folder if it has files beside it), or a disc image (ISO, CUE with its BIN file, CHD) | None |
 | PlayStation 3 | A homebrew program (ELF); or a game's `EBOOT.BIN` in its folder, or a disc's ISO. Don't expect bought games to run yet | The PlayStation 3 key file, only if the game is encrypted. A download also needs its licence file, an encrypted ISO its disc key |
 | PSP | A homebrew program (EBOOT.PBP with its folder, PRX, ELF) or a homebrew disc (ISO, CSO, CHD). Bought games, which are encrypted, can't be installed | None. The PSP key file, only if the program is encrypted |
 | Wii U | A homebrew program (RPX); a decrypted game's RPX in its `code` folder; or a disc image (WUD, WUX), or `title.tmd` in a game's folder | The Wii U key file, only if the game is encrypted. A disc image also needs its disc key |
@@ -130,12 +130,19 @@ installed, and your own folder isn't changed. This works for:
 - **Xbox and Xbox 360**: an unpacked game with `default.xbe` or `default.xex`
 - **GameCube and Wii**: a disc that Dolphin has unpacked (**Extract Entire Disc...**, a folder with `sys` and `files`, for
   the Wii inside `DATA`)
+- **PSP**: a homebrew program's folder with its `EBOOT.PBP`
+- **PlayStation 2**: a homebrew program (`.elf`) with its files beside it, if the program names them or the folder is called
+  like it. A program that you installed from its `.elf` alone gets its files when you install it again. Its saves stay
 
-A folder with one game's file or disc image in it works as well, also with all its tracks or discs. The game folders are
+Keep each game in a folder of its own. RecompArch copies the whole folder, so it refuses one that holds other games too, or
+the Downloads folder. Of a PlayStation 2 program in such a folder it installs only the program.
+
+A folder with one game's file or disc image in it works as well, also with all its tracks or discs. So does a list of a
+game's discs (`.m3u`) that you drop on the window. The game folders are
 searched for all of these too, and such a game is in the list once, even if its folder holds several programs.
 
 Unpacked files of a PlayStation, PlayStation 2, Saturn or Dreamcast disc can't be played: the game asks for the places
-they had on the disc, and those are lost. Use the disc's image there.
+they had on the disc, and those are lost. Use the disc's image there, and for a PSP disc too.
 
 ### Game Boy, NES, Genesis and other cartridge consoles
 

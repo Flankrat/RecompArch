@@ -85,6 +85,10 @@ struct RomConsole
     // For a console with `folder`, when a game's main file is installed by itself although it may need more: what the player should know then, whole
     // sentences for RomSet::note. "" or nullptr: nothing
     std::string (*note)(const std::filesystem::path& file) = nullptr;
+    // For a console with `folder` whose games were installed from their main file alone at first (the PlayStation 2's programs): a game keeps the
+    // ID and the name that file gives it, with its folder or without, so that one that is installed already stays the same game with the same
+    // saves, and gets its other files when it is installed again. A folder that can't be taken is no reason to refuse the file then
+    bool folderKeepsId = false;
 };
 // The consoles this program plays (null past the last one). Unfinished ones are left out, so the hub neither offers nor
 // lists them, unless RECOMP_UNFINISHED_CONSOLES=1 is set (for tests and the lanes' own runs)

@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | **Works on** | Windows and Linux. Not on Android yet |
-| **Your game as** | A homebrew program, `.elf`, or a disc image: `.iso`, `.cue` with its `.bin` file, or `.chd` |
+| **Your game as** | A homebrew program, `.elf` (with the files beside it), or a disc image: `.iso`, `.cue` with its `.bin` file, or `.chd` |
 | **Key or system file** | None. RecompArch has its own stand-in for the console's system software |
 | **Building** | Homebrew: usually under a minute, once. A bought game takes a few minutes when you build it again after playing (see below) |
 | **New games** | Homebrew. **Bought games only begin to work** |
@@ -35,7 +35,8 @@ card, in the form the PCSX2 emulator uses too. RecompArch keeps older copies in 
 **Good to know**
 
 * A `.cue` is only a list, so keep its `.bin` file beside it.
-* A program that needs other files beside it has to be on a disc image: only the `.elf` itself is installed.
+* A program that needs other files beside it gets them if it lies in a folder of its own with them, and if it names them or
+  the folder is called like it. Otherwise only the `.elf` is installed. It can't write into that folder, only to the memory card.
 * The second memory card, changing discs while you play, USB devices and the network aren't there yet.
 * The sound chip's echo isn't there yet, so some games sound drier than on the console.
 * Mods and RetroAchievements aren't available for PlayStation 2 games.

@@ -10,6 +10,7 @@
 #include "install/releases.h"
 #include "install/rom_disc.h"
 #include "install/rom_games.h"
+#include "install/rom_parts.h"
 #include "install/rom_sets.h"
 #include "install/verify.h"
 
@@ -624,6 +625,89 @@ static void Ps2(const fs::path& hub)
     fs::remove_all(files);
 }
 
+// PlayStation 2 programs (.elf) with their data beside them
+static void Ps2Folders(const fs::path& hub)
+{
+    const fs::path files = hub / "ps2 folders";
+    const auto program = [](const std::string& names, uint8_t seed = 0) {
+        Data elf(5000, seed);
+        const uint8_t head[20] = { 0x7F, 'E', 'L', 'F', 1, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2, 0, 8, 0 };
+        std::memcpy(elf.data(), head, sizeof(head));
+        elf[36] = 1, elf[37] = 0x40, elf[38] = 0x92, elf[39] = 0x20;
+        std::memcpy(&elf[200], names.data(), names.size());
+        return elf;
+    };
+    RomInfo rom;
+    std::string error, problem;
+    // what an install of the file alone is, which is what every version until now made of it: rom.bin and the ID of the file
+    const Data elf = program("host:data/level1.bin");
+    const fs::path main = Put(files / "Kite stuff" / "own_kite.elf", elf);
+    const Installed alone = Install(hub, main);
+    CHECK(Rom_Read(main, rom, error) && rom.title == "own kite" && alone.result == InstallResult::Ok && Get(alone.to / kRetroGameFile) == elf && alone.to.filename() == rom.id);
+    RomCrc32 crc;
+    crc.Add(elf.data(), elf.size());
+    const std::string id = rom.id;
+    CHECK(id == "PS2" + crc.Text());
+    const fs::path save = Put(alone.to.parent_path().parent_path() / "saves" / "memory_card_1.ps2", std::string("a save"));
+    // with its data beside it, it is the same game: the same ID (so the list of games has it once) and name. Installed again it gets its files,
+    // in the same place, and the save stays
+    Put(main.parent_path() / "data" / "level1.bin", std::string("level")), Put(main.parent_path() / "readme.txt", std::string("made up"));
+    const auto note = [&](const fs::path& file) {
+        RomSet set;
+        return Rom_Read(file, rom, error, nullptr, &set) ? (set.files.empty() ? "alone: " : "whole: ") + set.note : "not read: " + error;
+    };
+    CHECK(note(main) == "whole: " && rom.id == id && rom.title == "own kite" && Install_GameId(main) == id);
+    const Installed whole = Install(hub, main);
+    CHECK(whole.result == InstallResult::Ok && whole.to == alone.to && Rom_MainFile(whole.to) == whole.to / "folder" / "own_kite.elf" && Get(Rom_ProgramFile(whole.to)) == elf);
+    CHECK(Get(whole.to / "folder" / "data" / "level1.bin").size() == 5 && !fs::exists(whole.to / kRetroGameFile) && Get(save).size() == 6 && Install_QuickCheck(whole.to, problem) == DataStatus::Ok);
+    CHECK(Release_InstalledId(whole.to) == id);
+    // stopped in the middle: the install that was there stays as it was, and nothing half is left
+    {
+        InstallProgress progress;
+        progress.cancel = true;
+        CHECK(Install_Run(main, whole.to, progress, error, true) == InstallResult::Canceled && !fs::exists(whole.to.string() + ".partial") && Install_QuickCheck(whole.to, problem) == DataStatus::Ok);
+    }
+    // the folder is the game, for the one who picks it and for a scan
+    fs::path found;
+    CHECK(FolderGame_Find({ files / "Kite stuff" }, found, error) && found.filename() == "own_kite.elf" && FolderGame_Root(main).filename() == "Kite stuff");
+    // a folder that holds something else, or can't be taken, is no reason to refuse the program: it is installed alone as before, and the player hears why
+    for (const char* other : { "Other.iso", "Other.gba", "second.elf", "data/roms/Other.sfc" })
+    {
+        Put(main.parent_path() / other, std::string("x"));
+        const std::string said = note(main);
+        CHECK(said.rfind("alone: Only the program was installed", 0) == 0 && said.find("(" + fs::path(other).filename().string() + ")") != std::string::npos && said.find("(data)") != std::string::npos && rom.id == id);
+        fs::remove(main.parent_path() / other);
+    }
+    std::error_code link;
+    fs::create_symlink(fs::absolute(save), main.parent_path() / "data" / "away.bin", link);
+    if (!link)
+    {
+        CHECK(note(main).rfind("alone: Only own_kite.elf was installed", 0) == 0 && error.empty() && note(main).find("(away.bin)") != std::string::npos && rom.id == id);
+        const Installed again = Install(hub, main);
+        CHECK(again.result == InstallResult::Ok && again.to == whole.to && Get(again.to / kRetroGameFile) == elf && Get(save).size() == 6);
+        fs::remove(main.parent_path() / "data" / "away.bin");
+    }
+    CHECK(note(main) == "whole: ");
+    // nothing says that the folder is this program's: only the program, without a word. A folder that is called like it does, and so does SYSTEM.CNF
+    const Data plain = program("no names");
+    const fs::path stuff = Put(files / "Stuff" / "tower.elf", plain);
+    Put(files / "Stuff" / "photo.jpg", Data(10));
+    CHECK(note(stuff) == "alone: ");
+    Put(files / "Tower v1.2" / "photo.jpg", Data(10)), Put(files / "Towers" / "photo.jpg", Data(10));
+    CHECK(note(Put(files / "Tower v1.2" / "TOWER.ELF", plain)) == "whole: " && note(Put(files / "Towers" / "tower.elf", plain)) == "alone: ");
+    const fs::path second = Put(files / "Stuff" / "loader.elf", program("", 3));
+    Put(files / "Stuff" / "SYSTEM.CNF", std::string("BOOT2 = cdrom0:\\TOWER.ELF;1\r\n"));
+    CHECK(note(stuff) == "whole: " && note(second) == "alone: ");
+    FolderGames games;
+    games.Add(second), games.Add(stuff);
+    CHECK(games.Holds(second) && !games.Holds(stuff) && FolderGame_Find({ files / "Stuff" }, found, error) && found.filename() == "tower.elf");
+    // the player's downloads aren't a game, whatever the program says
+    Put(files / "Downloads" / "data" / "level1.bin", std::string("level"));
+    const fs::path loose = Put(files / "Downloads" / "own_kite.elf", elf);
+    CHECK(note(loose) == "alone: " && rom.id == id && Install(hub, loose).result == InstallResult::Ok);
+    fs::remove_all(files);
+}
+
 // The PC Engine's CDs: told by the second sector of the first data track, which most discs have behind a spoken warning
 static void PcEngine(const fs::path& hub)
 {
@@ -847,7 +931,7 @@ void DiscsAndFolders(const fs::path& hub, int& checks, int& failed)
     for (size_t i = 0; const RomConsole* c = RomConsole_At(i); i++)
         if (!std::strcmp(c->console, "ps1")) PlayStation(hub);
     if (LibraryConsole_Find("dc")) Dreamcast(hub);
-    if (LibraryConsole_Find("ps2")) Ps2(hub);
+    if (LibraryConsole_Find("ps2")) Ps2(hub), Ps2Folders(hub);
     if (LibraryConsole_Find("pce")) PcEngine(hub);
     if (LibraryConsole_Find("madeup")) MadeUp(hub);
     if (LibraryConsole_Find("psp")) Psp(hub);

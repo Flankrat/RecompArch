@@ -20,6 +20,7 @@ bool RomSet_FullCheck(const std::filesystem::path&, std::atomic<uint64_t>&, std:
 
 #include "disc/disc_image.h"
 #include "file_names.h"
+#include "folder_files.h"
 #include "game_file.h"
 #include "releases.h"
 #include "rom_disc.h"
@@ -42,8 +43,6 @@ namespace fs = std::filesystem;
 
 namespace
 {
-constexpr size_t kMostFiles = 100000;   // of a game folder; more is somebody's whole drive
-
 std::string Utf8(const fs::path& p)
 {
     const std::u8string u = p.u8string();
@@ -396,52 +395,22 @@ bool RomSet_ReadFolder(const RomConsole& console, const fs::path& file, int up, 
     out = {};
     if (set) *set = {};
     std::error_code ec;
-    const fs::path main = fs::absolute(file, ec);
+    const fs::path main = fs::absolute(file, ec).lexically_normal();
     fs::path root = main;
     for (int i = 0; i < up; i++) root = root.parent_path();
-    // (a console says how deep its games' folders are; a file that lies about elsewhere would bring everything beside it along)
-    const std::string name = Lower(Utf8(root.filename()));
-    bool shared = !root.has_relative_path() || name == "downloads" || name == "desktop" || name == "documents";
-    for (const char* v : { "USERPROFILE", "HOME" })
-        if (const char* home = std::getenv(v); home && *home) shared = shared || fs::equivalent(root, fs::path(home), ec);
-    if (shared)
-    {
-        error = "this game's files lie among others: put them into a folder of their own first";
-        return false;
-    }
-    std::map<std::string, std::pair<fs::path, uint64_t>> files;   // (in an order that doesn't depend on the drive)
-    for (fs::recursive_directory_iterator it(root, ec), end; !ec && it != end; it.increment(ec))
-    {
-        // (as it is itself, not where a link leads. A link's file would be missing in the install, or come from anywhere)
-        const fs::file_type kind = it->symlink_status(ec).type();
-        if (kind == fs::file_type::directory) continue;
-        if (kind != fs::file_type::regular)
-        {
-            error = "this game's folder holds a link to another place (" + Utf8(it->path().filename()) + "): copy the files themselves into it";
-            return false;
-        }
-        // (what the system itself leaves in folders is no part of the game)
-        if (const std::string own = Lower(Utf8(it->path().filename())); own == "thumbs.db" || own == "desktop.ini" || own == ".ds_store") continue;
-        const uint64_t size = it->file_size(ec);
-        if (leaveOut && !ec && leaveOut(it->path(), size)) continue;
-        files[Utf8(it->path().lexically_relative(root).generic_u8string())] = { it->path(), size };
-        if (files.size() > kMostFiles) break;
-    }
-    if (ec || files.size() > kMostFiles)
-    {
-        error = ec ? "the game's folder can't be read" : std::format("the folder {} has more files than any game", Utf8(root.filename()));
-        return false;
-    }
+    // (a console says how deep its games' folders are; a file that lies about elsewhere would bring everything beside it along: refused there)
+    folder_files::List list;
+    if (!folder_files::Read(root, main, list, error, leaveOut, console.folder && up == 1)) return false;
     RomCrc32 sum;
     sum.Add(std::format("{:08X}\n", crc));
-    for (const auto& [to, from] : files) sum.Add(std::format("{} {}\n", from.second, to));
+    for (const folder_files::File& f : list.files) sum.Add(std::format("{} {}\n", f.size, f.to));
     out.console = &console;
     out.id = console.idPrefix + sum.Text();
     Rom_NameOf(root.filename() += ".x", out);
     if (!header.empty()) out.title = header;
     if (out.title.empty()) out.title = out.id;
     if (!set) return true;
-    for (const auto& [to, from] : files) set->files.push_back({ from.first, "folder/" + to, from.second });
+    for (const folder_files::File& f : list.files) set->files.push_back({ f.from, "folder/" + f.to, f.size });
     set->main = "folder/" + Utf8(main.lexically_relative(root).generic_u8string());
     return true;
 }

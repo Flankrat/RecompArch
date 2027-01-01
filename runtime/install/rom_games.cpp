@@ -434,6 +434,7 @@ static bool ReadRom(const fs::path& file, RomInfo& out, std::string& error, std:
         if (up > 0 && c->program)
             if (const fs::path first = c->program(file); first.filename() != file.filename()) return ReadRom(first, out, error, contents, wantId, set, done, cancel);
         if (set && c->note && !up) set->note = c->note(file);
+        bool inFolder = false;   // (its files are in `set`)
         if (wantId || up > 0 || (out.title.empty() && header.empty()))
         {
             const bool large = size > rom.size() && !noTime;
@@ -460,11 +461,20 @@ static bool ReadRom(const fs::path& file, RomInfo& out, std::string& error, std:
                 text = crc.Text();
                 if (std::lock_guard lock(s_knownLock); large) s_known[file] = { size, time, text };
             }
-            if (up > 0) return RomSet_ReadFolder(*c, file, up, (uint32_t)std::strtoul(text.c_str(), nullptr, 16), header, out, set, error);
+            if (up > 0)
+            {
+                const RomInfo alone = out;
+                const bool whole = RomSet_ReadFolder(*c, file, up, (uint32_t)std::strtoul(text.c_str(), nullptr, 16), header, out, set, error);
+                if (!c->folderKeepsId) return whole;
+                out = alone;
+                if (!whole && set) *set = {}, set->note = "Only " + Utf8(file.filename()) + " was installed, without the files beside it: " + error + ".";
+                error.clear();
+                inFolder = whole;
+            }
             out.id = c->idPrefix + text;
         }
         if (out.title.empty()) out.title = header.empty() ? out.id : header;
-        if (contents && size == rom.size()) *contents = std::move(rom);
+        if (contents && size == rom.size() && !inFolder) *contents = std::move(rom);
         return true;
     }
     if (instead) error = "this isn't a " + named + " game: it is " + instead;
